@@ -1,8 +1,8 @@
 namespace bloodycontext.cli
 
 // Thin Native Blood CLI Binary (`bloodycontext`) exposing:
-//   - `bench`      : Run full 30-workload x 12-strategy arena + paired McNemar significance
-//   - `ablate`     : Run single-layer controlled ablation matrix across all 30 workloads
+//   - `bench`      : Run full 34-workload x 13-strategy arena + paired McNemar significance
+//   - `ablate`     : Run single-layer controlled ablation matrix across all 34 workloads
 //   - `stress`     : Run adversarial, UTF-8, erasure, and Frontier 2026 stress verification
 //   - `demo-tools` : Interactive demonstration of core SDK tools
 //   - `mcp`        : Start 39-tool MCP JSON-RPC 2.0 stdio server (`--tool-prefix`, `--model`, `--max-namespaces`)
@@ -27,10 +27,10 @@ priv fn has_flag(args: [str], flag: str) -> bool {
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
-bloodycontext 0.0.1 — Native Blood 0.0.24 Zero-LLM Context Compiler & Orchestrator
+bloodycontext 0.0.2 — Native Blood 0.0.24 Zero-LLM Context Compiler & Orchestrator
 
 USAGE:
-  bloodycontext bench                                      Run 30-workload arena + paired McNemar
+  bloodycontext bench                                      Run 34-workload arena + paired McNemar
   bloodycontext ablate                                     Run single-layer controlled ablations
   bloodycontext stress                                     Run adversarial / UTF-8 / erasure / Frontier 2026 stress checks
   bloodycontext demo-tools                                 Demonstrate SDK tool commands end-to-end
@@ -76,15 +76,15 @@ pub fn main() -> u8 {
                 }
                 "stress" => {
                     let wls = bloodycontext.bench.generate_all_workloads()
-                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29]
+                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]
                     let results: Vec<bloodycontext.bench.StrategyMetrics> = []
                     for idx in stress_idxs {
                         let (m, _) = bloodycontext.bench.run_engine_on_workload(
-                            "BloodyContext(v2)", bloodycontext.EngineConfig.default(), wls[idx]
+                            "BloodyContext(v3)", bloodycontext.EngineConfig.default(), wls[idx]
                         )
                         results.push(move m)
                     }
-                    let txt = "=== BloodyContext Stress Verification (11 High-Risk & Frontier 2026 Workloads) ===\n\n"
+                    let txt = "=== BloodyContext Stress Verification (${stress_idxs.len()} High-Risk & Frontier 2026 Workloads) ===\n\n"
                     txt.push(bloodycontext.bench.format_leaderboard(results))
                     std.sys.Stdio.write_out(txt)?
                 }

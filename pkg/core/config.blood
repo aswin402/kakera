@@ -19,6 +19,7 @@ pub struct CompilerFlags {
     pub pdg_slice: bool = true
     pub dred_tms: bool = true
     pub glossary_synonyms: bool = true
+    pub contexture_write_read_alias: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -42,6 +43,7 @@ pub struct GraphFlags {
     pub turbovec_b4_b2: bool = true
     pub subspace_cofetch: bool = true
     pub csa2_dsa_hierarchy: bool = true
+    pub hypermem_hypergraph: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -68,6 +70,8 @@ pub struct CacheFlags {
     pub carta_suffix_only_cut: bool = false
     pub kvflow_ste_lookahead: bool = false
     pub meter_prefix_floor_guard: bool = false
+    pub bayesian_penelope_cut: bool = false
+    pub horizon_tiered_prefetch: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -77,6 +81,7 @@ pub struct OptimizerControlFlags {
     pub online_control: bool = true
     pub tool_telemetry: bool = true
     pub utility_credit_and_loop_guards: bool = true
+    pub stepkv_coherence: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -96,6 +101,30 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v3() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v2()
+    FeatureFlags {
+        compiler: CompilerFlags {
+            contexture_write_read_alias: true
+            ..f.compiler
+        }
+        graph: GraphFlags {
+            hypermem_hypergraph: true
+            ..f.graph
+        }
+        cache: CacheFlags {
+            bayesian_penelope_cut: true
+            horizon_tiered_prefetch: true
+            ..f.cache
+        }
+        opt: OptimizerControlFlags {
+            stepkv_coherence: true
+            ..f.opt
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v2() -> FeatureFlags {
@@ -237,7 +266,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v2()
+    EngineConfig.bloody_v3()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -246,6 +275,10 @@ pub fn EngineConfig.bloody_v1() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v2() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v2() }
+}
+
+pub fn EngineConfig.bloody_v3() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v3() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

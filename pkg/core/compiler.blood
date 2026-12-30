@@ -241,17 +241,19 @@ pub fn SsaTracker.record_write(
         }
     }
 
-    // Kill all live reads AND prior superseded writes (True Compiler Dead-Store Elimination — DSE!)
+    // Kill all live reads AND aliased reads AND prior superseded writes (True Compiler DSE + Contexture!)
     // whose resource is covered by `key` and whose span conflicts with `span`.
     let killed: Vec<bloodycontext.NodeId> = []
     let read_ids = s.active_reads.keys()
     for rid in read_ids {
         if s.active_reads.get_cloned(rid) is .Some(ar) {
-            if ar.alive && ar.node_id != node_id && key.covers(ar.key) && spans_conflict(span, ar.span) {
-                let dead = ar.clone()
-                dead.alive = false
-                s.active_reads.insert(rid, move dead)
-                killed.push(ar.node_id)
+            if ar.node_id != node_id && key.covers(ar.key) && spans_conflict(span, ar.span) {
+                if ar.alive {
+                    let dead = ar.clone()
+                    dead.alive = false
+                    s.active_reads.insert(rid, move dead)
+                }
+                if !killed.contains(ar.node_id) { killed.push(ar.node_id) }
             }
         }
     }
@@ -288,6 +290,21 @@ pub fn SsaTracker.record_read(
     content_hash: bloodycontext.ArtifactHash,
     evicted_nodes: Set<u64>,
     live_nodes: Set<u64>,
+) -> ReadOutcome {
+    s.record_read_ex(node_id, turn, key, span, content_hash, evicted_nodes, live_nodes, false)
+}
+
+/// Extended read tracker supporting Contexture (arXiv:2611.26980) Read-After-Write live aliasing.
+pub fn SsaTracker.record_read_ex(
+    mut s: SsaTracker,
+    node_id: bloodycontext.NodeId,
+    turn: u64,
+    key: bloodycontext.ResourceKey,
+    span: Option<bloodycontext.LineSpan>,
+    content_hash: bloodycontext.ArtifactHash,
+    evicted_nodes: Set<u64>,
+    live_nodes: Set<u64>,
+    allow_write_read_alias: bool,
 ) -> ReadOutcome {
     let kstr = key.display()
     s.resource_keys.insert(kstr.clone(), key.clone())
@@ -352,6 +369,13 @@ pub fn SsaTracker.record_read(
                 s.total_true_faults += 1
                 .TrueControllerFault
             } else {
+                // Contexture (arXiv:2611.26980) Read-After-Write Supersession: if a prior Write/Read
+                // snapshot with the EXACT same content_hash is STILL live in the prompt, alias to it
+                // instead of materializing a duplicate full-file snapshot!
+                if allow_write_read_alias && prev_snap.node_id != node_id && live_nodes.contains(prev_snap.node_id.raw) {
+                    live_alias_of = .Some(prev_snap.node_id)
+                    s.total_live_aliases += 1
+                }
                 .LiveRedundant
             }
         } else {

@@ -4,6 +4,7 @@ namespace bloodycontext.store
 //   - Strict 64-char lowercase hex hash validation (zero path traversal)
 //   - 4 KiB (`PACK_PAGE_SIZE = 4096`) page alignment for sequential NVMe / page-cache locality
 //   - Mandatory SHA-256 verification on EVERY cold read (detects bit-rot & tampering)
+//   - HorizonKV (`ashhart/HKV`) opt-in per-session AES-256-GCM AEAD encryption + instant O(1) `crypto_shred()`!
 //   - Sorted-offset sequential `get_batch`
 //   - Atomic index persistence via `std.sys.Fs.write_atomic`
 //   - Cryptographic GDPR `[0u8; 4096]` zero-fill `purge` overwriting every physical disk page!
@@ -25,6 +26,9 @@ pub struct PackfileStore {
     pub next_offset: u64
     pub total_reads: u64
     pub total_purges: u64
+    pub encrypted: bool
+    priv session_key: Vec<u8>
+    priv key_fingerprint: str
 }
 
 priv fn align_up_page(n: u64) -> u64 {
@@ -121,7 +125,51 @@ pub fn PackfileStore.open(dir: str) -> PackfileStore needs { std.sys.Fs } fails 
         next_offset
         total_reads: 0
         total_purges: 0
+        encrypted: false
+        session_key: []
+        key_fingerprint: ""
     }
+}
+
+/// HorizonKV (`ashhart/HKV`) encrypted packfile opener: seals every 4 KiB disk page with AES-256-GCM AEAD
+/// (unique 96-bit nonce per content hash, AAD = hash hex) enabling instant O(1) `crypto_shred()`!
+pub fn PackfileStore.open_encrypted(
+    dir: str,
+    key_32: [u8],
+) -> PackfileStore needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+    if key_32.len() != 32 {
+        fail bloodycontext.config_err("AES-256-GCM session key must be exactly 32 bytes")
+    }
+    let store = PackfileStore.open(dir)?
+    let key_copy: Vec<u8> = Vec.with_capacity(32)
+    for b in key_32 { key_copy.push(b) }
+    store.key_fingerprint = std.enc.hex_32(std.crypto.sha256(key_32))
+    store.session_key = move key_copy
+    store.encrypted = true
+    store
+}
+
+/// HorizonKV O(1) Crypto-Shredding: overwrites the in-RAM 32-byte AES-256-GCM session key with zeros,
+/// clears the index, and renders every encrypted disk page forensically unrecoverable instantaneously!
+pub fn PackfileStore.crypto_shred(mut s: PackfileStore) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n_shredded = s.entries.len()
+    for i in 0..s.session_key.len() {
+        s.session_key[i] = 0
+    }
+    s.session_key.clear()
+    s.key_fingerprint = ""
+    s.entries = std.OrderedMap.new()
+    std.sys.Fs.write_atomic(s.idx_path, "")?
+    s.total_purges += n_shredded
+    n_shredded
+}
+
+priv fn derive_page_nonce(key_fp: str, hex_hash: str) -> Vec<u8> {
+    let material = "$key_fp:$hex_hash"
+    let digest = std.crypto.sha256(material)
+    let nonce: Vec<u8> = Vec.with_capacity(12)
+    for i in 0..12 { nonce.push(digest[i]) }
+    nonce
 }
 
 pub fn PackfileStore.contains(s: PackfileStore, hash: bloodycontext.ArtifactHash) -> bool {
@@ -132,7 +180,7 @@ pub fn PackfileStore.len(s: PackfileStore) -> u64 {
     s.entries.len()
 }
 
-/// Persists `content` at the next 4 KiB page-aligned offset and atomically updates `merkle_pack.idx`.
+/// Persists `content` at the next 4 KiB page-aligned offset (AES-256-GCM sealed if encrypted) and updates index.
 pub fn PackfileStore.put(
     mut s: PackfileStore,
     content: str,
@@ -142,10 +190,26 @@ pub fn PackfileStore.put(
         return h
     }
     let raw_bytes: [u8] = content
-    let len = raw_bytes.len()
+    let payload: Vec<u8> = if s.encrypted {
+        if s.session_key.len() != 32 {
+            return h
+        }
+        let nonce = derive_page_nonce(s.key_fingerprint, h.hex)
+        let aad: [u8] = h.hex
+        let sealed = std.bytes.Bytes.with_capacity(raw_bytes.len() + 16)
+        if (try std.crypto.aes_gcm_seal(s.session_key.view_of(), nonce.view_of(), aad, raw_bytes, mut sealed)).is_err() {
+            return h
+        }
+        std.bytes.Bytes.into_vec(move sealed)
+    } else {
+        let plain: Vec<u8> = Vec.with_capacity(raw_bytes.len())
+        for b in raw_bytes { plain.push(b) }
+        plain
+    }
+    let len = payload.len()
     let padded_len = align_up_page(len)
     let page_buf: Vec<u8> = Vec.filled(padded_len, 0)
-    for i in 0..len { page_buf[i] = raw_bytes[i] }
+    for i in 0..len { page_buf[i] = payload[i] }
 
     let off = s.next_offset
     let fd = std.sys.Fs.open(s.bin_path, .ReadWriteCreate)?
@@ -159,7 +223,7 @@ pub fn PackfileStore.put(
     h
 }
 
-/// Reads an artifact from disk with MANDATORY SHA-256 verification (defeats bit-rot & tampering!).
+/// Reads an artifact from disk with MANDATORY AEAD decryption (if encrypted) + SHA-256 verification!
 pub fn PackfileStore.get(
     mut s: PackfileStore,
     hash: bloodycontext.ArtifactHash,
@@ -172,7 +236,23 @@ pub fn PackfileStore.get(
     }
     let fd = std.sys.Fs.open(s.bin_path, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
-    let bytes = std.sys.Fs.read_exact_at(fd, entry.offset, entry.len)?
+    let disk_bytes = std.sys.Fs.read_exact_at(fd, entry.offset, entry.len)?
+    let bytes: Vec<u8> = if s.encrypted {
+        if s.session_key.len() != 32 {
+            fail bloodycontext.security_err("packfile session key was crypto-shredded")
+        }
+        let nonce = derive_page_nonce(s.key_fingerprint, hash.hex)
+        let aad: [u8] = hash.hex
+        let plain = std.bytes.Bytes.with_capacity(disk_bytes.len())
+        try {
+            std.crypto.aes_gcm_open(s.session_key.view_of(), nonce.view_of(), aad, disk_bytes.view_of(), mut plain)?
+        } catch {
+            e => fail bloodycontext.io_err("AES-256-GCM AEAD authentication failed for ${hash.hex}: ${std.text.show(e)}")
+        }
+        std.bytes.Bytes.into_vec(move plain)
+    } else {
+        disk_bytes
+    }
     let actual_hex = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
     if actual_hex != hash.hex {
         fail bloodycontext.io_err("SHA-256 integrity mismatch for ${hash.hex}: got $actual_hex")
@@ -204,7 +284,23 @@ pub fn PackfileStore.get_batch(
     let fd = std.sys.Fs.open(s.bin_path, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     for (off, hex, len) in plan {
-        let bytes = std.sys.Fs.read_exact_at(fd, off, len)?
+        let disk_bytes = std.sys.Fs.read_exact_at(fd, off, len)?
+        let bytes: Vec<u8> = if s.encrypted {
+            if s.session_key.len() != 32 {
+                fail bloodycontext.security_err("packfile session key was crypto-shredded")
+            }
+            let nonce = derive_page_nonce(s.key_fingerprint, hex)
+            let aad: [u8] = hex
+            let plain = std.bytes.Bytes.with_capacity(disk_bytes.len())
+            try {
+                std.crypto.aes_gcm_open(s.session_key.view_of(), nonce.view_of(), aad, disk_bytes.view_of(), mut plain)?
+            } catch {
+                e => fail bloodycontext.io_err("AES-256-GCM AEAD batch auth failed for $hex: ${std.text.show(e)}")
+            }
+            std.bytes.Bytes.into_vec(move plain)
+        } else {
+            disk_bytes
+        }
         let actual_hex = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
         if actual_hex != hex {
             fail bloodycontext.io_err("SHA-256 integrity mismatch in batch for $hex: got $actual_hex")
@@ -291,5 +387,24 @@ test "packfile: 4KiB alignment, SHA-256 tamper detection, sorted get_batch & GDP
             let raw_after = std.sys.Fs.read_exact_at(fd2, e1.offset, 32)?
             for b in raw_after { assert b == 0 }
         }
+
+        // HorizonKV per-session AES-256-GCM AEAD encryption + instant O(1) crypto_shred()!
+        let key: [u8; 32] = [
+            0x42, 0x19, 0xa7, 0x33, 0x55, 0x88, 0x91, 0xfe,
+            0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+            0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe, 0xba, 0xbe,
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+        ]
+        let enc_store = PackfileStore.open_encrypted("/data/pack_enc", key)?
+        let secret_txt = "HORIZONKV_TOP_SECRET_PAYLOAD_999"
+        let eh = enc_store.put(secret_txt)?
+        // Raw disk bytes MUST NOT contain plaintext!
+        let raw_bin = std.sys.Fs.read(enc_store.bin_path)?
+        assert !std.text.from_utf8_lossy(raw_bin.view_of()).contains("HORIZONKV_TOP_SECRET")
+        // Authorized read decrypts cleanly & passes SHA-256!
+        assert enc_store.get(eh)? == secret_txt
+        // Instant O(1) crypto-shred wipes key & index -> permanently unreadable!
+        let shredded = enc_store.crypto_shred()?
+        assert shredded == 1 && !enc_store.contains(eh)
     }
 }

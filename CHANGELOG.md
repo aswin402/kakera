@@ -6,6 +6,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.0.2] - 2026-12-31
+
+Frontier Wave-2 release (**`BloodyContext v3`**, now `EngineConfig.default()`), integrating mathematically grounded ideas from **HorizonKV (`ashhart/HKV`)**, **Contexture (`arXiv:2611.26980`)**, **Penelope (`arXiv:2611.00391`)**, **Bayesian Learning-Augmented Ski Rental (`Kang et al., arXiv:2512.07313` & `Shen et al., ICML 2025`)**, **HyperMem (`arXiv:2604.08256`, ACL 2026)**, **CacheScout (`arXiv:2510/2026`)**, **StepKV (`arXiv:2609.22158`)**, and **Sub-CP (`arXiv:2510.05130`)** — validated across an expanded **34-workload** arena (`680` turns).
+
+### Added
+- **HorizonKV (`ashhart/HKV`) Per-Session AES-256-GCM AEAD Encryption & Instant $O(1)$ Crypto-Shredding** (`pkg/store/packfile.blood`):
+  - Added `PackfileStore.open_encrypted(dir, key_32)` sealing every 4 KiB Merkle page on disk with native Blood `std.crypto.aes_gcm_seal` / `aes_gcm_open` (deterministic 96-bit per-page nonce + AAD bound to `hash.hex`).
+  - Added `PackfileStore.crypto_shred()` wiping the 32-byte in-RAM session key and index for instantaneous $O(1)$ forensic unrecoverability alongside physical 4 KiB zero-fill purge.
+- **HorizonKV Bounded Uncached Working Set + Automatic Warm-Tier Demand-Paging** (`pkg/core/cache.blood`, `pkg/core/engine.blood`):
+  - Added `HorizonTierPolicy` (`Auto`, `RamFirst`, `NvmeDirect`), `CacheTier` (`HotHBM`, `WarmRAM`, `ColdNVMe`), and `CacheScoutSurvivalTracker` (8-bucket online Kaplan-Meier reuse-hazard estimator + staggered 1-step-ahead prefetch).
+  - Bounded uncached active working sets (`~2.8K` tokens where $P_{\text{buy}} = 0$) and added transparent lossless demand-paging (`unfold_tool_node` from `MerkleStore`) triggered by BM25, 2-hop HyperMem, or CacheScout survival hazard.
+- **Contexture (`arXiv:2611.26980`) Read-After-Write Live Aliasing** (`pkg/core/compiler.blood`, `pkg/core/engine.blood`):
+  - Added `SsaTracker.record_read_ex(..., allow_write_read_alias)` so reading back an unmodified file just written by a live `edit_file` immediately aliases to the live `Write` node instead of materializing a duplicate full-file snapshot.
+  - Cleaned up orphaned `LiveAlias` stubs on subsequent overwrites and immediately retired redundant zero-cost aliases in Uncached/Portal regimes (slashing `W4_CyclicEdit` Rot `0.20 -> 0.01`, `W4` cost `$0.1609 -> $0.1449`, and `W32_ContextureChurn` cost `$0.1994 -> $0.1229`).
+- **Penelope (`arXiv:2611.00391`) + Calibrated Bayesian Ski-Rental Exact $O(N)$ Suffix-Cut DP** (`pkg/core/cache.blood`):
+  - Added `LazySweepScheduler.bayesian_remaining_horizon()` (6-bucket discrete posterior + online Brier-calibrated confidence $\gamma$) and `evaluate_ex(...)` computing the exact $O(N)$ net-savings cut point while strictly preserving worst-case 2-competitive Ski-Rental timing and warm KV prefixes.
+- **HyperMem (`arXiv:2604.08256`, ACL 2026) 3-Level Hypergraph Memory & StepKV (`arXiv:2609.22158`) Coherence** (`pkg/core/graph.blood`, `pkg/core/engine.blood`):
+  - Added `HyperMemIndex` (`Topics -> Episodes -> Facts`) with 2-hop Hypergraph Laplacian propagation (`w(e)/|e|`) surfacing co-episode peer modules across zero-lexical-overlap queries, plus GDPR `purge_nodes`.
+  - Added `StepKV` active-error epoch coherence boosting cross-step causal chains under budget pressure.
+- **Sub-CP (`arXiv:2510.05130`) 256-Bit Monotone Submodular Coverage Novelty** (`pkg/core/quantizer.blood`, `pkg/core/optimizer.blood`):
+  - Added zero-alloc `ZeroFnBitSignature.from_text_fast` + `marginal_novelty` (`ANDN`/`POPCNT`) replacing per-turn 200 KiB `PrefixDictNovelty` Zstd allocations inside `optimize_context` (cutting `W33` p95 `1.73 ms -> 0.70 ms` and global p95 to `1.21 ms`).
+- **Expanded 34-Workload Benchmark Arena & Latency Spotlight** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`):
+  - Added 4 Frontier Wave-2 stress workloads: `W31_HorizonTiered1M`, `W32_ContextureChurn`, `W33_HyperMemMultiHop`, and `W34_BayesianSkiHorizon`, plus a Per-Workload Slowest-5 Latency Spotlight.
+
+### Fixed
+- **Drain Boilerplate Query-Hit Explosion** (`pkg/core/transform.blood`): Replaced single-pass `qhits >= 2` keep logic in `compress_log` with a **Two-Pass Template-Rarity Query Guard** so generic user prompt words (e.g., `"cargo"`, `"build"`, `"pytest"`) never prevent Drain from collapsing repetitive boilerplate lines (collapsing `W2_LogSpill` to `783` tokens at `1.01 ms` p95).
+- **Zero-Pressure Fast Path Decoupling** (`pkg/core/engine.blood`): Decoupled live-node budget competition (`live_active_toks`) from `dead_set.is_empty()` and reused `IngressGate.measure_density` (`ZstdScratch`) on `UserMessage`/`AssistantMessage`, eliminating wasted retrieval/Zstd scans on low-utilization turns.
+- **Zero-Alloc Consecutive-Template Drain Fast Path** (`pkg/core/transform.blood`): Added `fast_match_drain_group` matching consecutive repetitive log lines directly over raw `[u8]` slices before allocating token vectors.
+
+### Benchmarks (`BloodyContext v3` vs `v2` / Baselines on 34 Workloads, 680 Turns, Native `--release`)
+- **Goldilocks Score:** **`95.6`** (`94.9` `Goldi$`) — beats `BloodyContext(v2)` (`95.2` / `94.5`), `BloodyContext(v1)` (`94.7` / `93.9`), `B0:KeepAll` (`91.5`), `B3:ObsMask` (`89.4`), and `B6:HeadroomCrush` (`91.5`).
+- **Total Billed Cost:** **`$1.0413`** — **15.9% cheaper** than `BloodyContext(v2)` (`$1.2375`), **66% cheaper** than `KeepAll` (`$3.0310`), **70% cheaper** than `ObsMask` (`$3.4142`), and **59% cheaper** than `HeadroomCrush` (`$2.5139`).
+- **Context-Clash Rot:** **`0.01`** (**5× lower** than `BloodyContext(v2)` `0.05`, **40× lower** than `HeadroomCrush` `0.40`) with **`100.0%` Recall**, **`0.0%` Fault%**, **`100.0%` Inv%**, **`56.5%` KVHit%**, and **`0` crashes**.
+- **Tail Latency:** **`1.21 ms` p95** (`2.55×` faster than Rust LATTICE `v0.0.11`'s `3.09 ms`, with 32/34 workloads `< 1.00 ms`).
+- **Paired Exact McNemar (680 turns):** `BloodyContext(v3) vs B3:ObsMask(M=10)` -> **`wins=43, losses=0, p=0.000000`** (`significant at p < 0.05`).
+
+---
+
 ## [v0.0.1] - 2026-12-31
 
 Initial public release of **bloodycontext** — a complete, from-scratch native **Blood `0.0.24`** zero-LLM deterministic context compiler and orchestrator (19,681 LOC across 5 workspace packages, zero external dependencies, zero FFI), evolving `aswin402/lattice` with 12 verified architectural bug fixes and 6 Frontier 2026 KV-cache & compiler upgrades.

@@ -697,14 +697,20 @@ priv fn is_variable_log_token(tok: str) -> bool {
 }
 
 priv fn mask_log_tokens(line: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for raw_t in line.split(" ") {
-        let t = raw_t.trim()
-        if t.is_empty() { continue }
-        if is_variable_log_token(t) {
+    let bytes: [u8] = line
+    let n = bytes.len()
+    let out: Vec<str> = Vec.with_capacity(12)
+    let i: u64 = 0
+    while i < n {
+        while i < n && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1 }
+        if i >= n { break }
+        let start = i
+        while i < n && bytes[i] != ' ' && bytes[i] != '\t' { i += 1 }
+        let tok = line[start..i]
+        if is_variable_log_token(tok) {
             out.push("<*>")
         } else {
-            out.push(move t)
+            out.push(tok.clone())
         }
     }
     out
@@ -716,6 +722,34 @@ priv struct DrainGroup {
     pub first_line: u64
     pub last_line: u64
     pub sample_idx: u64
+}
+
+/// Zero-alloc fast check whether `line` matches existing `DrainGroup` template tokens directly over raw `[u8]`!
+priv fn fast_match_drain_group(line: str, tmpl_toks: [str]) -> bool {
+    let tlen = tmpl_toks.len()
+    if tlen == 0 { return false }
+    let bytes: [u8] = line
+    let n = bytes.len()
+    let i: u64 = 0
+    let ti: u64 = 0
+    let same: u64 = 0
+    while i < n {
+        while i < n && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1 }
+        if i >= n { break }
+        if ti >= tlen { return false }
+        let start = i
+        while i < n && bytes[i] != ' ' && bytes[i] != '\t' { i += 1 }
+        let gt = tmpl_toks[ti]
+        if gt == "<*>" {
+            same += 1
+        } else {
+            let tok = line[start..i]
+            if gt == tok { same += 1 }
+        }
+        ti += 1
+    }
+    if ti != tlen { return false }
+    same * 100 >= tlen * 70
 }
 
 pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
@@ -734,17 +768,30 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
     let head_keep: u64 = if hyper_rep { 1 } else { 2 }
     let tail_keep: u64 = if hyper_rep { 1 } else { 3 }
 
+    let last_gid: Option<u64> = .None
+    let line_qhits: Vec<u64> = Vec.with_capacity(n)
     for i in 0..n {
         let trimmed = lines[i].trim()
         let lower = std.text.ascii_lower_str(trimmed)
         let is_diag = is_diagnostic_line_lower(lower) || trimmed.starts_with("at ") || trimmed.starts_with("File \"")
         let qhits = line_query_hits(lower, ctx.query_terms)
-        if i < head_keep || i + tail_keep >= n || is_diag || qhits >= 2 {
+        line_qhits.push(qhits)
+        if i < head_keep || i + tail_keep >= n || is_diag {
             keep_line[i] = true
             if is_diag {
                 preserved_signals += 1
                 if i > 0 { keep_line[i - 1] = true }
                 if i + 1 < n { keep_line[i + 1] = true }
+            }
+        }
+        // Zero-alloc hot fast path: consecutive log lines matching the previous Drain template
+        // bypass `mask_log_tokens` Vec/str allocations and `buckets` Map lookup completely!
+        if last_gid is .Some(lg) {
+            if groups[lg].count >= 2 && fast_match_drain_group(trimmed, groups[lg].tokens) {
+                groups[lg].count += 1
+                groups[lg].last_line = i + 1
+                line_group.push(lg)
+                continue
             }
         }
         let toks = mask_log_tokens(trimmed)
@@ -778,6 +825,7 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
                 groups[gid].count += 1
                 groups[gid].last_line = i + 1
                 line_group.push(gid)
+                last_gid = .Some(gid)
             }
             .None => {
                 let gid = groups.len()
@@ -792,6 +840,7 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
                 bvec.push(gid)
                 buckets.insert(move bkey, move bvec)
                 line_group.push(gid)
+                last_gid = .Some(gid)
             }
         }
     }
@@ -802,6 +851,18 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
         if g.count >= 3 { rep_lines += g.count }
     }
     if rep_lines * 3 < n { return .None }
+
+    // Two-Pass Template-Rarity Query Guard: only force-keep lines with `qhits >= 2` when their
+    // Drain template is genuinely RARE (`count <= 2`), preventing generic user prompt terms
+    // (e.g., "cargo", "build", "pytest") from keeping hundreds of boilerplate log lines verbatim!
+    for i in 0..n {
+        if !keep_line[i] && line_qhits[i] >= 2 {
+            let gid = line_group[i]
+            if groups[gid].count <= 2 {
+                keep_line[i] = true
+            }
+        }
+    }
 
     // Density-adaptive Kneedle rare-template preservation.
     let density_scale = std.f64.clamp(rho / 0.25, 0.15, 1.0)

@@ -504,7 +504,147 @@ priv fn build_specialized(
     }
 }
 
-/// Generates ALL 26 benchmark workloads (`W1`–`W26`) deterministically!
+// W31: HorizonKV 3-Tier Long-Horizon Cycling + Periodic Anchor Prefetch (MFlashKV 1M).
+priv fn build_w31() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["Keep hkv_sched and hkv_pager warm across 1M tiering cycles"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Optimize HorizonKV 3-tier paging between HBM, RAM, and NVMe.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let k_sched = bloodycontext.ResourceKey.file("src/hkv_sched.rs")
+    let k_pager = bloodycontext.ResourceKey.file("src/hkv_pager.rs")
+    let sched_body = "// HORIZON_ANCHOR_SCHED\n${synth_code("hkv_sched", 1, 20)}"
+    let pager_body = "// HORIZON_ANCHOR_PAGER\n${synth_code("hkv_pager", 1, 20)}"
+    steps.push(read_step("w31_s0", "src/hkv_sched.rs", sched_body, [k_sched.clone()], cons))
+    steps.push(read_step("w31_p0", "src/hkv_pager.rs", pager_body, [k_pager.clone()], cons))
+    for i in 0..24 {
+        if (i % 6) == 5 {
+            steps.push(read_step("w31_re_s_$i", "src/hkv_sched.rs", sched_body, [k_sched.clone()], cons))
+            steps.push(read_step("w31_re_p_$i", "src/hkv_pager.rs", pager_body, [k_pager.clone()], cons))
+        } else {
+            let p = "src/cold_mod_${i % 10}.rs"
+            steps.push(read_step("w31_c_$i", p, synth_code("cold_mod_${i % 10}", i + 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+        }
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Verify HORIZON_ANCHOR_SCHED and HORIZON_ANCHOR_PAGER invariants.", constraints: [], pin: false }
+        oracle_needed_resources: [k_sched, k_pager], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["HORIZON_ANCHOR_SCHED", "HORIZON_ANCHOR_PAGER"])
+    BenchmarkWorkload {
+        id: "W31_HorizonTiered1M", name: "W31: HorizonKV 3-Tier Cycling + Prefetch (1M)",
+        system_prompt: "You manage multi-tier HBM/RAM/NVMe KV cache paging.",
+        model: bloodycontext.ModelSpec.mflashkv_1m(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W32: Contexture High-Frequency Read-After-Write Supersession Storm (Tight 32K Uncached).
+priv fn build_w32() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["Eliminate duplicate Read-After-Write snapshots immediately"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Rapidly edit and re-read runtime modules to verify Contexture supersession.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let files = ["src/vm.rs", "src/jit.rs", "src/gc.rs", "src/ir.rs"]
+    for round in 0..5 {
+        for fi in 0..files.len() {
+            let p = files[fi]
+            let body = "// CONTEXTURE_REV_${round}_$fi\n${synth_code("rt_$fi", round + 1, 24)}"
+            let k = bloodycontext.ResourceKey.file(p)
+            // Write then immediately read back exact same version (classic agent verify-after-edit!)
+            steps.push(write_step("w32_w_${round}_$fi", p, body, [k.clone()], cons))
+            steps.push(read_step("w32_r_${round}_$fi", p, body, [k], cons))
+        }
+    }
+    needles.insert(steps.len() - 1, ["CONTEXTURE_REV_4_3"])
+    BenchmarkWorkload {
+        id: "W32_ContextureChurn", name: "W32: Contexture Read-After-Write Storm (32K)",
+        system_prompt: "You perform rapid edit-and-verify cycles without context bloat.",
+        model: bloodycontext.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W33: HyperMem 3-Level Multi-Hop Cross-Episode Recall under Tight 32K Eviction Pressure!
+priv fn build_w33() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["Preserve cross-episode token_ring and clock_sync invariants"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Episode 1: Audit src/token_ring.rs and src/clock_sync.rs together.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let k_ring = bloodycontext.ResourceKey.file("src/token_ring.rs")
+    let k_clk = bloodycontext.ResourceKey.file("src/clock_sync.rs")
+    steps.push(read_step("w33_ring", "src/token_ring.rs", "// EPOCH1_DRIFT_GUARD\n${synth_code("token_ring", 1, 22)}", [k_ring.clone()], cons))
+    steps.push(read_step("w33_clk", "src/clock_sync.rs", "// CLOCK_SKEW_BOUND\n${synth_code("clock_sync", 1, 22)}", [k_clk.clone()], cons))
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Episode 2: Run unrelated telemetry collectors across 18 workers.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..18 {
+        let p = "src/telemetry_$i.rs"
+        steps.push(read_step("w33_tel_$i", p, synth_code("telemetry_$i", 1, 26), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Episode 3: Revisit src/clock_sync.rs and confirm compatibility with its Episode 1 peer module.", constraints: [], pin: false }
+        oracle_needed_resources: [k_ring, k_clk], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["EPOCH1_DRIFT_GUARD", "CLOCK_SKEW_BOUND"])
+    BenchmarkWorkload {
+        id: "W33_HyperMemMultiHop", name: "W33: HyperMem Multi-Hop Episode Recall (32K)",
+        system_prompt: "You connect co-episode artifacts across long multi-phase sessions.",
+        model: bloodycontext.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W34: Bayesian Calibrated Ski-Rental + Penelope Optimal Mid-Prefix Cut (Anthropic 200K).
+priv fn build_w34() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["Maximize KV prefix reuse across mid-session dead-token bursts"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Establish stable architecture docs, refactor engine modules, then verify.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Stable early prefix (> 1800 tokens, never modified -> should stay 100% KV-cached!)
+    let k_spec = bloodycontext.ResourceKey.file("src/arch_spec.rs")
+    let k_proto = bloodycontext.ResourceKey.file("src/wire_proto.rs")
+    steps.push(read_step("w34_spec", "src/arch_spec.rs", "// BAYESIAN_SPEC_ANCHOR\n${synth_code("arch_spec", 1, 30)}", [k_spec.clone()], cons))
+    steps.push(read_step("w34_proto", "src/wire_proto.rs", synth_code("wire_proto", 1, 30), [k_proto.clone()], cons))
+    // Mid-session dead-token burst: 3 files read then overwritten twice!
+    let churn = ["src/exec_a.rs", "src/exec_b.rs", "src/exec_c.rs"]
+    for c in 0..3 {
+        let p = churn[c]
+        steps.push(read_step("w34_cr_$c", p, synth_code("exec_$c", 1, 26), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    for rev in 2..=3 {
+        for c in 0..3 {
+            let p = churn[c]
+            steps.push(write_step("w34_cw_${rev}_$c", p, synth_code("exec_$c", rev, 26), [bloodycontext.ResourceKey.file(p)], cons))
+        }
+    }
+    // Long clean tail (12 incremental turns where paying dead rent every turn hurts unless Penelope cuts cleanly!)
+    for t in 0..12 {
+        let p = "src/check_$t.rs"
+        steps.push(read_step("w34_tail_$t", p, synth_code("check_$t", 1, 14), [k_spec.clone(), bloodycontext.ResourceKey.file(p)], cons))
+    }
+    needles.insert(steps.len() - 1, ["BAYESIAN_SPEC_ANCHOR"])
+    BenchmarkWorkload {
+        id: "W34_BayesianSkiHorizon", name: "W34: Bayesian Ski-Rental + Penelope Cut (Anthropic)",
+        system_prompt: "You preserve warm prefixes while excising mid-session dead bursts.",
+        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 34 benchmark workloads (`W1`–`W34`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -538,5 +678,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_specialized("W28_KvFlowSte", "W28: KVFlow Steps-To-Execution Cyclic Workflow (32K)", "Prioritize active failing targets via STE lookahead.", bloodycontext.ModelSpec.tight_32k_uncached(), 22, "KVFLOW_STE_28", [], .None),
         build_specialized("W29_MeterFloor", "W29: METER 1024-Token Prefix-Cache Activation Cliff", "Cross 1024-token prefix floor early while crushing logs.", bloodycontext.ModelSpec.openai_200k(), 18, "METER_FLOOR_29", [], .None),
         build_specialized("W30_HiState1M", "W30: HiState Hybrid-Recurrent + SSD Tiering (1M)", "Combine hybrid recurrent ratio with 2-tier SSD KV.", bloodycontext.ModelSpec.mflashkv_1m(), 24, "HISTATE_1M_30", [], .None),
+        // Frontier 2026 Wave-2 Workloads (W31-W34: HorizonKV, Contexture, HyperMem, Bayesian-Penelope):
+        build_w31(),
+        build_w32(),
+        build_w33(),
+        build_w34(),
     ]
 }

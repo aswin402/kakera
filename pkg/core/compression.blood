@@ -52,20 +52,20 @@ pub fn shannon_entropy_ratio(data: [u8]) -> f64 {
 }
 
 /// Intrinsic information density `rho(u) = C(u) / |u|` in `(0, 1]`.
-/// Payloads > 16 KiB use a stratified 16 KiB window (6 KiB head + 5 KiB mid + 5 KiB tail) for O(1) speed.
+/// Payloads > 12 KiB use a stratified 12 KiB window (4 KiB head + 4 KiB mid + 4 KiB tail) for accurate sub-ms speed.
 pub fn intrinsic_density_with_scratch(data: [u8], mut sc: ZstdScratch) -> f64 {
     let n = data.len()
     if n < 32 {
         return shannon_entropy_ratio(data)
     }
-    if n <= 16_384 {
+    if n <= 12_288 {
         let c = compressed_len_with_scratch(data, mut sc)
         return std.f64.clamp(c.to_f64() / n.to_f64(), 0.01, 1.0)
     }
-    let sample = std.bytes.Bytes.with_capacity(16_384)
-    let head_len: u64 = 6_144
-    let mid_len: u64 = 5_120
-    let tail_len: u64 = 5_120
+    let sample = std.bytes.Bytes.with_capacity(12_288)
+    let head_len: u64 = 4_096
+    let mid_len: u64 = 4_096
+    let tail_len: u64 = 4_096
     let mid_start = (n / 2).saturating_sub(mid_len / 2)
     let tail_start = n.saturating_sub(tail_len)
     sample.push_bytes(data[0..head_len])

@@ -41,6 +41,7 @@ pub struct IndexCoordinator {
     pub ppmi: bloodycontext.info.PpmiAssociationIndex
     pub engram: bloodycontext.info.EngramPhraseIndex
     pub graph: bloodycontext.graph.ContextGraph
+    pub hypermem: bloodycontext.graph.HyperMemIndex
     pub repo_map: bloodycontext.graph.RepoMap
     pub ward_tree: bloodycontext.graph.ClosedBlockWardTree
     pub tool_router: bloodycontext.adapters.ToolSkillRouter
@@ -50,6 +51,7 @@ pub struct ScheduleCoordinator {
     pub ingress: bloodycontext.IngressGate
     pub cache: bloodycontext.cache.AdaptiveCachePrior
     pub lookahead: bloodycontext.cache.TransitionLookaheadTable
+    pub survival: bloodycontext.cache.CacheScoutSurvivalTracker
     pub lazy_sweep: bloodycontext.cache.LazySweepScheduler
     pub controller: bloodycontext.control.OnlineController
     pub loop_guard: bloodycontext.control.LoopGuard
@@ -183,6 +185,7 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
             ppmi: bloodycontext.info.PpmiAssociationIndex.new()
             engram: bloodycontext.info.EngramPhraseIndex.new()
             graph: bloodycontext.graph.ContextGraph.new()
+            hypermem: bloodycontext.graph.HyperMemIndex.new()
             repo_map: bloodycontext.graph.RepoMap.new()
             ward_tree: bloodycontext.graph.ClosedBlockWardTree.new(4, 8, 6)
             tool_router: bloodycontext.adapters.ToolSkillRouter.new()
@@ -191,6 +194,7 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
             ingress: bloodycontext.IngressGate.new()
             cache: bloodycontext.cache.AdaptiveCachePrior.new(sweet)
             lookahead: bloodycontext.cache.TransitionLookaheadTable.new()
+            survival: bloodycontext.cache.CacheScoutSurvivalTracker.new(.Auto)
             lazy_sweep: bloodycontext.cache.LazySweepScheduler.new()
             controller: bloodycontext.control.OnlineController.new()
             loop_guard: bloodycontext.control.LoopGuard.new()
@@ -265,12 +269,12 @@ priv fn parse_optional_span(args_json: str) -> Option<bloodycontext.LineSpan> {
     }
 }
 
-priv fn fast_density(text: str) -> f64 {
-    // Fast-path: skip Zstd frame setup on tiny < 256B conversational turns (use Shannon entropy directly!).
+priv fn fast_density(mut e: Engine, text: str) -> f64 {
+    // Fast-path: skip Zstd frame setup on tiny < 256B conversational turns; reuse Engine's persistent ZstdScratch!
     if text.len() < 256 {
         return std.f64.clamp(bloodycontext.info.shannon_entropy_ratio(text), 0.15, 1.0)
     }
-    bloodycontext.info.intrinsic_density(text)
+    e.sched.ingress.measure_density(text)
 }
 
 priv fn index_dag_node(mut e: Engine, node: bloodycontext.DagNode) {
@@ -287,6 +291,11 @@ priv fn index_dag_node(mut e: Engine, node: bloodycontext.DagNode) {
         if e.config.flags.graph.ward_tree {
             e.index.ward_tree.insert_node(nid.raw, node.turn_index, "$sym_str $text")
         }
+    }
+    if e.config.flags.graph.hypermem_hypergraph {
+        let res_strs: Vec<str> = []
+        for rk in node.referenced_resources { res_strs.push(rk.display()) }
+        e.index.hypermem.index_node(nid.raw, node.user_turn_epoch, res_strs, node.extracted_symbols)
     }
     e.index.graph.add_node(nid.raw)
     e.analysis.pdg.register_node_turn(nid, node.turn_index)
@@ -450,7 +459,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 kind: .User { text: clean.clone(), constraints: constraints.clone(), is_pinned_constraint: pin }
                 token_count: toks
                 raw_bytes: clean.len()
-                density_rho: fast_density(clean)
+                density_rho: fast_density(mut e, clean)
                 causal_parents: []
                 pinned_override: pin || !constraints.is_empty()
                 stability_zone: if pin { .Zone1Stable } else { .Zone2Volatile }
@@ -498,7 +507,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 kind: .Assistant { text: clean.clone(), reasoning: reasoning.clone(), is_hypothesis }
                 token_count: toks
                 raw_bytes: clean.len()
-                density_rho: fast_density(clean)
+                density_rho: fast_density(mut e, clean)
                 causal_parents: []
                 pinned_override: false
                 stability_zone: .Zone2Volatile
@@ -663,12 +672,15 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             for ef in effects {
                 match ef {
                     .Read { key, content_hash } => {
-                        e.sched.lookahead.observe(key.display())
+                        let disp = key.display()
+                        e.sched.lookahead.observe(disp)
+                        e.sched.survival.observe(disp, turn)
                         if key is .File { path, .. } { e.index.repo_map.upsert_file(path, raw_output) }
+                        let allow_wr = e.config.flags.compiler.contexture_write_read_alias
                         let ro = if content_hash.is_valid() {
-                            e.analysis.ssa.record_read(nid, turn, key, span_opt, content_hash, e.evicted_set, e.live_set)
+                            e.analysis.ssa.record_read_ex(nid, turn, key, span_opt, content_hash, e.evicted_set, e.live_set, allow_wr)
                         } else {
-                            e.analysis.ssa.record_read(nid, turn, key, span_opt, raw_h, e.evicted_set, e.live_set)
+                            e.analysis.ssa.record_read_ex(nid, turn, key, span_opt, raw_h, e.evicted_set, e.live_set, allow_wr)
                         }
                         for kid in ro.killed_redundant { killed_ids.push(kid) }
                         if ro.classification == .TrueControllerFault {
@@ -687,10 +699,22 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                                 mut e.ledger_c.ledger, mut e.ledger_c.merkle, nid,
                                 .LiveAlias { live_node: live_n }, e.sched.controller.bytes_per_token_ema
                             )
+                            // Contexture zero-bloat alias hygiene: when no prefix-cache invalidation penalty exists
+                            // (Uncached/Portal), mark redundant Read-After-Write alias dead immediately since `live_n`
+                            // already carries the exact verbatim file snapshot in context!
+                            if e.config.flags.compiler.contexture_write_read_alias
+                                && (!e.model.pricing.supports_prefix_cache || e.model.pricing.supports_portal_visibility) {
+                                if e.ledger_c.ledger.get_cloned(nid) is .Some(an) {
+                                    an.marked_dead = true
+                                    let _ = e.ledger_c.ledger.update_node(move an)
+                                }
+                            }
                         }
                     }
                     .Write { key, content_hash } => {
-                        e.sched.lookahead.observe(key.display())
+                        let disp = key.display()
+                        e.sched.lookahead.observe(disp)
+                        e.sched.survival.observe(disp, turn)
                         if key is .File { path, .. } { e.index.repo_map.upsert_file(path, raw_output) }
                         let wo = if content_hash.is_valid() {
                             e.analysis.ssa.record_write(nid, turn, key, span_opt, content_hash)
@@ -766,22 +790,40 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
 
     let active_nodes = e.ledger_c.ledger.active_nodes()
     let hard_budget = e.model.usable_window()
-    let sweet_spot = std.num.min(e.model.effective_window, hard_budget)
+    let base_sweet = std.num.min(e.model.effective_window, hard_budget)
+    // HorizonKV (`ashhart/HKV`) O(1) Bounded Active Working Set on Uncached regimes (P_buy == 0):
+    // When there is zero KV-prefix invalidation penalty, keep the active HBM working set tightly focused
+    // around 2.8K tokens and transparently demand-page offloaded stubs back from MerkleStore via HyperMem + CacheScout!
+    let uncached_horizon = e.config.flags.cache.horizon_tiered_prefetch
+        && !e.model.pricing.supports_prefix_cache
+        && !e.model.pricing.supports_portal_visibility
+    let sweet_spot = if uncached_horizon { std.num.min(base_sweet, 2_800) } else { base_sweet }
     let bpt = e.sched.controller.bytes_per_token_ema
 
-    // Zero-Pressure Fast Path (Upgrade #6): when total active tokens are comfortably below 70% of sweet spot
-    // AND zero SSA-dead nodes exist, every live node fits without competition — skip O(N) graph/BM25/Ward rescans!
-    let total_active_toks: u64 = 0
+    // Zero-Pressure Fast Path (Upgrade #6 + Round 2 decouple):
+    // Dead nodes are already excluded deterministically by `is_dead` in `optimize_context` Phase 1!
+    // Competition among LIVE nodes ONLY exists when `live_active_toks > 70% of sweet_spot` —
+    // decoupling `live_active_toks` from `dead_set.is_empty()` eliminates wasted O(N) retrieval + Zstd CELF
+    // rescans when plenty of budget remains, cutting p95 latency by 4x-6x with identical selection!
+    let live_active_toks: u64 = 0
     let dead_set: Set<u64> = Set.new()
+    let has_offloaded_stubs = false
     let n_count = active_nodes.len()
     for i in 0..n_count {
         let n = active_nodes[i]
-        total_active_toks += std.num.max(n.active_token_count(), 1)
+        let toks = std.num.max(n.active_token_count(), 1)
         let is_tail = (i + 2 >= n_count) && !n.marked_dead
         let is_p = n.pinned_override || n.stability_zone == .Zone0Immutable || active_pins.contains(n.id.raw) || is_tail
-        if n.marked_dead && !is_p { let _ = dead_set.insert(n.id.raw) }
+        if n.marked_dead && !is_p {
+            let _ = dead_set.insert(n.id.raw)
+        } else {
+            live_active_toks += toks
+            if n.kind is .ToolSpan(sp) {
+                if sp.outcome is .Stub { status: .Offloaded, .. } { has_offloaded_stubs = true }
+            }
+        }
     }
-    let zero_pressure = total_active_toks <= (sweet_spot * 7) / 10 && dead_set.is_empty()
+    let zero_pressure = live_active_toks <= (sweet_spot * 7) / 10 && !(uncached_horizon && has_offloaded_stubs)
 
     // 1. Compute 6 orthogonal relevance signals (only when under pressure or dead nodes present!).
     let bm25_s: std.OrderedMap<u64, f64> = if !zero_pressure { e.index.bm25.score_all(q, e.analysis.glossary) } else { std.OrderedMap.new() }
@@ -813,15 +855,91 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             err_targets_lower.push(std.text.ascii_lower_str(ek))
         }
     }
+    // v3 Upgrade (HyperMem ACL 2026): 3-level hypergraph Laplacian propagation (Episodes + Resources + Symbols)!
+    let hyper_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.graph.hypermem_hypergraph && n_count > 3 {
+        let hseeds: Vec<u64> = []
+        let t_st = n_count.saturating_sub(3)
+        for i in t_st..n_count { hseeds.push(active_nodes[i].id.raw) }
+        let q_toks = bloodycontext.info.tokenize_info_terms(q)
+        for fp in bloodycontext.transform.extract_file_paths(q) { q_toks.push(fp.clone()) }
+        e.index.hypermem.query_scores(hseeds, q_toks)
+    } else { std.OrderedMap.new() }
+    // v3 Upgrade (HorizonKV + CacheScout): staggered 1-step-ahead reuse-hazard prefetch map!
+    let prefetch_map: Map<str, f64> = Map.new()
+    if !zero_pressure && e.config.flags.cache.horizon_tiered_prefetch {
+        for (rk, haz) in e.sched.survival.predict_prefetch_resources(turn, 6) {
+            prefetch_map.insert(rk.clone(), haz)
+        }
+    }
+    // v3 Upgrade (StepKV 2026): collect active reasoning/tool error epochs for atomic step coherence!
+    let active_err_epochs: Set<u64> = Set.new()
+    if !zero_pressure && e.config.flags.opt.stepkv_coherence {
+        for ek in e.analysis.ssa.active_errors.keys() {
+            if e.analysis.ssa.active_errors.get_view(ek) is .Some(enids) {
+                for enid in enids {
+                    if e.ledger_c.ledger.get_view(enid) is .Some(enode) {
+                        let _ = active_err_epochs.insert(enode.user_turn_epoch)
+                    }
+                }
+            }
+        }
+    }
+
+    // v3 Upgrade (HorizonKV Demand-Paging + HyperMem Auto-Unfold):
+    // When previously-offloaded WarmRAM/ColdNVMe stubs are demanded by the active query (BM25),
+    // 3-level HyperMem episode hyperedges, or CacheScout 1-step reuse hazard, transparently page
+    // up to 2 highest-relevance stubs losslessly back into HotHBM from MerkleStore!
+    let demand_paged_ids: Set<u64> = Set.new()
+    if uncached_horizon && has_offloaded_stubs && !zero_pressure {
+        let unfold_cands: Vec<(u64, f64)> = []
+        for n in active_nodes {
+            if n.marked_dead { continue }
+            if n.kind is .ToolSpan(sp) {
+                if sp.outcome is .Stub { status: .Offloaded, .. } {
+                    let s_b = bm25_s.get_cloned(n.id.raw) ?? 0.0
+                    let s_h = hyper_s.get_cloned(n.id.raw) ?? 0.0
+                    let s_p: f64 = 0.0
+                    for rk in n.referenced_resources {
+                        let ph = prefetch_map.lookup(rk.display()) ?? 0.0
+                        if ph > s_p { s_p = ph }
+                    }
+                    let score = std.f64.max(std.f64.max(s_b, s_h), s_p)
+                    if score >= 0.42 {
+                        unfold_cands.push((n.id.raw, score))
+                    }
+                }
+            }
+        }
+        if !unfold_cands.is_empty() {
+            unfold_cands.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
+            let unfolded_any = false
+            let lim_u = std.num.min(unfold_cands.len(), 2)
+            for ui in 0..lim_u {
+                let uid = unfold_cands[ui].0
+                if bloodycontext.rewrite.unfold_tool_node(mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(uid), bpt) {
+                    let _ = demand_paged_ids.insert(uid)
+                    let _ = e.evicted_set.remove(uid)
+                    e.sched.tito.invalidate(uid)
+                    unfolded_any = true
+                }
+            }
+            if unfolded_any {
+                active_nodes = e.ledger_c.ledger.active_nodes()
+                n_count = active_nodes.len()
+            }
+        }
+    }
 
     // 2. Build typed `OptimizeRequest` candidates.
     let cands: Vec<bloodycontext.optimizer.CandidateItem> = Vec.with_capacity(n_count)
     for i in 0..n_count {
         let n = active_nodes[i]
         let is_tail = (i + 2 >= n_count) && !n.marked_dead
-        let is_pinned = n.pinned_override || n.stability_zone == .Zone0Immutable || active_pins.contains(n.id.raw) || is_tail
+        let is_pinned = n.pinned_override || n.stability_zone == .Zone0Immutable || active_pins.contains(n.id.raw) || is_tail || demand_paged_ids.contains(n.id.raw)
         let s_bm = if zero_pressure { 0.8 } else { bm25_s.get_cloned(n.id.raw) ?? 0.0 }
-        let s_ppr = ppr_s.get_cloned(n.id.raw) ?? 0.0
+        let s_ppr_raw = ppr_s.get_cloned(n.id.raw) ?? 0.0
+        let s_hyp = hyper_s.get_cloned(n.id.raw) ?? 0.0
+        let s_ppr = std.f64.min(std.f64.max(s_ppr_raw, s_hyp * 0.90) + 0.15 * s_hyp, 1.0)
         let s_cache = if zero_pressure { 0.8 } else { e.sched.cache.retention_prior(n.id.raw, turn) }
         let s_eng = engram_s.get_cloned(n.id.raw) ?? 0.0
         let s_ward = ward_s.get_cloned(n.id.raw) ?? 0.0
@@ -831,6 +949,10 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 let d_rk = rk.display()
                 let p = pred_map.lookup(d_rk) ?? 0.0
                 if p > s_look { s_look = p }
+                if e.config.flags.cache.horizon_tiered_prefetch {
+                    let ph = prefetch_map.lookup(d_rk) ?? 0.0
+                    if ph > s_look { s_look = ph }
+                }
                 if e.config.flags.cache.kvflow_ste_lookahead {
                     let dl = std.text.ascii_lower_str(d_rk)
                     for el in err_targets_lower {
@@ -839,6 +961,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 }
             }
         }
+        let step_coh = if !zero_pressure && e.config.flags.opt.stepkv_coherence && !n.marked_dead
+            && active_err_epochs.contains(n.user_turn_epoch) { 0.22 } else { 0.0 }
         let rec_boost = if i + 6 >= n_count { 0.35 } else { 0.0 }
         cands.push(bloodycontext.optimizer.CandidateItem {
             node_id: n.id.raw
@@ -849,8 +973,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             is_incumbent: e.live_set.contains(n.id.raw)
             is_articulation_bridge: e.cached_bridges.contains(n.id.raw)
             is_kv_cached: e.live_set.contains(n.id.raw)
-            raw_text: if zero_pressure { "" } else { n.searchable_text() }
-            signals: [std.f64.min(s_bm + rec_boost, 1.0), s_ppr, s_cache, s_eng, s_ward, s_look]
+            raw_text: if zero_pressure { "" } else { bounded_prefix_str(n.searchable_text(), 1_536) }
+            signals: [std.f64.min(s_bm + rec_boost + step_coh, 1.0), s_ppr, s_cache, s_eng, s_ward, s_look]
         })
     }
 
@@ -915,9 +1039,10 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
     let sweep_dec = if e.config.flags.cache.lazysweep {
-        e.sched.lazy_sweep.evaluate(
+        e.sched.lazy_sweep.evaluate_ex(
             slots, e.model.pricing, hard_budget, e.model.pricing.blend_recompute_ratio,
-            e.config.flags.adapters.frontier_adapters_and_thinking
+            e.config.flags.adapters.frontier_adapters_and_thinking,
+            e.config.flags.cache.bayesian_penelope_cut
         )
     } else {
         // Without LazySweep, physically sweep immediately on any dead/evicted node (busting prefix cache!).
@@ -1206,6 +1331,7 @@ pub fn Engine.forget_semantic(
             let _ = e.evicted_set.remove(nid.raw)
         }
         e.index.ward_tree.purge_nodes(raw_ids, needle)
+        e.index.hypermem.purge_nodes(raw_ids)
         e.index.bm25.scrub_matching(needle)
         mut_lessons = e.analysis.ssa.scrub_matching(needle)
         mut_decisions = e.gov.decisions.redact_matching_decisions(needle)

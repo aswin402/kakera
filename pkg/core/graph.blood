@@ -945,6 +945,169 @@ pub fn ClosedBlockWardTree.purge_nodes(mut wt: ClosedBlockWardTree, ids: [u64], 
     rebuild_parents(mut wt)
 }
 
+// ============================================================================
+// 4. HyperMem (ACL 2026, arXiv:2604.08256) — 3-Level Hypergraph Memory
+//    Topics (Resources/Symbols) -> Episodes (User Epochs) -> Facts (DagNodes)
+//    Exact 2-step Hypergraph Laplacian Random Walk weighted by `w(e) / |e|`!
+// ============================================================================
+
+pub struct HyperMemIndex {
+    pub edge_members: std.OrderedMap<str, Vec<u64>>
+    pub node_edges: std.OrderedMap<u64, Vec<str>>
+    pub edge_weights: Map<str, f64>
+}
+
+pub fn HyperMemIndex.new() -> HyperMemIndex {
+    HyperMemIndex {
+        edge_members: std.OrderedMap.new()
+        node_edges: std.OrderedMap.new()
+        edge_weights: Map.new()
+    }
+}
+
+priv fn hyper_attach(mut hm: HyperMemIndex, edge_key: str, node_id: u64, weight: f64) {
+    let mems = hm.edge_members.get_cloned(edge_key) ?? []
+    if !mems.contains(node_id) {
+        if mems.len() < 48 {
+            mems.push(node_id)
+            hm.edge_members.insert(edge_key.clone(), move mems)
+        }
+    }
+    let edges = hm.node_edges.get_cloned(node_id) ?? []
+    if !edges.contains(edge_key) {
+        edges.push(edge_key.clone())
+        hm.node_edges.insert(node_id, move edges)
+    }
+    hm.edge_weights.insert(edge_key.clone(), weight)
+}
+
+/// Registers a DAG node into its Episode, Resource-Topic, and distinctive Symbol-Topic hyperedges.
+pub fn HyperMemIndex.index_node(
+    mut hm: HyperMemIndex,
+    node_id: u64,
+    epoch_id: u64,
+    resources: [str],
+    symbols: [str],
+) {
+    hyper_attach(mut hm, "ep:$epoch_id", node_id, 0.85)
+    for r in resources {
+        if !r.is_empty() {
+            hyper_attach(mut hm, "res:$r", node_id, 1.35)
+        }
+    }
+    let sym_cap = std.num.min(symbols.len(), 8)
+    for i in 0..sym_cap {
+        let s = symbols[i]
+        if s.len() >= 4 {
+            hyper_attach(mut hm, "sym:${std.text.ascii_lower_str(s)}", node_id, 1.10)
+        }
+    }
+}
+
+/// Exact 2-step Hypergraph Laplacian propagation (HyperMem ACL 2026):
+/// Hop 1: query terms/paths + seed nodes -> incident Topic/Resource hyperedges -> matched nodes.
+/// Hop 2: matched nodes -> incident Episode hyperedges -> co-episode peer nodes weighted by `w(e) / |e|`!
+pub fn HyperMemIndex.query_scores(
+    hm: HyperMemIndex,
+    seed_nodes: [u64],
+    query_terms: [str],
+) -> std.OrderedMap<u64, f64> {
+    let edge_mass: Map<str, f64> = Map.new()
+    for u in seed_nodes {
+        if hm.node_edges.get_view(u) is .Some(es) {
+            let deg_u = std.num.max(es.len(), 1).to_f64()
+            for e in es {
+                let w = hm.edge_weights.lookup(e) ?? 1.0
+                let prev = edge_mass.lookup(e) ?? 0.0
+                edge_mass.insert(e.clone(), prev + (w / deg_u))
+            }
+        }
+    }
+    // Hop 1: match query terms & resource paths to Topic/Resource hyperedges (`sym:*`, `res:*`).
+    let hop1_nodes: Vec<u64> = []
+    for qt in query_terms {
+        if qt.len() < 3 { continue }
+        let low = std.text.ascii_lower_str(qt)
+        let sk = "sym:$low"
+        if hm.edge_members.get_view(sk) is .Some(ms) {
+            let prev = edge_mass.lookup(sk) ?? 0.0
+            edge_mass.insert(move sk, prev + 1.40)
+            for m in ms { if !hop1_nodes.contains(m) { hop1_nodes.push(m) } }
+        }
+        let rk1 = "res:$qt"
+        if hm.edge_members.get_view(rk1) is .Some(ms) {
+            let prev = edge_mass.lookup(rk1) ?? 0.0
+            edge_mass.insert(move rk1, prev + 1.60)
+            for m in ms { if !hop1_nodes.contains(m) { hop1_nodes.push(m) } }
+        }
+        let rk2 = "res:file:$qt"
+        if hm.edge_members.get_view(rk2) is .Some(ms) {
+            let prev = edge_mass.lookup(rk2) ?? 0.0
+            edge_mass.insert(move rk2, prev + 1.60)
+            for m in ms { if !hop1_nodes.contains(m) { hop1_nodes.push(m) } }
+        }
+    }
+    // Hop 2: propagate from Hop-1 matched nodes across their shared Episode hyperedges (`ep:*`)
+    // to surface co-episode peer artifacts even with ZERO direct lexical overlap!
+    for h1 in hop1_nodes {
+        if hm.node_edges.get_view(h1) is .Some(es) {
+            for e in es {
+                if e.starts_with("ep:") {
+                    let prev = edge_mass.lookup(e) ?? 0.0
+                    edge_mass.insert(e.clone(), prev + 1.20)
+                }
+            }
+        }
+    }
+
+    let scores: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    let max_s: f64 = 0.0
+    for ek in hm.edge_members.keys() {
+        let em = edge_mass.lookup(ek) ?? 0.0
+        if em <= 0.0 { continue }
+        if hm.edge_members.get_view(ek) is .Some(mems) {
+            let card = std.num.max(mems.len(), 1).to_f64()
+            let contrib = em / card
+            for nid in mems {
+                let nv = (scores.get_cloned(nid) ?? 0.0) + contrib
+                if nv > max_s { max_s = nv }
+                scores.insert(nid, nv)
+            }
+        }
+    }
+    if max_s > 1e-12 {
+        let norm: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+        for k in scores.keys() {
+            norm.insert(k, (scores.get_cloned(k) ?? 0.0) / max_s)
+        }
+        return norm
+    }
+    scores
+}
+
+/// Removes erased nodes from every hyperedge (GDPR zero-residue guarantee).
+pub fn HyperMemIndex.purge_nodes(mut hm: HyperMemIndex, ids: [u64]) {
+    if ids.is_empty() { return }
+    let drop_set: Set<u64> = Set.new()
+    for id in ids {
+        let _ = drop_set.insert(id)
+        let _ = hm.node_edges.remove(id)
+    }
+    for ek in hm.edge_members.keys() {
+        if hm.edge_members.get_cloned(ek) is .Some(mems) {
+            let kept: Vec<u64> = []
+            for m in mems {
+                if !drop_set.contains(m) { kept.push(m) }
+            }
+            if kept.is_empty() {
+                let _ = hm.edge_members.remove(ek)
+            } else {
+                hm.edge_members.insert(ek.clone(), move kept)
+            }
+        }
+    }
+}
+
 test "graph: ACL PPR, iterative Tarjan cuts, Dijkstra confidence, Leiden, RepoMap, cold-B2 WardTree" {
     // 1. Bridge graph: 1 - 2 - 3 - 4 (2 and 3 are articulation points!)
     let g = ContextGraph.new()
@@ -987,4 +1150,16 @@ test "graph: ACL PPR, iterative Tarjan cuts, Dijkstra confidence, Leiden, RepoMa
 
     let hits = wt.query("ed25519 signature verification jwt", 4, 5)
     assert (hits.get_cloned(3) ?? 0.0) > 0.0
+
+    // 4. HyperMem 3-level hypergraph multi-hop episode recall
+    let hm = HyperMemIndex.new()
+    hm.index_node(10, 1, ["src/auth.rs"], ["Ed25519Verifier", "AuthToken"])
+    hm.index_node(11, 1, ["src/session.rs"], ["SessionStore", "E0308"])
+    hm.index_node(20, 2, ["deploy/k8s.yaml"], ["IngressSpec"])
+    // Query names only E0308 (node 11) -> hyperedge ep:1 propagates cleanly to co-episode anchor node 10!
+    let hscores = hm.query_scores([11], ["E0308"])
+    assert (hscores.get_cloned(10) ?? 0.0) > (hscores.get_cloned(20) ?? 0.0)
+    hm.purge_nodes([10])
+    let hscores_after = hm.query_scores([11], ["E0308"])
+    assert (hscores_after.get_cloned(10) ?? 0.0) == 0.0
 }

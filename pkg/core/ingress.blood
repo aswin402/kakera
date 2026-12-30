@@ -31,6 +31,11 @@ pub fn IngressGate.estimate_tokens(g: IngressGate, text: str) -> u64 {
     std.num.max(std.f64.ceil(text.len().to_f64() / g.bytes_per_token).to_u64(), 1)
 }
 
+/// Measures intrinsic information density reusing `IngressGate`'s persistent `ZstdScratch` (zero alloc!).
+pub fn IngressGate.measure_density(mut g: IngressGate, text: str) -> f64 {
+    bloodycontext.info.intrinsic_density_with_scratch(text, mut g.zstd_scratch)
+}
+
 /// Strips ASCII/C0 control bytes (preserving `\n`, `\r`, `\t`) with zero-alloc fast path on clean text.
 pub fn sanitize_utf8(raw: str) -> str {
     let bytes: [u8] = raw
