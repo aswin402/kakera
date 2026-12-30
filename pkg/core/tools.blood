@@ -1,0 +1,92 @@
+namespace bloodycontext.tools
+
+// All 34 Pure-Core SDK Tool Commands (`caps: []`, zero disk I/O — disk-path OKF tools live in `pkg/store`!)
+
+@derive(Show, std.Json)
+pub struct ToolOutput {
+    pub ok: bool
+    pub tool: str
+    pub summary: str
+    pub payload_json: str
+    pub tokens_affected: u64
+}
+
+pub fn ToolOutput.ok_json(tool: str, summary: str, payload_json: str, tokens_affected: u64) -> ToolOutput {
+    ToolOutput {
+        ok: true
+        tool: tool.clone()
+        summary: summary.clone()
+        payload_json: payload_json.clone()
+        tokens_affected
+    }
+}
+
+pub fn ToolOutput.err(tool: str, message: str) -> ToolOutput {
+    let w = std.json.Writer.new()
+    w.object { mut w2 =>
+        w2.key("error"); w2.str(message)
+    }
+    ToolOutput {
+        ok: false
+        tool: tool.clone()
+        summary: message.clone()
+        payload_json: std.json.Writer.finish(move w)
+        tokens_affected: 0
+    }
+}
+
+/// Complete typed SDK ToolCall surface covering all LATTICE pure tools + `IngestTurn`.
+@derive(Show, std.Json)
+pub enum ToolCall {
+    // 1-4: Artifact & Merkle lossless recovery
+    FetchArtifact { hash: str, start_line: Option<u64>, end_line: Option<u64> }
+    SearchArtifact { hash: str, query: str, max_hits: u64 }
+    ListArtifacts { limit: u64 }
+    ReadSymbolBody { hash: str, symbol_name: str }
+
+    // 5-7: Session Search, Focus Compaction & Explainability
+    SearchSession { query: str, limit: u64 }
+    CompactFocus { query_hint: str, target_tokens: Option<u64> }
+    ExplainAttribution { limit: u64 }
+
+    // 8-12: Trajectory DAG Branching, Rewind, Folding & Markov Reset
+    BranchContext { name: str, from_node: Option<u64> }
+    SwitchBranch { name: str }
+    RewindContext { target_node: u64 }
+    FoldRegion { node_ids: Vec<u64>, summary: str }
+    UnfoldNode { node_id: u64 }
+    TriggerMarkovReset { keep_recent: u64 }
+
+    // 13-16: Pinning, Working Set, Tree Browse & Budget Forecast
+    PinNode { node_id: u64, reason: str, ttl_turns: u64, permanent: bool }
+    UnpinNode { node_id: u64 }
+    BrowseTree { query: str, top_k: u64 }
+    ForecastContextBudget { growth_tokens_per_turn: f64 }
+
+    // 17-20: DOX Contracts, Attestation, IFC Sink Check & GDPR Erasure
+    RegisterContract { path: str, markdown: str }
+    ActiveContracts { paths: Vec<str> }
+    AttestCommand { command: str, exit_code: i64, output_summary: str }
+    CheckSinkPolicy { node_id: u64, sink: bloodycontext.governance.SinkKind }
+    ForgetSemantic { query: str, reason: str, dry_run: bool }
+
+    // 21-25: Epistemic TMS, Glossary, Bitemporal & Decision Precedents
+    AddGlossarySynonym { term_a: str, term_b: str }
+    QueryBitemporal { key: str, valid_at: u64, tx_at: u64 }
+    RecordDecision { topic: str, choice: str, rationale: str, tags: Vec<str> }
+    RecordDecisionOutcome { decision_id: u64, positive: bool }
+    QueryPrecedents { query: str, top_k: u64 }
+
+    // 26-29: Pure In-Memory OKF v0.3, RepoMap, Profile & TTSR
+    ValidateOkfMemory { entries: Vec<bloodycontext.governance.OkfFileEntry> }
+    RenderRepoMap { active_paths: Vec<str>, max_tokens: u64 }
+    UpdateProfile { key: str, value: str, is_static: bool }
+    RegisterTtsrRule { id: str, pattern: str, injection_text: str, priority: u64 }
+
+    // 30-34: Progressive Tool Discovery, Subagents, Live Compression, Telemetry & Real DAG Ingestion!
+    DiscoverTools { query: str, category: Option<str>, limit: u64 }
+    SpawnSubagent { agent_id: str, read_only: bool, write_paths: Vec<str> }
+    CompressPayload { payload: str, tool_name: str, query_hint: str, ingest: bool }
+    GetStats
+    IngestTurn { event: bloodycontext.TurnEvent }
+}

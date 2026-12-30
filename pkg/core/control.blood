@@ -1,0 +1,384 @@
+namespace bloodycontext.control
+
+// Layer 5: Online Adaptive Control, 3-Tier LoopGuard & Bayesian TOIN Telemetry —
+//   - `OnlineController`: Primal-Dual Mirror Descent `lambda_t`, TCP AIMD target utilization,
+//     EXP3-IX 6-signal weights WITH bounded 512-entry `evicted_signal_ranks` archive (fixes Bug #2!),
+//     4-arm Hedge DtACI (`alpha_t` feeding Twilight nucleus live!), CompactionRL cross-segment blame,
+//     and live `bytes_per_token` EMA calibrated from real API usage reports!
+//   - `LoopGuard`: 3-tier k-cycle detector honoring `is_error`, LZ77/zstd marathon-thinking offload,
+//     and transcription drift / logprob E-detector
+//   - `ToolTelemetryMatrix`: Bayesian Beta posterior + wired per-tool `forward_ref_keys` (fixes Bug #11!)
+
+// ============================================================================
+// 1. OnlineController (Mirror Descent + AIMD + EXP3-IX + 4-Arm Hedge DtACI + CompactionRL)
+// ============================================================================
+
+pub struct OnlineController {
+    pub lambda_dual: f64
+    pub target_utilization: f64
+    pub signal_weights: [f64; 6]
+    pub dtaci_alpha: f64
+    priv dtaci_arm_alphas: [f64; 4]
+    priv dtaci_arm_weights: [f64; 4]
+    priv dtaci_gammas: [f64; 4]
+    pub target_fault_rate: f64
+    pub compaction_fidelity: f64
+    pub bytes_per_token_ema: f64
+    pub total_turns: u64
+    pub total_faults: u64
+    pub fault_free_streak: u64
+    // Bug #2 Fix: Bounded LRU archive (512 entries) retaining evicted nodes' signal ranks across delayed faults!
+    priv evicted_archive: bloodycontext.cache.PureLruPool<[f64; 6]>
+    pub delayed_fault_updates: u64
+}
+
+pub fn OnlineController.new() -> OnlineController {
+    OnlineController {
+        lambda_dual: 0.35
+        target_utilization: 0.82
+        signal_weights: [0.24, 0.20, 0.22, 0.14, 0.12, 0.08]
+        dtaci_alpha: 0.08
+        dtaci_arm_alphas: [0.08, 0.08, 0.08, 0.08]
+        dtaci_arm_weights: [0.25, 0.25, 0.25, 0.25]
+        dtaci_gammas: [0.01, 0.03, 0.08, 0.16]
+        target_fault_rate: 0.05
+        compaction_fidelity: 1.0
+        bytes_per_token_ema: 3.6
+        total_turns: 0
+        total_faults: 0
+        fault_free_streak: 0
+        evicted_archive: bloodycontext.cache.PureLruPool.new(512)
+        delayed_fault_updates: 0
+    }
+}
+
+/// Archives signal ranks for every node evicted this turn so delayed faults (>=2 turns later) still train EXP3-IX!
+pub fn OnlineController.record_evictions(
+    mut ctrl: OnlineController,
+    evicted: [bloodycontext.optimizer.EvictedRankEntry],
+) {
+    for e in evicted {
+        let key = "${e.node_id}"
+        let _ = ctrl.evicted_archive.put(key, e.signal_ranks)
+    }
+}
+
+/// Updates Mirror Descent dual `lambda_t`, TCP AIMD utilization, 4-arm Hedge DtACI, and CompactionRL on turn end.
+pub fn OnlineController.step_turn(
+    mut ctrl: OnlineController,
+    utilization_ratio: f64,
+    faulted_this_turn: bool,
+) {
+    ctrl.total_turns += 1
+    let err_t = if faulted_this_turn { 1.0 } else { 0.0 }
+
+    // 1. Primal-Dual Mirror Descent on budget price `lambda_t`.
+    let eta = 0.15 / std.f64.sqrt(std.f64.max(ctrl.total_turns.to_f64(), 1.0))
+    let excess = utilization_ratio - ctrl.target_utilization
+    ctrl.lambda_dual = std.f64.clamp(ctrl.lambda_dual * std.f64.exp(eta * excess), 0.05, 8.0)
+
+    // 2. TCP AIMD on target utilization + CompactionRL fidelity.
+    if faulted_this_turn {
+        ctrl.total_faults += 1
+        ctrl.fault_free_streak = 0
+        ctrl.target_utilization = std.f64.clamp(ctrl.target_utilization * 0.94, 0.55, 0.95)
+        ctrl.compaction_fidelity = std.f64.clamp(ctrl.compaction_fidelity * 1.12, 0.60, 1.65)
+    } else {
+        ctrl.fault_free_streak += 1
+        ctrl.target_utilization = std.f64.clamp(ctrl.target_utilization + 0.008, 0.55, 0.94)
+        if ctrl.fault_free_streak >= 6 {
+            ctrl.compaction_fidelity = std.f64.clamp(ctrl.compaction_fidelity * 0.985, 0.65, 1.65)
+        }
+    }
+
+    // 3. 4-Arm Hedge DtACI (`alpha_t` drives Twilight nucleus `target_p = 1 - alpha_t` live!).
+    let pinball_sum: f64 = 0.0
+    let new_w: [f64; 4] = [0.0; 4]
+    let eta_h = 0.35
+    for k in 0..4 {
+        let ak = ctrl.dtaci_arm_alphas[k]
+        let diff = err_t - ak
+        let pinball = if diff >= 0.0 { ctrl.target_fault_rate * diff } else { (ctrl.target_fault_rate - 1.0) * diff }
+        let w = ctrl.dtaci_arm_weights[k] * std.f64.exp(-eta_h * std.f64.abs(pinball))
+        new_w[k] = std.f64.max(w, 1e-6)
+        pinball_sum += new_w[k]
+        // Update arm alpha via ACI recursion: alpha_{t+1} = alpha_t + gamma_k * (target - err_t)
+        ctrl.dtaci_arm_alphas[k] = std.f64.clamp(ak + ctrl.dtaci_gammas[k] * (ctrl.target_fault_rate - err_t), 0.01, 0.45)
+    }
+    let blended_alpha: f64 = 0.0
+    for k in 0..4 {
+        ctrl.dtaci_arm_weights[k] = new_w[k] / std.f64.max(pinball_sum, 1e-12)
+        blended_alpha += ctrl.dtaci_arm_weights[k] * ctrl.dtaci_arm_alphas[k]
+    }
+    ctrl.dtaci_alpha = std.f64.clamp(blended_alpha, 0.01, 0.45)
+}
+
+/// Applies EXP3-IX blame update when an evicted node causes a verified controller page fault (even turns later!).
+pub fn OnlineController.on_verified_fault(mut ctrl: OnlineController, faulted_node_id: u64) -> bool {
+    let key = "$faulted_node_id"
+    let .Some(ranks) = ctrl.evicted_archive.get_cloned(key) else { return false }
+    ctrl.delayed_fault_updates += 1
+
+    // Signals that ranked the faulted node LOW incurred high loss (`1 - rank`); signals that ranked it HIGH earn reward!
+    let eta_exp = 0.18
+    let gamma_ix = 0.05
+    let w_sum: f64 = 0.0
+    for i in 0..6 {
+        let loss = std.f64.clamp(1.0 - ranks[i], 0.0, 1.0)
+        let ix_est = loss / (ctrl.signal_weights[i] + gamma_ix)
+        ctrl.signal_weights[i] = std.f64.max(ctrl.signal_weights[i] * std.f64.exp(-eta_exp * ix_est), 0.02)
+        w_sum += ctrl.signal_weights[i]
+    }
+    for i in 0..6 {
+        ctrl.signal_weights[i] /= std.f64.max(w_sum, 1e-12)
+    }
+    // Cross-segment CompactionRL boost for evicting a needed item.
+    ctrl.compaction_fidelity = std.f64.clamp(ctrl.compaction_fidelity * 1.08, 0.65, 1.65)
+    true
+}
+
+/// Calibrates live `bytes_per_token_ema` from real provider API `usage` token counts.
+pub fn OnlineController.calibrate_bpt(mut ctrl: OnlineController, prompt_bytes: u64, api_prompt_tokens: u64) {
+    if prompt_bytes < 64 || api_prompt_tokens < 16 { return }
+    let obs = std.f64.clamp(prompt_bytes.to_f64() / api_prompt_tokens.to_f64(), 1.5, 8.0)
+    ctrl.bytes_per_token_ema = 0.70 * ctrl.bytes_per_token_ema + 0.30 * obs
+}
+
+// ============================================================================
+// 2. 3-Tier LoopGuard (k-Cycle Honoring is_error + Marathon-Thinking + Drift E-Detector)
+// ============================================================================
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum LoopVerdict {
+    Healthy
+    CycleWarning { cycle_len: u64, repeats: u64 }
+    ErrorLoopIntervention { cycle_len: u64, repeats: u64 }
+    MarathonThinkingOffload { density_rho: f64 }
+    DriftAlert
+}
+
+priv struct ActionRecord {
+    pub signature: u64
+    pub is_error: bool
+    pub turn: u64
+}
+
+pub struct LoopGuard {
+    priv history: Vec<ActionRecord>
+    priv drift_detector: bloodycontext.info.ConformalEDetector
+    priv last_text_sig: bloodycontext.info.Char3Signature
+    priv has_last_sig: bool
+    pub total_interventions: u64
+}
+
+pub fn LoopGuard.new() -> LoopGuard {
+    LoopGuard {
+        history: Vec.with_capacity(64)
+        drift_detector: bloodycontext.info.ConformalEDetector.new(0.05)
+        last_text_sig: bloodycontext.info.char3_signature("")
+        has_last_sig: false
+        total_interventions: 0
+    }
+}
+
+/// Tier 1: Detects k-cycles (k in 1..=3) while explicitly honoring `is_error` (error loops trigger faster!).
+pub fn LoopGuard.observe_action(
+    mut lg: LoopGuard,
+    tool_name: str,
+    args_canonical: str,
+    is_error: bool,
+    turn: u64,
+) -> LoopVerdict {
+    let h = std.hash.mix64(std.hash.fnv1a(tool_name) ^ std.hash.mix64(std.hash.fnv1a(args_canonical)))
+    lg.history.push(ActionRecord { signature: h, is_error, turn })
+    if lg.history.len() > 64 {
+        let _ = try lg.history.remove(0)
+    }
+    let n = lg.history.len()
+    for k in 1..=3 {
+        if n < k * 2 { continue }
+        let reps: u64 = 1
+        let any_err = false
+        let pos = n
+        while pos >= k * 2 {
+            let match_k = true
+            for j in 0..k {
+                let a = lg.history[pos - k + j]
+                let b = lg.history[pos - 2 * k + j]
+                if a.signature != b.signature { match_k = false; break }
+                if a.is_error || b.is_error { any_err = true }
+            }
+            if match_k {
+                reps += 1
+                pos -= k
+            } else {
+                break
+            }
+        }
+        if any_err && reps >= 2 {
+            lg.total_interventions += 1
+            return .ErrorLoopIntervention { cycle_len: k, repeats: reps }
+        }
+        if !any_err && reps >= 4 {
+            return .CycleWarning { cycle_len: k, repeats: reps }
+        }
+    }
+    .Healthy
+}
+
+/// Tier 2: Marathon-thinking offload detector via Zstd intrinsic density.
+pub fn LoopGuard.check_marathon_thinking(mut lg: LoopGuard, thinking_text: str) -> LoopVerdict {
+    if thinking_text.len() < 1_500 { return .Healthy }
+    let rho = bloodycontext.info.intrinsic_density(thinking_text)
+    if rho < 0.16 {
+        lg.total_interventions += 1
+        return .MarathonThinkingOffload { density_rho: rho }
+    }
+    .Healthy
+}
+
+/// Tier 3: Transcription drift / repetition alert via Char-3gram Dice + Conformal E-Detector.
+pub fn LoopGuard.observe_assistant_output(mut lg: LoopGuard, text: str) -> LoopVerdict {
+    let cur = bloodycontext.info.char3_signature(text)
+    if !lg.has_last_sig {
+        lg.last_text_sig = cur
+        lg.has_last_sig = true
+        return .Healthy
+    }
+    let sim = bloodycontext.info.char3_dice(lg.last_text_sig, cur)
+    lg.last_text_sig = cur
+    if lg.drift_detector.observe(sim) && sim > 0.78 {
+        lg.total_interventions += 1
+        return .DriftAlert
+    }
+    .Healthy
+}
+
+// ============================================================================
+// 3. Bayesian ToolTelemetryMatrix (TOIN + Actively Wired forward_ref_keys — Bug #11!)
+// ============================================================================
+
+@derive(Show)
+pub struct ToolStats {
+    pub tool_name: str
+    pub calls: u64
+    pub successes: u64
+    pub failures: u64
+    pub mean_tokens: f64
+    pub mean_density: f64
+    pub forward_ref_keys: std.OrderedMap<str, u64>
+}
+
+pub fn ToolStats.posterior_success_rate(s: ToolStats) -> f64 {
+    // Beta(2, 1) optimistic prior -> (successes + 2) / (calls + 3)
+    (s.successes + 2).to_f64() / (s.calls + 3).to_f64()
+}
+
+pub struct ToolTelemetryMatrix {
+    pub stats: std.OrderedMap<str, ToolStats>
+    priv recent_schema_keys: Vec<(str, Vec<str>)> // (tool_name, schema_keys emitted recently)
+}
+
+pub fn ToolTelemetryMatrix.new() -> ToolTelemetryMatrix {
+    ToolTelemetryMatrix {
+        stats: std.OrderedMap.new()
+        recent_schema_keys: []
+    }
+}
+
+pub fn ToolTelemetryMatrix.record_call(
+    mut m: ToolTelemetryMatrix,
+    tool_name: str,
+    succeeded: bool,
+    tokens: u64,
+    density_rho: f64,
+    schema_keys: [str],
+) {
+    let t = tool_name.trim()
+    if t.is_empty() { return }
+    let st = m.stats.get_cloned(t) ?? ToolStats {
+        tool_name: t.clone()
+        calls: 0
+        successes: 0
+        failures: 0
+        mean_tokens: tokens.to_f64()
+        mean_density: density_rho
+        forward_ref_keys: std.OrderedMap.new()
+    }
+    st.calls += 1
+    if succeeded { st.successes += 1 } else { st.failures += 1 }
+    st.mean_tokens = 0.80 * st.mean_tokens + 0.20 * tokens.to_f64()
+    st.mean_density = 0.80 * st.mean_density + 0.20 * density_rho
+    m.stats.insert(t.clone(), move st)
+    if !schema_keys.is_empty() {
+        let ks: Vec<str> = []
+        for k in schema_keys { ks.push(k.clone()) }
+        m.recent_schema_keys.push((move t, move ks))
+        if m.recent_schema_keys.len() > 24 {
+            let _ = try m.recent_schema_keys.remove(0)
+        }
+    }
+}
+
+/// Scans a downstream turn's text to record which emitted tool schema keys were actually referenced (Bug #11 fix!).
+pub fn ToolTelemetryMatrix.observe_downstream_text(mut m: ToolTelemetryMatrix, text: str) {
+    if m.recent_schema_keys.is_empty() || text.is_empty() { return }
+    let low = std.text.ascii_lower_str(text)
+    for (tname, ks) in m.recent_schema_keys {
+        if m.stats.get_cloned(tname) is .Some(st) {
+            let updated = false
+            for k in ks {
+                let kl = std.text.ascii_lower_str(k)
+                if kl.len() >= 3 && low.contains(kl) {
+                    let prev = st.forward_ref_keys.get_cloned(k) ?? 0
+                    st.forward_ref_keys.insert(k.clone(), prev + 1)
+                    updated = true
+                }
+            }
+            if updated {
+                m.stats.insert(tname.clone(), move st)
+            }
+        }
+    }
+}
+
+/// Returns per-tool `forward_ref_keys` map for `CrushContext.forward_ref_keys` (wiring TOIN into JsonCrusher!).
+pub fn ToolTelemetryMatrix.forward_ref_map(m: ToolTelemetryMatrix, tool_name: str) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    if m.stats.get_view(tool_name.trim()) is .Some(st) {
+        for k in st.forward_ref_keys.keys() {
+            if st.forward_ref_keys.get_cloned(k) is .Some(cnt) {
+                out.insert(k.clone(), cnt)
+            }
+        }
+    }
+    out
+}
+
+test "control: EXP3-IX delayed fault rank archive (Bug #2), DtACI, LoopGuard is_error, TOIN forward_ref_keys" {
+    let ctrl = OnlineController.new()
+    ctrl.record_evictions([
+        bloodycontext.optimizer.EvictedRankEntry {
+            node_id: 42
+            signal_ranks: [0.95, 0.10, 0.10, 0.10, 0.10, 0.10]
+            evicted_turn: 2
+        }
+    ])
+    // Even 5 turns AFTER eviction, delayed fault MUST find archived ranks and boost signal 0!
+    for _ in 0..5 { ctrl.step_turn(0.80, false) }
+    let w0_before = ctrl.signal_weights[0]
+    assert ctrl.on_verified_fault(42)
+    assert ctrl.signal_weights[0] > w0_before && ctrl.delayed_fault_updates == 1
+    ctrl.step_turn(0.85, true)
+    assert ctrl.dtaci_alpha >= 0.01 && ctrl.dtaci_alpha <= 0.45
+
+    let lg = LoopGuard.new()
+    assert lg.observe_action("run_test", "auth", true, 1) == .Healthy
+    assert lg.observe_action("run_test", "auth", true, 2) is .ErrorLoopIntervention { .. }
+
+    let tm = ToolTelemetryMatrix.new()
+    tm.record_call("query_metrics", true, 512, 0.25, ["latency_ms", "service", "trace_id"])
+    tm.observe_downstream_text("Investigating the latency_ms spike on trace_id 991")
+    let fmap = tm.forward_ref_map("query_metrics")
+    assert (fmap.lookup("latency_ms") ?? 0) == 1 && (fmap.lookup("trace_id") ?? 0) == 1
+}

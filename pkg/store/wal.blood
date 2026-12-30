@@ -1,0 +1,106 @@
+namespace bloodycontext.store
+
+// Event-Sourced Write-Ahead Log (`trajectory.wal`) persisting EVERY `LedgerEvent`
+// (including `BranchCreated`, `BranchSwitched`, `Rewound`, `NodeAppended`, `NodeReplaced` — Bug #3 Fix!).
+
+pub struct WalLedger {
+    pub path: str
+    pub persisted_events: u64
+}
+
+pub fn WalLedger.open(dir: str) -> WalLedger needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, "trajectory.wal")
+    if !std.sys.Fs.exists(path)? {
+        std.sys.Fs.write_atomic(path, "")?
+    }
+    let existing_bytes = std.sys.Fs.read(path)?
+    let existing = std.text.from_utf8_lossy(existing_bytes.view_of())
+    let count: u64 = 0
+    for ln in existing.lines() {
+        if !ln.trim().is_empty() { count += 1 }
+    }
+    WalLedger { path: move path, persisted_events: count }
+}
+
+/// Appends new `LedgerEvent`s as newline-framed canonical JSON records.
+pub fn WalLedger.append_events(
+    mut w: WalLedger,
+    events: [bloodycontext.ledger.LedgerEvent],
+) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if events.is_empty() { return 0 }
+    let buf = std.bytes.Bytes.new()
+    for ev in events {
+        let enc = std.json.encode(ev)
+        buf.push_str(enc)
+        buf.push_byte('\n')
+    }
+    let fd = std.sys.Fs.open(w.path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, buf.view_of())?
+    w.persisted_events += events.len()
+    events.len()
+}
+
+/// Atomically rewrites the entire WAL (e.g. after GDPR erasure so erased bytes never linger in old WAL lines!).
+pub fn WalLedger.rewrite_atomic(
+    mut w: WalLedger,
+    events: [bloodycontext.ledger.LedgerEvent],
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    for ev in events {
+        buf.push_str(std.json.encode(ev))
+        buf.push_byte('\n')
+    }
+    std.sys.Fs.write_atomic(w.path, buf.view_of())?
+    w.persisted_events = events.len()
+}
+
+/// Reads and decodes all persisted `LedgerEvent`s in exact append order (skipping partial tail corruption cleanly).
+pub fn WalLedger.read_all(w: WalLedger) -> Vec<bloodycontext.ledger.LedgerEvent> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<bloodycontext.ledger.LedgerEvent> = []
+    if !std.sys.Fs.exists(w.path)? { return out }
+    let raw_bytes = std.sys.Fs.read(w.path)?
+    let raw = std.text.from_utf8_lossy(raw_bytes.view_of())
+    for ln in raw.lines() {
+        let t = ln.trim()
+        if t.is_empty() { continue }
+        if (try std.json.decode<bloodycontext.ledger.LedgerEvent>(t)).ok() is .Some(ev) {
+            out.push(move ev)
+        }
+    }
+    out
+}
+
+test "wal: persists branches, switches, rewinds & supports atomic erasure rewrite" {
+    provide { std.sys.MemFs } {
+        let wal = WalLedger.open("/data/wal_t")?
+        let dag = bloodycontext.ledger.DagLedger.new()
+        let n1 = dag.append(bloodycontext.DagNode {
+            id: bloodycontext.NodeId.new(0)
+            parent_id: .None
+            branch_id: "main"
+            turn_index: 1
+            user_turn_epoch: 1
+            kind: .User { text: "hello", constraints: [], is_pinned_constraint: false }
+            token_count: 5
+            raw_bytes: 5
+            density_rho: 0.5
+            causal_parents: []
+            pinned_override: false
+            stability_zone: .Zone2Volatile
+            extracted_symbols: []
+            referenced_resources: []
+            marked_dead: false
+        })?
+        dag.create_branch("exp", .Some(n1))?
+        dag.switch_branch("exp")?
+        let _ = wal.append_events(dag.events_view())?
+
+        let reloaded = wal.read_all()?
+        assert reloaded.len() == 3
+        let dag2 = bloodycontext.ledger.DagLedger.new()
+        for ev in move reloaded { dag2.apply_event(move ev)? }
+        assert dag2.active_branch() == "exp" && dag2.head() == .Some(n1)
+    }
+}

@@ -1,0 +1,700 @@
+namespace bloodycontext.info
+
+// Information-Theoretic Lexical Retrieval, Associative Bridges & Phase-Boundary Detection:
+//   - L1 `u32` CSR `CorpusBm25` (exact BM25 + Glossary max-envelope fusion + clean doc removal)
+//   - Stack-packed `[u32; 32]` Char-3gram MinHash Dice similarity (zero heap alloc)
+//   - Sparse-reset NPMI / PPMI `PpmiAssociationIndex` + Zero-Redundancy Bridge Criterion
+//   - Jensen-Shannon Divergence + exact Lanczos `ln_gamma` Student-t NIG `BocpdDetector`
+//     + Bhattacharyya-Ramdas `ConformalEDetector` -> unified `PhaseBoundaryDetector`
+
+// ============================================================================
+// 1. L1 u32 CSR CorpusBm25 + Glossary Max-Envelope Fusion
+// ============================================================================
+
+pub fn tokenize_info_terms(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n && out.len() < 2_048 {
+        while i < n && !(bloodycontext.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
+        let start = i
+        while i < n && (bloodycontext.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
+        let len = i - start
+        if len >= 2 && len <= 64 {
+            let tok = std.text.ascii_lower_str(text[start..i].clone())
+            out.push(move tok)
+        }
+    }
+    out
+}
+
+@derive(Copy, Eq, Ord, Show)
+pub struct TermTf {
+    pub term_id: u32
+    pub tf: u32
+}
+
+/// Compact L1 `u32`-indexed corpus BM25 scorer with exact DF maintenance on document removal.
+pub struct CorpusBm25 {
+    priv term_to_id: Map<str, u32>
+    priv df: Vec<u32>
+    priv doc_terms: std.OrderedMap<u64, Vec<TermTf>>
+    priv doc_len: Map<u64, u32>
+    pub total_docs: u64
+    pub total_len: u64
+    pub k1: f64
+    pub b: f64
+}
+
+pub fn CorpusBm25.new() -> CorpusBm25 {
+    CorpusBm25 {
+        term_to_id: Map.new()
+        df: []
+        doc_terms: std.OrderedMap.new()
+        doc_len: Map.new()
+        total_docs: 0
+        total_len: 0
+        k1: 1.2
+        b: 0.75
+    }
+}
+
+priv fn intern_term_u32(mut idx: CorpusBm25, term: str) -> u32 {
+    match idx.term_to_id.lookup(term) {
+        .Some(tid) => tid
+        .None => {
+            let tid = idx.df.len().to_u32()
+            idx.df.push(0)
+            idx.term_to_id.insert(term.clone(), tid)
+            tid
+        }
+    }
+}
+
+pub fn CorpusBm25.remove_doc(mut idx: CorpusBm25, doc_id: u64) {
+    if idx.doc_terms.remove(doc_id) is .Some(entries) {
+        for e in entries {
+            let tid = e.term_id.to_u64()
+            if tid < idx.df.len() && idx.df[tid] > 0 {
+                idx.df[tid] -= 1
+            }
+        }
+        if idx.doc_len.remove(doc_id) is .Some(dl) {
+            idx.total_len = idx.total_len.saturating_sub(dl.to_u64())
+        }
+        idx.total_docs = idx.total_docs.saturating_sub(1)
+    }
+}
+
+pub fn CorpusBm25.index_doc(mut idx: CorpusBm25, doc_id: u64, text: str) {
+    idx.remove_doc(doc_id)
+    let toks = tokenize_info_terms(text)
+    if toks.is_empty() { return }
+    let counts: Map<u32, u32> = Map.new()
+    for t in toks {
+        let tid = intern_term_u32(mut idx, t)
+        let prev = counts.lookup(tid) ?? 0
+        counts.insert(tid, prev + 1)
+    }
+    let vec: Vec<TermTf> = Vec.with_capacity(counts.len())
+    for tid in counts.keys_view() {
+        let tf = counts.lookup(tid) ?? 0
+        let ti = tid.to_u64()
+        if ti < idx.df.len() { idx.df[ti] += 1 }
+        vec.push(TermTf { term_id: tid, tf })
+    }
+    vec.sort_by { a, b => a.term_id.cmp(b.term_id) }
+    let dlen = toks.len().to_u32()
+    idx.doc_terms.insert(doc_id, move vec)
+    idx.doc_len.insert(doc_id, dlen)
+    idx.total_docs += 1
+    idx.total_len += dlen.to_u64()
+}
+
+priv fn lookup_tf_sorted(entries: [TermTf], target: u32) -> u32 {
+    let lo: u64 = 0
+    let hi = entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let k = entries[mid].term_id
+        if k == target { return entries[mid].tf }
+        if k < target { lo = mid + 1 } else { hi = mid }
+    }
+    0
+}
+
+pub fn CorpusBm25.idf(idx: CorpusBm25, term_id: u32) -> f64 {
+    let ti = term_id.to_u64()
+    if idx.total_docs == 0 || ti >= idx.df.len() { return 0.0 }
+    let n = idx.total_docs.to_f64()
+    let df = idx.df[ti].to_f64()
+    std.f64.ln(1.0 + (n - df + 0.5) / (df + 0.5))
+}
+
+/// Scores a single document against weighted query terms (supports Glossary max-envelope fusion!).
+pub fn CorpusBm25.score_doc_weighted(idx: CorpusBm25, doc_id: u64, weighted_terms: [(str, f64)]) -> f64 {
+    if idx.total_docs == 0 || weighted_terms.is_empty() { return 0.0 }
+    let .Some(entries) = idx.doc_terms.get_view(doc_id) else { return 0.0 }
+    let dlen = (idx.doc_len.lookup(doc_id) ?? 1).to_f64()
+    let avgdl = std.f64.max(idx.total_len.to_f64() / idx.total_docs.to_f64(), 1.0)
+    let norm = idx.k1 * (1.0 - idx.b + idx.b * (dlen / avgdl))
+    let total: f64 = 0.0
+    for (term, weight) in weighted_terms {
+        if weight <= 0.0 { continue }
+        if idx.term_to_id.lookup(term) is .Some(tid) {
+            let tf = lookup_tf_sorted(entries.view_of(), tid).to_f64()
+            if tf > 0.0 {
+                let idf = idx.idf(tid)
+                total += weight * idf * (tf * (idx.k1 + 1.0)) / (tf + norm)
+            }
+        }
+    }
+    total
+}
+
+/// Scores all indexed documents with optional Glossary max-envelope fusion (`max(direct, syn_weight * syn)`).
+pub fn CorpusBm25.score_all(
+    idx: CorpusBm25,
+    query_text: str,
+    glossary: bloodycontext.compiler.GlossaryGraph,
+) -> std.OrderedMap<u64, f64> {
+    let raw_terms = tokenize_info_terms(query_text)
+    if raw_terms.is_empty() { return std.OrderedMap.new() }
+    let direct_weighted: Vec<(str, f64)> = []
+    let seen: Set<str> = Set.new()
+    for t in raw_terms {
+        if seen.insert(t.clone()) {
+            direct_weighted.push((t.clone(), 1.0))
+        }
+    }
+    let expanded = glossary.expand_query_terms(raw_terms, 4)
+
+    let out: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    let max_s: f64 = 0.0
+    for did in idx.doc_terms.keys() {
+        let s_direct = idx.score_doc_weighted(did, direct_weighted)
+        let s_exp = idx.score_doc_weighted(did, expanded)
+        let fused = std.f64.max(s_direct, 0.92 * s_exp)
+        if fused > 0.0 {
+            if fused > max_s { max_s = fused }
+            out.insert(did, fused)
+        }
+    }
+    if max_s > 1e-12 {
+        for did in out.keys() {
+            if out.get_cloned(did) is .Some(v) {
+                out.insert(did, std.f64.clamp(v / max_s, 0.0, 1.0))
+            }
+        }
+    }
+    out
+}
+
+pub fn CorpusBm25.scrub_matching(mut idx: CorpusBm25, needle_lower: str) {
+    if needle_lower.is_empty() { return }
+    let drop_keys: Vec<str> = []
+    for k in idx.term_to_id.keys_view() {
+        if k.contains(needle_lower) { drop_keys.push(k.clone()) }
+    }
+    for k in move drop_keys {
+        let _ = idx.term_to_id.remove(k)
+    }
+}
+
+// ============================================================================
+// 2. Stack-Packed [u32; 32] Char-3gram Bottom-K Sketch & Dice Similarity
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub struct Char3Signature {
+    pub hashes: [u32; 32]
+    pub len: u8
+}
+
+priv fn lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+/// Zero-allocation stack-packed bottom-32 char-3gram signature.
+pub fn char3_signature(text: str) -> Char3Signature {
+    let hashes: [u32; 32] = [0xFFFFFFFF; 32]
+    let count: u64 = 0
+    let bytes: [u8] = text
+    let n = bytes.len()
+    if n < 3 {
+        return Char3Signature { hashes, len: 0 }
+    }
+    let lim = std.num.min(n - 2, 2_048)
+    for i in 0..lim {
+        let a = lower_byte(bytes[i])
+        let b = lower_byte(bytes[i + 1])
+        let c = lower_byte(bytes[i + 2])
+        if a <= ' ' && b <= ' ' && c <= ' ' { continue }
+        let raw_k: u64 = (a.to_u64() << 16) | (b.to_u64() << 8) | c.to_u64()
+        let h = (std.hash.mix64(raw_k ^ 0x9E3779B97F4A7C15) & 0xFFFFFFFF).to_u32()
+        // Insert into sorted bottom-32 array without duplicates.
+        if count == 32 && h >= hashes[31] { continue }
+        let dup = false
+        let pos = count
+        for j in 0..count {
+            if hashes[j] == h { dup = true; break }
+            if h < hashes[j] { pos = j; break }
+        }
+        if dup { continue }
+        let limit_end = std.num.min(count, 31)
+        let k = limit_end
+        while k > pos {
+            hashes[k] = hashes[k - 1]
+            k -= 1
+        }
+        hashes[pos] = h
+        if count < 32 { count += 1 }
+    }
+    Char3Signature { hashes, len: count.to_u8() }
+}
+
+/// O(32) sorted-merge Dice similarity over stack-packed `[u32; 32]` char-3gram sketches.
+pub fn char3_dice(a: Char3Signature, b: Char3Signature) -> f64 {
+    let la = a.len.to_u64()
+    let lb = b.len.to_u64()
+    if la == 0 || lb == 0 { return 0.0 }
+    let i: u64 = 0
+    let j: u64 = 0
+    let inter: u64 = 0
+    while i < la && j < lb {
+        let va = a.hashes[i]
+        let vb = b.hashes[j]
+        if va == vb {
+            inter += 1
+            i += 1
+            j += 1
+        } else if va < vb {
+            i += 1
+        } else {
+            j += 1
+        }
+    }
+    (2.0 * inter.to_f64()) / (la + lb).to_f64()
+}
+
+// ============================================================================
+// 3. Sparse-Reset NPMI / PPMI Associative Index + Zero-Redundancy Bridge Criterion
+// ============================================================================
+
+pub struct PpmiAssociationIndex {
+    priv doc_count: u64
+    priv term_df: Map<str, u64>
+    priv pair_df: Map<u64, u64> // zero-alloc symmetric 64-bit pair hashes!
+    priv doc_vocab: std.OrderedMap<u64, Vec<str>>
+}
+
+pub fn PpmiAssociationIndex.new() -> PpmiAssociationIndex {
+    PpmiAssociationIndex {
+        doc_count: 0
+        term_df: Map.new()
+        pair_df: Map.new()
+        doc_vocab: std.OrderedMap.new()
+    }
+}
+
+priv fn pair_key(a: str, b: str) -> u64 {
+    let ha = std.hash.fnv1a(a)
+    let hb = std.hash.fnv1a(b)
+    let lo = std.num.min(ha, hb)
+    let hi = std.num.max(ha, hb)
+    std.hash.mix64(lo ^ std.hash.mix64(hi ^ 0x9E3779B97F4A7C15))
+}
+
+pub fn PpmiAssociationIndex.index_doc(mut p: PpmiAssociationIndex, doc_id: u64, text: str) {
+    p.remove_doc(doc_id)
+    let raw = tokenize_info_terms(text)
+    let uniq: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for t in raw {
+        if t.len() >= 3 && seen.insert(t.clone()) {
+            uniq.push(t.clone())
+            if uniq.len() >= 16 { break }
+        }
+    }
+    if uniq.is_empty() { return }
+    p.doc_count += 1
+    let hs: Vec<u64> = Vec.with_capacity(uniq.len())
+    for t in uniq {
+        let c = p.term_df.lookup(t) ?? 0
+        p.term_df.insert(t.clone(), c + 1)
+        hs.push(std.hash.fnv1a(t))
+    }
+    for i in 0..hs.len() {
+        for j in (i + 1)..hs.len() {
+            let lo = std.num.min(hs[i], hs[j])
+            let hi = std.num.max(hs[i], hs[j])
+            let pk = std.hash.mix64(lo ^ std.hash.mix64(hi ^ 0x9E3779B97F4A7C15))
+            let pc = p.pair_df.lookup(pk) ?? 0
+            p.pair_df.insert(pk, pc + 1)
+        }
+    }
+    p.doc_vocab.insert(doc_id, move uniq)
+}
+
+pub fn PpmiAssociationIndex.remove_doc(mut p: PpmiAssociationIndex, doc_id: u64) {
+    if p.doc_vocab.remove(doc_id) is .Some(uniq) {
+        p.doc_count = p.doc_count.saturating_sub(1)
+        let hs: Vec<u64> = Vec.with_capacity(uniq.len())
+        for t in uniq {
+            let c = p.term_df.lookup(t) ?? 0
+            if c <= 1 { let _ = p.term_df.remove(t) } else { p.term_df.insert(t.clone(), c - 1) }
+            hs.push(std.hash.fnv1a(t))
+        }
+        for i in 0..hs.len() {
+            for j in (i + 1)..hs.len() {
+                let lo = std.num.min(hs[i], hs[j])
+                let hi = std.num.max(hs[i], hs[j])
+                let pk = std.hash.mix64(lo ^ std.hash.mix64(hi ^ 0x9E3779B97F4A7C15))
+                let pc = p.pair_df.lookup(pk) ?? 0
+                if pc <= 1 { let _ = p.pair_df.remove(pk) } else { p.pair_df.insert(pk, pc - 1) }
+            }
+        }
+    }
+}
+
+/// Normalized Pointwise Mutual Information `NPMI(a, b) in [-1, 1]`, plus positive `PPMI`.
+pub fn PpmiAssociationIndex.npmi(p: PpmiAssociationIndex, a: str, b: str) -> f64 {
+    if p.doc_count < 2 || a == b { return 0.0 }
+    let cab = p.pair_df.lookup(pair_key(a, b)) ?? 0
+    if cab == 0 { return 0.0 }
+    let ca = p.term_df.lookup(a) ?? 0
+    let cb = p.term_df.lookup(b) ?? 0
+    if ca == 0 || cb == 0 { return 0.0 }
+    let n = p.doc_count.to_f64()
+    let pab = cab.to_f64() / n
+    let pa = ca.to_f64() / n
+    let pb = cb.to_f64() / n
+    let pmi = std.f64.log2(pab / std.f64.max(pa * pb, 1e-12))
+    let denom = -std.f64.log2(std.f64.clamp(pab, 1e-12, 0.999999))
+    std.f64.clamp(pmi / std.f64.max(denom, 1e-9), -1.0, 1.0)
+}
+
+/// Zero-Redundancy Bridge Criterion: finds non-redundant associative bridge terms for `query_terms`.
+pub fn PpmiAssociationIndex.expand_bridges(
+    p: PpmiAssociationIndex,
+    query_terms: [str],
+    max_bridges: u64,
+) -> Vec<(str, f64)> {
+    if p.doc_count < 3 || query_terms.is_empty() { return [] }
+    let qset: Set<str> = Set.new()
+    for q in query_terms { let _ = qset.insert(std.text.ascii_lower_str(q)) }
+    let cands: std.OrderedMap<str, f64> = std.OrderedMap.new()
+    for term in p.term_df.keys_view() {
+        if qset.contains(term) { continue }
+        let df = p.term_df.lookup(term) ?? 0
+        if df < 2 || df * 3 > p.doc_count * 2 { continue }
+        let best_npmi: f64 = 0.0
+        for q in qset.items_view() {
+            let v = p.npmi(q, term)
+            if v > best_npmi { best_npmi = v }
+        }
+        if best_npmi >= 0.25 {
+            cands.insert(term.clone(), best_npmi * 0.65)
+        }
+    }
+    let ranked: Vec<(str, f64)> = []
+    for k in cands.keys() {
+        if cands.get_cloned(k) is .Some(w) { ranked.push((k.clone(), w)) }
+    }
+    ranked.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+    let out: Vec<(str, f64)> = []
+    let lim = std.num.min(max_bridges, ranked.len())
+    for i in 0..lim { out.push(ranked[i].clone()) }
+    out
+}
+
+pub fn PpmiAssociationIndex.reset(mut p: PpmiAssociationIndex) {
+    p.doc_count = 0
+    p.term_df = Map.new()
+    p.pair_df = Map.new()
+    p.doc_vocab = std.OrderedMap.new()
+}
+
+// ============================================================================
+// 4. JSD + Lanczos ln_gamma Student-t NIG BOCPD + Conformal E-Detector
+// ============================================================================
+
+/// Base-2 Jensen-Shannon Divergence in `[0, 1]` over two discrete probability histograms.
+pub fn jensen_shannon_divergence(p: [f64], q: [f64]) -> f64 {
+    let n = std.num.min(p.len(), q.len())
+    if n == 0 { return 0.0 }
+    let sp: f64 = 0.0
+    let sq: f64 = 0.0
+    for i in 0..n {
+        if p[i] > 0.0 { sp += p[i] }
+        if q[i] > 0.0 { sq += q[i] }
+    }
+    if sp <= 1e-12 || sq <= 1e-12 { return 0.0 }
+    let jsd: f64 = 0.0
+    for i in 0..n {
+        let pi = std.f64.max(p[i], 0.0) / sp
+        let qi = std.f64.max(q[i], 0.0) / sq
+        let mi = 0.5 * (pi + qi)
+        if pi > 1e-15 { jsd += 0.5 * pi * std.f64.log2(pi / mi) }
+        if qi > 1e-15 { jsd += 0.5 * qi * std.f64.log2(qi / mi) }
+    }
+    std.f64.clamp(jsd, 0.0, 1.0)
+}
+
+/// 9-term Lanczos approximation of `ln(Gamma(z))` (accurate to ~1e-12 for `z > 0`).
+pub fn ln_gamma(z_in: f64) -> f64 {
+    let c0 = 0.99999999999980993
+    let c1 = 676.5203681218851
+    let c2 = -1259.1392167224028
+    let c3 = 771.32342877765313
+    let c4 = -176.61502916214059
+    let c5 = 12.507343278686905
+    let c6 = -0.13857109526572012
+    let c7 = 9.9843695780195716e-6
+    let c8 = 1.5056327351493116e-7
+    let z = std.f64.max(z_in, 1e-9) - 1.0
+    let x = c0 + c1 / (z + 1.0) + c2 / (z + 2.0) + c3 / (z + 3.0) + c4 / (z + 4.0)
+        + c5 / (z + 5.0) + c6 / (z + 6.0) + c7 / (z + 7.0) + c8 / (z + 8.0)
+    let t = z + 7.5
+    0.5 * std.f64.ln(6.283185307179586) + (z + 0.5) * std.f64.ln(t) - t + std.f64.ln(std.f64.max(x, 1e-300))
+}
+
+/// Exact Student-t predictive log-density `log p(x | df, mu, scale)`.
+pub fn student_t_log_pdf(x: f64, df: f64, mu: f64, scale: f64) -> f64 {
+    let nu = std.f64.max(df, 0.5)
+    let sc = std.f64.max(scale, 1e-6)
+    let z = (x - mu) / sc
+    ln_gamma(0.5 * (nu + 1.0)) - ln_gamma(0.5 * nu)
+        - 0.5 * std.f64.ln(nu * 3.141592653589793) - std.f64.ln(sc)
+        - 0.5 * (nu + 1.0) * std.f64.ln(1.0 + (z * z) / nu)
+}
+
+@derive(Copy)
+priv struct NigParams {
+    pub mu: f64
+    pub kappa: f64
+    pub alpha: f64
+    pub beta: f64
+}
+
+/// Adams-MacKay (2007) Conjugate Normal-Inverse-Gamma BOCPD with Student-t predictive density.
+pub struct BocpdDetector {
+    priv hazard: f64
+    priv max_run: u64
+    priv prior: NigParams
+    priv run_probs: Vec<f64>
+    priv stats: Vec<NigParams>
+    pub last_cp_prob: f64
+    pub map_run_length: u64
+}
+
+pub fn BocpdDetector.new(expected_run_length: f64) -> BocpdDetector {
+    let prior = NigParams { mu: 0.0, kappa: 0.5, alpha: 1.5, beta: 0.1 }
+    BocpdDetector {
+        hazard: 1.0 / std.f64.max(expected_run_length, 4.0)
+        max_run: 64
+        prior
+        run_probs: [1.0]
+        stats: [prior]
+        last_cp_prob: 0.0
+        map_run_length: 0
+    }
+}
+
+/// Observes scalar `x` and returns posterior changepoint probability `P(r_t = 0 | x_{1:t})`.
+pub fn BocpdDetector.observe(mut b: BocpdDetector, x: f64) -> f64 {
+    let m = b.run_probs.len()
+    let pred: Vec<f64> = Vec.with_capacity(m)
+    for i in 0..m {
+        let p = b.stats[i]
+        let df = 2.0 * p.alpha
+        let scale = std.f64.sqrt(p.beta * (p.kappa + 1.0) / std.f64.max(p.alpha * p.kappa, 1e-9))
+        let lp = student_t_log_pdf(x, df, p.mu, scale)
+        pred.push(std.f64.exp(std.f64.clamp(lp, -60.0, 20.0)))
+    }
+    let next_len = std.num.min(m + 1, b.max_run)
+    let next_probs: Vec<f64> = Vec.filled(next_len, 0.0)
+    let cp_mass: f64 = 0.0
+    for i in 0..m {
+        let joint = b.run_probs[i] * pred[i]
+        cp_mass += joint * b.hazard
+        if i + 1 < next_len {
+            next_probs[i + 1] = joint * (1.0 - b.hazard)
+        } else {
+            next_probs[next_len - 1] += joint * (1.0 - b.hazard)
+        }
+    }
+    next_probs[0] = cp_mass
+    let sum: f64 = 0.0
+    for v in next_probs { sum += v }
+    if sum > 1e-30 {
+        for i in 0..next_len { next_probs[i] /= sum }
+    } else {
+        next_probs[0] = 1.0
+    }
+
+    let next_stats: Vec<NigParams> = Vec.with_capacity(next_len)
+    next_stats.push(b.prior)
+    for i in 0..(next_len - 1) {
+        let p = b.stats[i]
+        let k_new = p.kappa + 1.0
+        let mu_new = (p.kappa * p.mu + x) / k_new
+        let a_new = p.alpha + 0.5
+        let dx = x - p.mu
+        let b_new = p.beta + 0.5 * (p.kappa * dx * dx) / k_new
+        next_stats.push(NigParams { mu: mu_new, kappa: k_new, alpha: a_new, beta: b_new })
+    }
+
+    let best_r: u64 = 0
+    let best_p: f64 = -1.0
+    for i in 0..next_len {
+        if next_probs[i] > best_p {
+            best_p = next_probs[i]
+            best_r = i
+        }
+    }
+    b.last_cp_prob = next_probs[0]
+    b.map_run_length = best_r
+    b.run_probs = move next_probs
+    b.stats = move next_stats
+    b.last_cp_prob
+}
+
+/// Bhattacharyya-Ramdas Conformal E-Detector (anytime-valid sequential shift alarm).
+pub struct ConformalEDetector {
+    priv window: Vec<f64>
+    priv max_window: u64
+    pub wealth: f64
+    pub threshold: f64
+    pub alarms: u64
+}
+
+pub fn ConformalEDetector.new(alpha: f64) -> ConformalEDetector {
+    ConformalEDetector {
+        window: Vec.with_capacity(32)
+        max_window: 32
+        wealth: 1.0
+        threshold: 1.0 / std.f64.clamp(alpha, 1e-4, 0.5)
+        alarms: 0
+    }
+}
+
+pub fn ConformalEDetector.observe(mut e: ConformalEDetector, score: f64) -> bool {
+    if e.window.len() < 4 {
+        e.window.push(score)
+        return false
+    }
+    // Conformal p-value = fraction of historical calibration scores >= current score.
+    let ge: u64 = 1
+    for w in e.window {
+        if w >= score { ge += 1 }
+    }
+    let p_val = ge.to_f64() / (e.window.len() + 1).to_f64()
+    // Calibrated kappa=0.5 betting e-variable: e(p) = 0.5 * p^(-0.5), E[e(U)] = 1.
+    let e_var = 0.5 / std.f64.sqrt(std.f64.max(p_val, 1e-4))
+    e.wealth = std.f64.max(1.0, e.wealth * e_var)
+    e.window.push(score)
+    if e.window.len() > e.max_window {
+        let _ = try e.window.remove(0)
+    }
+    if e.wealth >= e.threshold {
+        e.alarms += 1
+        e.wealth = 1.0
+        return true
+    }
+    false
+}
+
+/// Unified phase-boundary detector fed by User, Assistant, and Tool events (Bug #11 fix!).
+pub struct PhaseBoundaryDetector {
+    pub bocpd: BocpdDetector
+    pub e_detector: ConformalEDetector
+    priv prev_hist: [f64; 16]
+    priv has_prev: bool
+    pub current_phase: u64
+    pub last_jsd: f64
+}
+
+pub fn PhaseBoundaryDetector.new() -> PhaseBoundaryDetector {
+    PhaseBoundaryDetector {
+        bocpd: BocpdDetector.new(12.0)
+        e_detector: ConformalEDetector.new(0.05)
+        prev_hist: [0.0; 16]
+        has_prev: false
+        current_phase: 0
+        last_jsd: 0.0
+    }
+}
+
+priv fn text_bucket_hist(text: str) -> [f64; 16] {
+    let h: [f64; 16] = [0.0; 16]
+    for tok in tokenize_info_terms(text) {
+        let idx = std.hash.fnv1a(tok) & 15
+        h[idx] += 1.0
+    }
+    h
+}
+
+/// Observes any turn text (User, Assistant, or ToolResult) and returns `true` if a new task phase began.
+pub fn PhaseBoundaryDetector.observe_text(mut d: PhaseBoundaryDetector, text: str) -> bool {
+    let cur = text_bucket_hist(text)
+    if !d.has_prev {
+        d.prev_hist = cur
+        d.has_prev = true
+        return false
+    }
+    let jsd = jensen_shannon_divergence(d.prev_hist, cur)
+    d.last_jsd = jsd
+    // Smooth running baseline histogram so gradual topic drift doesn't false-alarm.
+    for i in 0..16 {
+        d.prev_hist[i] = 0.65 * d.prev_hist[i] + 0.35 * cur[i]
+    }
+    let cp_p = d.bocpd.observe(jsd)
+    let e_alarm = d.e_detector.observe(jsd)
+    if (jsd >= 0.55 && cp_p >= 0.35) || e_alarm {
+        d.current_phase += 1
+        d.prev_hist = cur
+        return true
+    }
+    false
+}
+
+test "lexical: CorpusBm25, Char3 Dice, PPMI bridges, Lanczos BOCPD & Conformal E-Detector" {
+    let bm = CorpusBm25.new()
+    bm.index_doc(1, "verify jwt bearer signature expiry auth token")
+    bm.index_doc(2, "postgres vacuum analyze index query planner")
+    let gl = bloodycontext.compiler.GlossaryGraph.new()
+    gl.add_synonym("json_web_token", "jwt")
+    let scores = bm.score_all("json_web_token signature", gl)
+    assert (scores.get_cloned(1) ?? 0.0) > (scores.get_cloned(2) ?? 0.0)
+
+    let s1 = char3_signature("authenticate_user_jwt")
+    let s2 = char3_signature("authenticate_user_token")
+    let s3 = char3_signature("postgres_vacuum_worker")
+    assert char3_dice(s1, s2) > char3_dice(s1, s3)
+
+    let ppmi = PpmiAssociationIndex.new()
+    for i in 1..=4 {
+        ppmi.index_doc(i, "oauth pkce verifier challenge redirect")
+    }
+    for i in 5..=10 {
+        ppmi.index_doc(i, "unrelated kernel memory slab alloc page_$i")
+    }
+    assert ppmi.npmi("oauth", "pkce") > 0.3
+    let bridges = ppmi.expand_bridges(["oauth"], 4)
+    assert !bridges.is_empty()
+
+    // Exact Lanczos Gamma(5) = 24 -> ln(24) ~= 3.17805383
+    assert std.f64.abs(ln_gamma(5.0) - std.f64.ln(24.0)) < 1e-9
+    let pbd = PhaseBoundaryDetector.new()
+    for _ in 0..8 {
+        let _ = pbd.observe_text("auth jwt token verify login session")
+    }
+    let shifted = pbd.observe_text("kubernetes terraform helm ingress pvc deployment")
+    let shifted2 = pbd.observe_text("docker container pod namespace cluster yaml")
+    assert pbd.last_jsd > 0.4 || shifted || shifted2
+}

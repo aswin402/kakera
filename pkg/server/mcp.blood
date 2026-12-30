@@ -1,0 +1,573 @@
+namespace bloodycontext.server
+
+// MCP 2024-11-05 JSON-RPC 2.0 Stdio Server:
+//   - Multi-tenant `PureLruPool<Engine>` (`--max-namespaces`, default 256) with universal `"namespace"` param
+//   - Configurable `--tool-prefix` (default `"bloodycontext_"`; supports `"lattice_"` alias!)
+//   - Exposes ALL 39 tools (34 core SDK tools incl. `ingest_turn` + 5 disk/batch/governance tools)
+
+pub struct McpConfig {
+    pub tool_prefix: str
+    pub model_preset: str
+    pub max_namespaces: u64
+    pub cache_salt_secret: str
+}
+
+pub fn McpConfig.default() -> McpConfig {
+    McpConfig {
+        tool_prefix: "bloodycontext_"
+        model_preset: "anthropic-200k"
+        max_namespaces: 256
+        cache_salt_secret: ""
+    }
+}
+
+pub struct McpServer {
+    pub config: McpConfig
+    pub pool: bloodycontext.cache.PureLruPool<bloodycontext.engine.Engine>
+    pub requests_handled: u64
+}
+
+pub fn McpServer.new(config: McpConfig) -> McpServer {
+    McpServer {
+        pool: bloodycontext.cache.PureLruPool.new(std.num.max(config.max_namespaces, 1))
+        config: config.clone()
+        requests_handled: 0
+    }
+}
+
+/// Complete catalog of all 39 MCP tools (suffixes appended to `config.tool_prefix`).
+pub fn mcp_tool_specs() -> Vec<(str, str)> {
+    [
+        ("fetch_artifact", "Losslessly fetch full or line-ranged artifact content by 64-hex SHA-256 hash"),
+        ("search_artifact", "Search inside a stored Merkle artifact by case-insensitive substring"),
+        ("list_artifacts", "List content-addressed Merkle artifact hashes in this namespace"),
+        ("read_symbol_body", "Extract exact function/class/struct body from a stored code artifact (Serena-style)"),
+        ("search_session", "3-stage BM25 search across the active session trajectory DAG"),
+        ("compact_focus", "Materialize an optimized prompt focused on a query hint under quartic Goldilocks budget"),
+        ("explain_attribution", "Explain why each node was selected, evicted, or placed in SSD KV tier"),
+        ("branch_context", "Create a named trajectory DAG branch from current head or a specific node"),
+        ("switch_branch", "Switch the active trajectory DAG branch"),
+        ("rewind_context", "Rewind active branch head to an ancestor node"),
+        ("fold_region", "Deep-fold a set of DAG nodes into a compact FoldNode summary with Merkle pointers"),
+        ("unfold_node", "Losslessly restore a stubbed ToolSpan node back to Full from the MerkleStore"),
+        ("trigger_markov_reset", "Archive older non-pinned turns into a pinned Markov reset capsule"),
+        ("pin_node", "Pin a node with a turn-bounded or permanent invariant lease"),
+        ("unpin_node", "Remove a pin lease from a node"),
+        ("browse_tree", "Sublinear O(log |V|) ClosedBlockWardTree beam retrieval"),
+        ("forecast_context_budget", "Forecast turns until hard budget cap and Ski-Rental KV sweep break-even"),
+        ("register_contract", "Register DOX contract rules from AGENTS.md/CLAUDE.md/GEMINI.md/QWEN.md content"),
+        ("active_contracts", "Resolve active path-scoped DOX rules for target workspace paths"),
+        ("attest_command", "Verify and attest a command run against DOX rules (rejects shell chaining)"),
+        ("check_sink_policy", "Evaluate 2D Product IFC non-interference policy for a node flowing into a sink"),
+        ("forget_semantic", "GDPR multi-layer semantic erasure returning a SHA-256 verified ErasureReceipt"),
+        ("add_glossary_synonym", "Link two domain terms in the Union-Find GlossaryGraph"),
+        ("query_bitemporal", "Point-in-time Allen-13 bitemporal query (valid_at, tx_at)"),
+        ("record_decision", "Record an architectural decision into the Wilson-UCB DecisionLedger"),
+        ("record_decision_outcome", "Record a positive or negative outcome for an existing decision (active Wilson-UCB)"),
+        ("query_precedents", "Rank active non-superseded architectural precedents via Glossary x Wilson-UCB"),
+        ("validate_okf_memory", "Validate an in-memory OKF v0.3 Markdown bundle (wikilinks, cycles, freshness)"),
+        ("render_repo_map", "Render an ACL-PPR ranked RepoMap packed to a strict token budget"),
+        ("update_profile", "Update Static (Zone 1) or Dynamic (Zone 3) dual-timescale profile facts"),
+        ("register_ttsr_rule", "Register a Time-Traveling Stream Rule injected when matching patterns appear"),
+        ("discover_tools", "Progressive-disclosure BM25 discovery over registered deferred tools"),
+        ("spawn_subagent", "Spawn a ReadOnly (default-deny) or ScopedWriter (single-writer lock) subagent"),
+        ("compress_payload", "Zero-LLM structural compression (JSON/Drain log/Diff/Tabular/Config/Code) with optional DAG ingest"),
+        ("get_stats", "Return live EngineStats telemetry for this namespace"),
+        ("ingest_turn", "Ingest a real User, Assistant, or ToolExecution turn into the namespace DagLedger"),
+        ("load_okf_dir", "Symlink-safe OKF §6.2 directory loader and validator"),
+        ("export_okf_dir", "Symlink-safe atomic OKF directory exporter"),
+        ("load_dox_dir", "Symlink-safe directory walker registering all 6 DOX contract files incl. QWEN.md"),
+    ]
+}
+
+priv fn json_get_str(obj: std.json.Value, key: str, fallback: str) -> str {
+    match obj.get_view(key) {
+        .Some(v) => match v.as_str_view() { .Some(s) => s.to_owned(), .None => fallback.clone() }
+        .None => fallback.clone()
+    }
+}
+
+priv fn json_get_u64(obj: std.json.Value, key: str, fallback: u64) -> u64 {
+    match obj.get_view(key) {
+        .Some(v) => v.as_u64() ?? fallback
+        .None => fallback
+    }
+}
+
+priv fn json_get_i64(obj: std.json.Value, key: str, fallback: i64) -> i64 {
+    match obj.get_view(key) {
+        .Some(v) => v.as_i64() ?? fallback
+        .None => fallback
+    }
+}
+
+priv fn json_get_f64(obj: std.json.Value, key: str, fallback: f64) -> f64 {
+    match obj.get_view(key) {
+        .Some(v) => v.as_f64() ?? fallback
+        .None => fallback
+    }
+}
+
+priv fn json_get_bool(obj: std.json.Value, key: str, fallback: bool) -> bool {
+    match obj.get_view(key) {
+        .Some(v) => v.as_bool() ?? fallback
+        .None => fallback
+    }
+}
+
+priv fn json_get_str_list(obj: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if obj.get_view(key) is .Some(v) {
+        if v is .List { items } {
+            for i in 0..items.len() {
+                if items[i].as_str_view() is .Some(sv) { out.push(sv.to_owned()) }
+            }
+        }
+    }
+    out
+}
+
+priv fn json_get_u64_list(obj: std.json.Value, key: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if obj.get_view(key) is .Some(v) {
+        if v is .List { items } {
+            for i in 0..items.len() {
+                if items[i].as_u64() is .Some(n) { out.push(n) }
+            }
+        }
+    }
+    out
+}
+
+priv fn strip_tool_prefix(raw_name: str, configured_prefix: str) -> str {
+    if !configured_prefix.is_empty() && raw_name.starts_with(configured_prefix) {
+        return raw_name[configured_prefix.len()..raw_name.len()].clone()
+    }
+    if raw_name.starts_with("bloodycontext_") {
+        return raw_name[14..raw_name.len()].clone()
+    }
+    if raw_name.starts_with("lattice_") {
+        return raw_name[8..raw_name.len()].clone()
+    }
+    raw_name.clone()
+}
+
+priv fn take_or_create_engine(mut srv: McpServer, ns: str) -> bloodycontext.engine.Engine {
+    match srv.pool.take_for_update(ns) {
+        .Some(eng) => eng
+        .None => {
+            let eng = bloodycontext.engine.Engine.new(
+                bloodycontext.ModelSpec.from_preset(srv.config.model_preset),
+                bloodycontext.EngineConfig.default(),
+            )
+            eng.with_namespace(ns, srv.config.cache_salt_secret)
+            eng
+        }
+    }
+}
+
+priv fn parse_sink_kind(s: str) -> bloodycontext.governance.SinkKind {
+    match std.text.ascii_lower_str(s.trim()) {
+        "prompt_zone0" | "zone0" => .PromptZone0
+        "tool_arg" | "tool" => .ToolArg
+        "external_http" | "http" => .ExternalHttp
+        "file_write" | "file" => .FileWrite
+        "log_export" | "log" => .LogExport
+        _ => .PromptZone3
+    }
+}
+
+priv fn dispatch_mcp_tool(
+    mut srv: McpServer,
+    bare_tool: str,
+    args: std.json.Value,
+) -> bloodycontext.tools.ToolOutput needs { std.sys.Fs, bloodycontext.adapters.PatternMatcher } {
+    let ns = json_get_str(args, "namespace", "default")
+    let eng = take_or_create_engine(mut srv, ns)
+
+    let out: bloodycontext.tools.ToolOutput = match bare_tool {
+        "fetch_artifact" => eng.execute_tool(.FetchArtifact {
+            hash: json_get_str(args, "hash", "")
+            start_line: match args.get_view("start_line") { .Some(v) => v.as_u64(), .None => .None }
+            end_line: match args.get_view("end_line") { .Some(v) => v.as_u64(), .None => .None }
+        })
+        "search_artifact" => eng.execute_tool(.SearchArtifact {
+            hash: json_get_str(args, "hash", "")
+            query: json_get_str(args, "query", "")
+            max_hits: json_get_u64(args, "max_hits", 20)
+        })
+        "list_artifacts" => eng.execute_tool(.ListArtifacts { limit: json_get_u64(args, "limit", 50) })
+        "read_symbol_body" => eng.execute_tool(.ReadSymbolBody {
+            hash: json_get_str(args, "hash", "")
+            symbol_name: json_get_str(args, "symbol_name", "")
+        })
+        "search_session" => eng.execute_tool(.SearchSession {
+            query: json_get_str(args, "query", "")
+            limit: json_get_u64(args, "limit", 10)
+        })
+        "compact_focus" => eng.execute_tool(.CompactFocus {
+            query_hint: json_get_str(args, "query_hint", "")
+            target_tokens: match args.get_view("target_tokens") { .Some(v) => v.as_u64(), .None => .None }
+        })
+        "explain_attribution" => eng.execute_tool(.ExplainAttribution { limit: json_get_u64(args, "limit", 25) })
+        "branch_context" => eng.execute_tool(.BranchContext {
+            name: json_get_str(args, "name", "")
+            from_node: match args.get_view("from_node") { .Some(v) => v.as_u64(), .None => .None }
+        })
+        "switch_branch" => eng.execute_tool(.SwitchBranch { name: json_get_str(args, "name", "main") })
+        "rewind_context" => eng.execute_tool(.RewindContext { target_node: json_get_u64(args, "target_node", 1) })
+        "fold_region" => eng.execute_tool(.FoldRegion {
+            node_ids: json_get_u64_list(args, "node_ids")
+            summary: json_get_str(args, "summary", "folded region")
+        })
+        "unfold_node" => eng.execute_tool(.UnfoldNode { node_id: json_get_u64(args, "node_id", 0) })
+        "trigger_markov_reset" => eng.execute_tool(.TriggerMarkovReset { keep_recent: json_get_u64(args, "keep_recent", 4) })
+        "pin_node" => eng.execute_tool(.PinNode {
+            node_id: json_get_u64(args, "node_id", 0)
+            reason: json_get_str(args, "reason", "mcp_pin")
+            ttl_turns: json_get_u64(args, "ttl_turns", 64)
+            permanent: json_get_bool(args, "permanent", false)
+        })
+        "unpin_node" => eng.execute_tool(.UnpinNode { node_id: json_get_u64(args, "node_id", 0) })
+        "browse_tree" => eng.execute_tool(.BrowseTree {
+            query: json_get_str(args, "query", "")
+            top_k: json_get_u64(args, "top_k", 10)
+        })
+        "forecast_context_budget" => eng.execute_tool(.ForecastContextBudget {
+            growth_tokens_per_turn: json_get_f64(args, "growth_tokens_per_turn", 500.0)
+        })
+        "register_contract" => eng.execute_tool(.RegisterContract {
+            path: json_get_str(args, "path", "AGENTS.md")
+            markdown: json_get_str(args, "markdown", "")
+        })
+        "active_contracts" => eng.execute_tool(.ActiveContracts { paths: json_get_str_list(args, "paths") })
+        "attest_command" => eng.execute_tool(.AttestCommand {
+            command: json_get_str(args, "command", "")
+            exit_code: json_get_i64(args, "exit_code", 0)
+            output_summary: json_get_str(args, "output_summary", "")
+        })
+        "check_sink_policy" => eng.execute_tool(.CheckSinkPolicy {
+            node_id: json_get_u64(args, "node_id", 0)
+            sink: parse_sink_kind(json_get_str(args, "sink", "prompt_zone3"))
+        })
+        "forget_semantic" => eng.execute_tool(.ForgetSemantic {
+            query: json_get_str(args, "query", "")
+            reason: json_get_str(args, "reason", "mcp_erasure")
+            dry_run: json_get_bool(args, "dry_run", false)
+        })
+        "add_glossary_synonym" => eng.execute_tool(.AddGlossarySynonym {
+            term_a: json_get_str(args, "term_a", "")
+            term_b: json_get_str(args, "term_b", "")
+        })
+        "query_bitemporal" => eng.execute_tool(.QueryBitemporal {
+            key: json_get_str(args, "key", "")
+            valid_at: json_get_u64(args, "valid_at", eng.turn_index)
+            tx_at: json_get_u64(args, "tx_at", eng.turn_index)
+        })
+        "record_decision" => eng.execute_tool(.RecordDecision {
+            topic: json_get_str(args, "topic", "")
+            choice: json_get_str(args, "choice", "")
+            rationale: json_get_str(args, "rationale", "")
+            tags: json_get_str_list(args, "tags")
+        })
+        "record_decision_outcome" => eng.execute_tool(.RecordDecisionOutcome {
+            decision_id: json_get_u64(args, "decision_id", 0)
+            positive: json_get_bool(args, "positive", true)
+        })
+        "query_precedents" => eng.execute_tool(.QueryPrecedents {
+            query: json_get_str(args, "query", "")
+            top_k: json_get_u64(args, "top_k", 5)
+        })
+        "validate_okf_memory" => {
+            let entries: Vec<bloodycontext.governance.OkfFileEntry> = []
+            if args.get_view("entries") is .Some(ev) {
+                if ev is .List { items } {
+                    for i in 0..items.len() {
+                        entries.push(bloodycontext.governance.OkfFileEntry {
+                            rel_path: json_get_str(items[i], "rel_path", "doc_$i.md")
+                            content: json_get_str(items[i], "content", "")
+                        })
+                    }
+                }
+            }
+            eng.execute_tool(.ValidateOkfMemory { entries: move entries })
+        }
+        "render_repo_map" => eng.execute_tool(.RenderRepoMap {
+            active_paths: json_get_str_list(args, "active_paths")
+            max_tokens: json_get_u64(args, "max_tokens", 512)
+        })
+        "update_profile" => eng.execute_tool(.UpdateProfile {
+            key: json_get_str(args, "key", "")
+            value: json_get_str(args, "value", "")
+            is_static: json_get_bool(args, "is_static", true)
+        })
+        "register_ttsr_rule" => eng.execute_tool(.RegisterTtsrRule {
+            id: json_get_str(args, "id", "rule_1")
+            pattern: json_get_str(args, "pattern", "")
+            injection_text: json_get_str(args, "injection_text", "")
+            priority: json_get_u64(args, "priority", 10)
+        })
+        "discover_tools" => eng.execute_tool(.DiscoverTools {
+            query: json_get_str(args, "query", "")
+            category: match args.get_view("category") { .Some(v) => match v.as_str_view() { .Some(s) => .Some(s.to_owned()), .None => .None }, .None => .None }
+            limit: json_get_u64(args, "limit", 8)
+        })
+        "spawn_subagent" => eng.execute_tool(.SpawnSubagent {
+            agent_id: json_get_str(args, "agent_id", "sub_1")
+            read_only: json_get_bool(args, "read_only", true)
+            write_paths: json_get_str_list(args, "write_paths")
+        })
+        "compress_payload" => eng.execute_tool(.CompressPayload {
+            payload: json_get_str(args, "payload", "")
+            tool_name: json_get_str(args, "tool_name", "tool")
+            query_hint: json_get_str(args, "query_hint", "")
+            ingest: json_get_bool(args, "ingest", false)
+        })
+        "get_stats" => eng.execute_tool(.GetStats)
+        "ingest_turn" => {
+            // Bug #6 Fix: Real DAG ingestion directly over MCP!
+            let role = std.text.ascii_lower_str(json_get_str(args, "role", "user"))
+            let content = json_get_str(args, "content", "")
+            let ev: bloodycontext.TurnEvent = match role {
+                "system" => .SystemPromptRefresh { new_system_prompt: content }
+                "assistant" => .AssistantMessage { text: content, reasoning: .None, is_hypothesis: false }
+                "tool" => .ToolExecution {
+                    call_id: json_get_str(args, "call_id", "mcp_${eng.turn_index}")
+                    tool_name: json_get_str(args, "tool_name", "tool")
+                    args_json: json_get_str(args, "args_json", "{}")
+                    raw_output: content
+                    effects: []
+                    is_error: json_get_bool(args, "is_error", false)
+                    error_signature: .None
+                    reasoning: .None
+                }
+                _ => .UserMessage {
+                    text: content
+                    constraints: json_get_str_list(args, "constraints")
+                    pin: json_get_bool(args, "pin", false)
+                }
+            }
+            eng.execute_tool(.IngestTurn { event: move ev })
+        }
+        "load_okf_dir" => {
+            let dir = json_get_str(args, "dir", ".")
+            let (_, rep) = bloodycontext.store.load_okf_bundle_safe(dir, 256, 262_144)
+            bloodycontext.tools.ToolOutput.ok_json("load_okf_dir", "validated ${rep.document_count} OKF docs", std.json.encode(rep), rep.document_count)
+        }
+        "export_okf_dir" => {
+            let dir = json_get_str(args, "dir", ".")
+            let docs: Vec<bloodycontext.governance.OkfDocument> = []
+            if args.get_view("entries") is .Some(ev) {
+                if ev is .List { items } {
+                    for i in 0..items.len() {
+                        docs.push(bloodycontext.governance.parse_okf_file(bloodycontext.governance.OkfFileEntry {
+                            rel_path: json_get_str(items[i], "rel_path", "doc_$i.md")
+                            content: json_get_str(items[i], "content", "")
+                        }))
+                    }
+                }
+            }
+            try {
+                let n = bloodycontext.store.export_okf_bundle_safe(dir, docs)?
+                bloodycontext.tools.ToolOutput.ok_json("export_okf_dir", "exported $n OKF files", "{\"written\":$n}", n)
+            } catch {
+                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("export_okf_dir", "I/O error writing OKF bundle")
+                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("export_okf_dir", msg)
+                e => bloodycontext.tools.ToolOutput.err("export_okf_dir", std.text.show(e))
+            }
+        }
+        "load_dox_dir" => {
+            let dir = json_get_str(args, "dir", ".")
+            let n = bloodycontext.store.load_dox_contracts_from_dir(dir, mut eng.gov.dox, 6)
+            bloodycontext.tools.ToolOutput.ok_json("load_dox_dir", "loaded $n DOX rules", "{\"rules_loaded\":$n}", n)
+        }
+        _ => bloodycontext.tools.ToolOutput.err(bare_tool, "unknown MCP tool: $bare_tool")
+    }
+
+    let _ = srv.pool.put(ns, move eng)
+    out
+}
+
+priv fn write_jsonrpc_id(mut w: std.json.Writer, id_val: Option<std.json.Value>) {
+    w.key("id")
+    match id_val {
+        .Some(v) => {
+            let enc = v.encode()
+            let _ = try { w.raw(enc)? } catch { std.json.Bad { .. } => w.null() }
+        }
+        .None => w.null()
+    }
+}
+
+/// Handles a single newline-framed MCP JSON-RPC 2.0 request and returns an optional JSON response string.
+pub fn McpServer.handle_json_line(
+    mut srv: McpServer,
+    line: str,
+) -> Option<str> needs { std.sys.Fs, bloodycontext.adapters.PatternMatcher } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return .None }
+    srv.requests_handled += 1
+    let req = try { std.json.Value.parse(trimmed)? } catch {
+        std.json.Bad { .. } => return .Some(r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#)
+    }
+    let id_val: Option<std.json.Value> = match req.get_view("id") {
+        .Some(v) => .Some(v.to_owned())
+        .None => .None
+    }
+    let method = json_get_str(req, "method", "")
+    if method == "notifications/initialized" || (id_val is .None && method.starts_with("notifications/")) {
+        return .None
+    }
+
+    let w = std.json.Writer.new()
+    match method {
+        "initialize" => {
+            w.object { mut w2 =>
+                w2.key("jsonrpc"); w2.str("2.0")
+                write_jsonrpc_id(mut w2, id_val)
+                w2.key("result")
+                w2.object { mut wr =>
+                    wr.key("protocolVersion"); wr.str("2024-11-05")
+                    wr.key("capabilities")
+                    wr.object { mut wc =>
+                        wc.key("tools"); wc.object { mut wt => wt.key("listChanged"); wt.bool(false) }
+                    }
+                    wr.key("serverInfo")
+                    wr.object { mut ws =>
+                        ws.key("name"); ws.str("bloodycontext")
+                        ws.key("version"); ws.str("0.1.0")
+                    }
+                }
+            }
+        }
+        "ping" => {
+            w.object { mut w2 =>
+                w2.key("jsonrpc"); w2.str("2.0")
+                write_jsonrpc_id(mut w2, id_val)
+                w2.key("result"); w2.object { _ => {} }
+            }
+        }
+        "tools/list" => {
+            let specs = mcp_tool_specs()
+            w.object { mut w2 =>
+                w2.key("jsonrpc"); w2.str("2.0")
+                write_jsonrpc_id(mut w2, id_val)
+                w2.key("result")
+                w2.object { mut wr =>
+                    wr.key("tools")
+                    wr.array { mut wa =>
+                        for (suffix, desc) in specs {
+                            let full_name = "${srv.config.tool_prefix}$suffix"
+                            wa.object { mut wt =>
+                                wt.key("name"); wt.str(full_name)
+                                wt.key("description"); wt.str(desc)
+                                wt.key("inputSchema")
+                                wt.object { mut ws =>
+                                    ws.key("type"); ws.str("object")
+                                    ws.key("properties")
+                                    ws.object { mut wp =>
+                                        wp.key("namespace")
+                                        wp.object { mut wn =>
+                                            wn.key("type"); wn.str("string")
+                                            wn.key("description"); wn.str("Tenant isolation namespace (default: 'default')")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "tools/call" => {
+            let params = match req.get_view("params") {
+                .Some(p) => p.to_owned()
+                .None => std.json.Value.Null
+            }
+            let raw_name = json_get_str(params, "name", "")
+            let bare = strip_tool_prefix(raw_name, srv.config.tool_prefix)
+            let args = match params.get_view("arguments") {
+                .Some(a) => a.to_owned()
+                .None => std.json.Value.Null
+            }
+            let out = dispatch_mcp_tool(mut srv, bare, args)
+            w.object { mut w2 =>
+                w2.key("jsonrpc"); w2.str("2.0")
+                write_jsonrpc_id(mut w2, id_val)
+                w2.key("result")
+                w2.object { mut wr =>
+                    wr.key("isError"); wr.bool(!out.ok)
+                    wr.key("content")
+                    wr.array { mut wa =>
+                        wa.object { mut wc =>
+                            wc.key("type"); wc.str("text")
+                            wc.key("text"); wc.str(out.payload_json)
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            w.object { mut w2 =>
+                w2.key("jsonrpc"); w2.str("2.0")
+                write_jsonrpc_id(mut w2, id_val)
+                w2.key("error")
+                w2.object { mut we =>
+                    we.key("code"); we.i64(-32601)
+                    we.key("message"); we.str("Method not found: $method")
+                }
+            }
+        }
+    }
+    .Some(std.json.Writer.finish(move w))
+}
+
+/// Runs the blocking newline-framed JSON-RPC 2.0 MCP stdio loop until EOF.
+pub fn McpServer.serve_stdio(
+    mut srv: McpServer,
+) needs { std.sys.Stdio, std.sys.Fs, bloodycontext.adapters.PatternMatcher } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.with_capacity(8_192)
+    let pending = ""
+    loop {
+        buf.clear()
+        let n = std.sys.Stdio.read_in(mut buf)?
+        if n == 0 { break }
+        let chunk = buf.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(buf.view_of()) }
+        pending.push(chunk)
+        while pending.contains("\n") {
+            let nl = try { pending.find("\n")? } catch { std.NotFound { .. } => break }
+            let line = pending[0..nl].clone()
+            pending = if nl + 1 < pending.len() { pending[nl + 1..pending.len()].clone() } else { "" }
+            if srv.handle_json_line(line) is .Some(resp) {
+                let out = "$resp\n"
+                std.sys.Stdio.write_out(out)?
+            }
+        }
+    }
+    if !pending.trim().is_empty() {
+        if srv.handle_json_line(pending) is .Some(resp) {
+            let out = "$resp\n"
+            std.sys.Stdio.write_out(out)?
+        }
+    }
+}
+
+test "mcp: 39 tools, multi-tenant namespace isolation, real DAG ingest_turn + compact_focus" {
+    provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
+        let srv = McpServer.new(McpConfig.default())
+        let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext")
+
+        let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        assert list_r is .Some(s) && s.contains("bloodycontext_ingest_turn") && mcp_tool_specs().len() == 39
+
+        // Ingest real turn into namespace "alpha", verify namespace "beta" is cleanly isolated!
+        let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","content":"Fix Ed25519 signature validation"}}}"#)
+        assert ing_r is .Some(s) && !s.contains("\"isError\":true")
+
+        let st_a = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"alpha"}}}"#)
+        let st_b = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"beta"}}}"#)
+        assert st_a is .Some(sa) && sa.contains("total_nodes\\\":1")
+        assert st_b is .Some(sb) && sb.contains("total_nodes\\\":0")
+    }
+}

@@ -1,0 +1,52 @@
+namespace bloodycontext
+
+/// Typed errors for `bloodycontext`. Library paths propagate these cleanly without panics.
+@derive(Eq, Show)
+pub enum ContextError {
+    Io { msg: str }
+    Malformed { msg: str }
+    Compression { msg: str }
+    MissingArtifact { hash: str }
+    InvalidDag { msg: str }
+    ProtocolViolation { msg: str }
+    InvariantViolation { msg: str }
+    SubagentViolation { msg: str }
+    SecurityViolation { msg: str }
+    InvalidConfig { msg: str }
+}
+
+pub fn io_err(msg: str) -> ContextError {
+    ContextError.Io { msg: msg.clone() }
+}
+
+pub fn malformed_err(msg: str) -> ContextError {
+    ContextError.Malformed { msg: msg.clone() }
+}
+
+pub fn missing_artifact_err(hash: str) -> ContextError {
+    ContextError.MissingArtifact { hash: hash.clone() }
+}
+
+pub fn invalid_dag_err(msg: str) -> ContextError {
+    ContextError.InvalidDag { msg: msg.clone() }
+}
+
+pub fn protocol_err(msg: str) -> ContextError {
+    ContextError.ProtocolViolation { msg: msg.clone() }
+}
+
+pub fn invariant_err(msg: str) -> ContextError {
+    ContextError.InvariantViolation { msg: msg.clone() }
+}
+
+pub fn subagent_err(msg: str) -> ContextError {
+    ContextError.SubagentViolation { msg: msg.clone() }
+}
+
+pub fn security_err(msg: str) -> ContextError {
+    ContextError.SecurityViolation { msg: msg.clone() }
+}
+
+pub fn config_err(msg: str) -> ContextError {
+    ContextError.InvalidConfig { msg: msg.clone() }
+}

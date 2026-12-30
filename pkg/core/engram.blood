@@ -1,0 +1,307 @@
+namespace bloodycontext.info
+
+// Engram-Inspired O(1) N-Gram Phrase Memory & Boilerplate Attenuation:
+//   - Surjective token canonicalizer (numbers -> `<num>`, hex -> `<hex>`, normalized paths)
+//   - 4-Head prime-modulo `EngramPhraseIndex` with exact `ngram_df` decrement on `purge_node`
+//   - Beta-centered collision gate `alpha_t` suppressing hash/common-phrase noise
+//   - Lazy `EngramBoilerplateTable` attenuating recurring scaffolding/log boilerplate
+
+priv fn is_hex_like(tok: str) -> bool {
+    if tok.len() < 8 { return false }
+    let bytes: [u8] = tok
+    let digits: u64 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let ok = bloodycontext.is_ascii_digit(b) || (b >= 'a' && b <= 'f')
+        if !ok { return false }
+        if bloodycontext.is_ascii_digit(b) { digits += 1 }
+    }
+    digits >= 2
+}
+
+priv fn is_all_digits(tok: str) -> bool {
+    if tok.is_empty() { return false }
+    let bytes: [u8] = tok
+    for i in 0..bytes.len() {
+        if !bloodycontext.is_ascii_digit(bytes[i]) { return false }
+    }
+    true
+}
+
+/// Surjective canonicalizer collapsing volatile numbers/hashes while keeping structural phrases intact.
+pub fn canonicalize_engram_tokens(text: str) -> Vec<str> {
+    let raw = tokenize_info_terms(text)
+    let out: Vec<str> = Vec.with_capacity(std.num.min(raw.len(), 512))
+    for t in raw {
+        if out.len() >= 512 { break }
+        if is_all_digits(t) {
+            out.push("<num>")
+        } else if is_hex_like(t) {
+            out.push("<hex>")
+        } else {
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+priv fn hash_head(a: str, b: str, c: str, seed: u64, modulo: u64) -> u64 {
+    let h = seed ^ 0x9E3779B97F4A7C15
+    h = std.hash.mix64(h ^ std.hash.fnv1a(a))
+    h = std.hash.mix64(h ^ std.hash.fnv1a(b))
+    if !c.is_empty() {
+        h = std.hash.mix64(h ^ std.hash.fnv1a(c))
+    }
+    h % modulo
+}
+
+/// Lazy boilerplate table flagging n-grams that recur in >= max(4, 35% of docs).
+pub struct EngramBoilerplateTable {
+    priv phrase_df: Map<u64, u64>
+    priv total_docs: u64
+}
+
+pub fn EngramBoilerplateTable.new() -> EngramBoilerplateTable {
+    EngramBoilerplateTable {
+        phrase_df: Map.new()
+        total_docs: 0
+    }
+}
+
+pub fn EngramBoilerplateTable.is_boilerplate(t: EngramBoilerplateTable, phrase_hash: u64) -> bool {
+    if t.total_docs < 8 { return false }
+    let df = t.phrase_df.lookup(phrase_hash) ?? 0
+    let cut = std.num.max(4, (t.total_docs * 35) / 100)
+    df >= cut
+}
+
+/// 4-Head Prime-Modulo O(1) N-Gram Phrase Index with Beta-Centered Collision Gate `alpha_t`.
+pub struct EngramPhraseIndex {
+    priv primes: [u64; 4]
+    priv seeds: [u64; 4]
+    priv head0: Map<u64, Vec<u64>>
+    priv head1: Map<u64, Vec<u64>>
+    priv head2: Map<u64, Vec<u64>>
+    priv head3: Map<u64, Vec<u64>>
+    priv doc_grams: std.OrderedMap<u64, Vec<[u64; 4]>>
+    priv doc_phrase_hashes: std.OrderedMap<u64, Vec<u64>>
+    pub boilerplate: EngramBoilerplateTable
+    pub beta_center: f64
+}
+
+pub fn EngramPhraseIndex.new() -> EngramPhraseIndex {
+    EngramPhraseIndex {
+        primes: [4093, 4099, 4111, 4127]
+        seeds: [0x243F6A8885A308D3, 0x13198A2E03707344, 0xA4093822299F31D0, 0x082EFA98EC4E6C89]
+        head0: Map.new()
+        head1: Map.new()
+        head2: Map.new()
+        head3: Map.new()
+        doc_grams: std.OrderedMap.new()
+        doc_phrase_hashes: std.OrderedMap.new()
+        boilerplate: EngramBoilerplateTable.new()
+        beta_center: 1.35
+    }
+}
+
+priv fn insert_posting(mut m: Map<u64, Vec<u64>>, bucket: u64, doc_id: u64) {
+    let list = m.remove(bucket) ?? []
+    if !list.contains(doc_id) { list.push(doc_id) }
+    m.insert(bucket, move list)
+}
+
+priv fn remove_posting_id(mut m: Map<u64, Vec<u64>>, bucket: u64, doc_id: u64) {
+    if m.remove(bucket) is .Some(list) {
+        let kept: Vec<u64> = []
+        for x in list {
+            if x != doc_id { kept.push(x) }
+        }
+        if !kept.is_empty() {
+            m.insert(bucket, move kept)
+        }
+    }
+}
+
+/// Exact node purge decrementing both posting lists AND `boilerplate.phrase_df`!
+pub fn EngramPhraseIndex.purge_node(mut idx: EngramPhraseIndex, doc_id: u64) {
+    if idx.doc_grams.remove(doc_id) is .Some(quads) {
+        for q in quads {
+            remove_posting_id(mut idx.head0, q[0], doc_id)
+            remove_posting_id(mut idx.head1, q[1], doc_id)
+            remove_posting_id(mut idx.head2, q[2], doc_id)
+            remove_posting_id(mut idx.head3, q[3], doc_id)
+        }
+    }
+    if idx.doc_phrase_hashes.remove(doc_id) is .Some(phashes) {
+        idx.boilerplate.total_docs = idx.boilerplate.total_docs.saturating_sub(1)
+        for ph in phashes {
+            let prev = idx.boilerplate.phrase_df.lookup(ph) ?? 0
+            if prev <= 1 {
+                let _ = idx.boilerplate.phrase_df.remove(ph)
+            } else {
+                idx.boilerplate.phrase_df.insert(ph, prev - 1)
+            }
+        }
+    }
+}
+
+pub fn EngramPhraseIndex.index_node(mut idx: EngramPhraseIndex, doc_id: u64, text: str) {
+    idx.purge_node(doc_id)
+    let toks = canonicalize_engram_tokens(text)
+    if toks.len() < 2 { return }
+    let quads: Vec<[u64; 4]> = []
+    let phashes: Vec<u64> = []
+    let seen_ph: Set<u64> = Set.new()
+
+    // Extract bigrams + trigrams (capped at 192 phrases per node for O(1) latency).
+    let i: u64 = 0
+    while i + 1 < toks.len() && quads.len() < 192 {
+        let a = toks[i]
+        let b = toks[i + 1]
+        if !(a == "<num>" && b == "<num>") {
+            let ph2 = std.hash.mix64(std.hash.fnv1a(a) ^ std.hash.mix64(std.hash.fnv1a(b)))
+            if seen_ph.insert(ph2) {
+                let q: [u64; 4] = [
+                    hash_head(a, b, "", idx.seeds[0], idx.primes[0]),
+                    hash_head(a, b, "", idx.seeds[1], idx.primes[1]),
+                    hash_head(a, b, "", idx.seeds[2], idx.primes[2]),
+                    hash_head(a, b, "", idx.seeds[3], idx.primes[3]),
+                ]
+                insert_posting(mut idx.head0, q[0], doc_id)
+                insert_posting(mut idx.head1, q[1], doc_id)
+                insert_posting(mut idx.head2, q[2], doc_id)
+                insert_posting(mut idx.head3, q[3], doc_id)
+                quads.push(q)
+                phashes.push(ph2)
+            }
+        }
+        if i + 2 < toks.len() && quads.len() < 192 {
+            let c = toks[i + 2]
+            let ph3 = std.hash.mix64(std.hash.fnv1a(a) ^ std.hash.mix64(std.hash.fnv1a(b) ^ std.hash.fnv1a(c)))
+            if seen_ph.insert(ph3) {
+                let q3: [u64; 4] = [
+                    hash_head(a, b, c, idx.seeds[0], idx.primes[0]),
+                    hash_head(a, b, c, idx.seeds[1], idx.primes[1]),
+                    hash_head(a, b, c, idx.seeds[2], idx.primes[2]),
+                    hash_head(a, b, c, idx.seeds[3], idx.primes[3]),
+                ]
+                insert_posting(mut idx.head0, q3[0], doc_id)
+                insert_posting(mut idx.head1, q3[1], doc_id)
+                insert_posting(mut idx.head2, q3[2], doc_id)
+                insert_posting(mut idx.head3, q3[3], doc_id)
+                quads.push(q3)
+                phashes.push(ph3)
+            }
+        }
+        i += 1
+    }
+
+    idx.boilerplate.total_docs += 1
+    for ph in phashes {
+        let prev = idx.boilerplate.phrase_df.lookup(ph) ?? 0
+        idx.boilerplate.phrase_df.insert(ph, prev + 1)
+    }
+    idx.doc_grams.insert(doc_id, move quads)
+    idx.doc_phrase_hashes.insert(doc_id, move phashes)
+}
+
+/// Beta-centered collision gate `alpha_t in (0, 1)`: suppresses high-DF / colliding buckets.
+pub fn EngramPhraseIndex.alpha_gate(idx: EngramPhraseIndex, phrase_hash: u64, bucket_occ: u64) -> f64 {
+    if idx.boilerplate.is_boilerplate(phrase_hash) { return 0.0 }
+    let n = std.f64.max(idx.boilerplate.total_docs.to_f64(), 1.0)
+    let df = std.f64.max((idx.boilerplate.phrase_df.lookup(phrase_hash) ?? bucket_occ).to_f64(), 1.0)
+    let idf = std.f64.ln(1.0 + n / df)
+    let coll_pen = 1.0 / (1.0 + (bucket_occ.to_f64() / 32.0))
+    let sig = 1.0 / (1.0 + std.f64.exp(-(idf - idx.beta_center)))
+    std.f64.clamp(sig * coll_pen, 0.0, 1.0)
+}
+
+/// Queries the 4-head index: a candidate only accumulates weight if ALL 4 heads agree (near-zero FP!).
+pub fn EngramPhraseIndex.query_scores(idx: EngramPhraseIndex, query_text: str) -> std.OrderedMap<u64, f64> {
+    let toks = canonicalize_engram_tokens(query_text)
+    let raw_scores: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    if toks.len() < 2 { return raw_scores }
+
+    let i: u64 = 0
+    while i + 1 < toks.len() {
+        let a = toks[i]
+        let b = toks[i + 1]
+        let ph2 = std.hash.mix64(std.hash.fnv1a(a) ^ std.hash.mix64(std.hash.fnv1a(b)))
+        let h0 = hash_head(a, b, "", idx.seeds[0], idx.primes[0])
+        let h1 = hash_head(a, b, "", idx.seeds[1], idx.primes[1])
+        let h2 = hash_head(a, b, "", idx.seeds[2], idx.primes[2])
+        let h3 = hash_head(a, b, "", idx.seeds[3], idx.primes[3])
+        if idx.head0.get_view(h0) is .Some(p0) {
+            if idx.head1.get_view(h1) is .Some(p1) {
+                if idx.head2.get_view(h2) is .Some(p2) {
+                    if idx.head3.get_view(h3) is .Some(p3) {
+                        let gate = idx.alpha_gate(ph2, p0.len())
+                        if gate > 0.05 {
+                            for doc_id in p0 {
+                                if p1.contains(doc_id) && p2.contains(doc_id) && p3.contains(doc_id) {
+                                    let prev = raw_scores.get_cloned(doc_id) ?? 0.0
+                                    raw_scores.insert(doc_id, prev + gate)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if i + 2 < toks.len() {
+            let c = toks[i + 2]
+            let ph3 = std.hash.mix64(std.hash.fnv1a(a) ^ std.hash.mix64(std.hash.fnv1a(b) ^ std.hash.fnv1a(c)))
+            let g0 = hash_head(a, b, c, idx.seeds[0], idx.primes[0])
+            let g1 = hash_head(a, b, c, idx.seeds[1], idx.primes[1])
+            let g2 = hash_head(a, b, c, idx.seeds[2], idx.primes[2])
+            let g3 = hash_head(a, b, c, idx.seeds[3], idx.primes[3])
+            if idx.head0.get_view(g0) is .Some(q0) {
+                if idx.head1.get_view(g1) is .Some(q1) {
+                    if idx.head2.get_view(g2) is .Some(q2) {
+                        if idx.head3.get_view(g3) is .Some(q3) {
+                            let gate = idx.alpha_gate(ph3, q0.len()) * 1.4
+                            if gate > 0.05 {
+                                for doc_id in q0 {
+                                    if q1.contains(doc_id) && q2.contains(doc_id) && q3.contains(doc_id) {
+                                        let prev = raw_scores.get_cloned(doc_id) ?? 0.0
+                                        raw_scores.insert(doc_id, prev + gate)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+
+    let max_s: f64 = 0.0
+    for k in raw_scores.keys() {
+        let v = raw_scores.get_cloned(k) ?? 0.0
+        if v > max_s { max_s = v }
+    }
+    if max_s > 1e-12 {
+        for k in raw_scores.keys() {
+            if raw_scores.get_cloned(k) is .Some(v) {
+                raw_scores.insert(k, std.f64.clamp(v / max_s, 0.0, 1.0))
+            }
+        }
+    }
+    raw_scores
+}
+
+test "engram: 4-head phrase match, boilerplate gating, and exact DF decrement on purge" {
+    let eng = EngramPhraseIndex.new()
+    for i in 1..=10 {
+        eng.index_node(i, "standard boilerplate header common footer item $i")
+    }
+    eng.index_node(11, "standard boilerplate header ed25519 signature mismatch panic")
+    let res = eng.query_scores("ed25519 signature mismatch")
+    assert (res.get_cloned(11) ?? 0.0) > 0.8
+    assert (res.get_cloned(1) ?? 0.0) == 0.0
+    eng.purge_node(11)
+    assert eng.boilerplate.total_docs == 10
+    let after = eng.query_scores("ed25519 signature mismatch")
+    assert (after.get_cloned(11) ?? 0.0) == 0.0
+}

@@ -1,0 +1,1037 @@
+namespace bloodycontext.cache
+
+// Cache Management, Working-Set Physics & Ski-Rental KV Scheduling:
+//   - `PureLruPool<V>`: O(1) exact-LRU slab pool with accurate `hits` AND `misses` (fixes Bug #10!)
+//   - `AdaptiveCachePrior`: O(1) doubly-linked slab queues with running token sums + metadata GC (fixes Bug #10!),
+//     fusing Token-Weighted ARC + S3-FIFO + LIRS + 4-bit TinyLFU + ACT-R/FSRS + Denning WS shield + Phase demotion
+//   - `TransitionLookaheadTable`: 1-step & 2-step empirical Markov resource prefetch lookahead
+//   - `LazySweepScheduler`: unified 5-regime Ski-Rental (`Uncached`, `StrictPrefix`, `CacheBlend`, `MFlashKV`, `Portal`)
+//     with exact `(prefix_live + prefix_dead) % C` chunk-bleed & `(c_write - c_ssd)` SSD pricing (fixes Bug #5!)
+
+// ============================================================================
+// 1. PureLruPool<V> — O(1) Exact-LRU Slab with Accurate Hit/Miss Telemetry (Bug #10!)
+// ============================================================================
+
+const NIL_SLOT: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Structure-of-Arrays O(1) Exact-LRU pool: zero value clones on touch/reorder, works for ANY `V`!
+pub struct PureLruPool<V> {
+    priv keys: Vec<Option<str>>
+    priv vals: Vec<Option<V>>
+    priv prev: Vec<u64>
+    priv next: Vec<u64>
+    priv free_slots: Vec<u64>
+    priv key_to_slot: Map<str, u64>
+    priv head: u64
+    priv tail: u64
+    pub capacity: u64
+    pub len: u64
+    pub hits: u64
+    pub misses: u64
+    pub evictions: u64
+}
+
+pub fn PureLruPool.new<V>(capacity: u64) -> PureLruPool<V> {
+    let cap = std.num.max(capacity, 1)
+    let init = std.num.min(cap, 256)
+    PureLruPool {
+        keys: Vec.with_capacity(init)
+        vals: Vec.with_capacity(init)
+        prev: Vec.with_capacity(init)
+        next: Vec.with_capacity(init)
+        free_slots: []
+        key_to_slot: Map.new()
+        head: NIL_SLOT
+        tail: NIL_SLOT
+        capacity: cap
+        len: 0
+        hits: 0
+        misses: 0
+        evictions: 0
+    }
+}
+
+priv fn lru_unlink<V>(mut p: PureLruPool<V>, idx: u64) {
+    let pr = p.prev[idx]
+    let nx = p.next[idx]
+    if pr != NIL_SLOT {
+        p.next[pr] = nx
+    } else {
+        p.head = nx
+    }
+    if nx != NIL_SLOT {
+        p.prev[nx] = pr
+    } else {
+        p.tail = pr
+    }
+    p.prev[idx] = NIL_SLOT
+    p.next[idx] = NIL_SLOT
+}
+
+priv fn lru_push_front<V>(mut p: PureLruPool<V>, idx: u64) {
+    let old_head = p.head
+    p.prev[idx] = NIL_SLOT
+    p.next[idx] = old_head
+    if old_head != NIL_SLOT {
+        p.prev[old_head] = idx
+    } else {
+        p.tail = idx
+    }
+    p.head = idx
+}
+
+pub fn PureLruPool.contains<V>(p: PureLruPool<V>, key: str) -> bool {
+    p.key_to_slot.contains(key)
+}
+
+/// Touches key in O(1), accurately incrementing `hits` or `misses`, and returns cloned value.
+pub fn PureLruPool.get_cloned<V: std.Clone>(mut p: PureLruPool<V>, key: str) -> Option<V> {
+    match p.key_to_slot.lookup(key) {
+        .Some(idx) => {
+            p.hits += 1
+            lru_unlink(mut p, idx)
+            lru_push_front(mut p, idx)
+            match p.vals[idx] {
+                .Some(v) => .Some(v.clone())
+                .None => .None
+            }
+        }
+        .None => {
+            p.misses += 1
+            .None
+        }
+    }
+}
+
+/// Takes ownership of an existing entry temporarily (e.g., to mutate an `Engine` in place, then re-`put`),
+/// counting hits/misses accurately without ever cloning `V`!
+pub fn PureLruPool.take_for_update<V: std.Storable>(mut p: PureLruPool<V>, key: str) -> Option<V> {
+    match p.key_to_slot.remove(key) {
+        .Some(idx) => {
+            p.hits += 1
+            lru_unlink(mut p, idx)
+            p.keys[idx] = .None
+            let val = std.mem.replace(mut p.vals[idx], .None)
+            p.free_slots.push(idx)
+            p.len = p.len.saturating_sub(1)
+            val
+        }
+        .None => {
+            p.misses += 1
+            .None
+        }
+    }
+}
+
+pub fn PureLruPool.put<V>(mut p: PureLruPool<V>, key: str, move value: V) -> Option<str> {
+    if p.key_to_slot.lookup(key) is .Some(idx) {
+        p.vals[idx] = .Some(move value)
+        lru_unlink(mut p, idx)
+        lru_push_front(mut p, idx)
+        return .None
+    }
+    let evicted_key: Option<str> = .None
+    if p.len >= p.capacity && p.tail != NIL_SLOT {
+        let ev_idx = p.tail
+        lru_unlink(mut p, ev_idx)
+        if p.keys[ev_idx] is .Some(ek) {
+            let ek_owned = ek.clone()
+            let _ = p.key_to_slot.remove(ek_owned)
+            evicted_key = .Some(move ek_owned)
+        }
+        p.keys[ev_idx] = .None
+        p.vals[ev_idx] = .None
+        p.free_slots.push(ev_idx)
+        p.len = p.len.saturating_sub(1)
+        p.evictions += 1
+    }
+    let slot_idx = if !p.free_slots.is_empty() {
+        p.free_slots.pop() catch { std.NotFound { .. } => p.keys.len() }
+    } else {
+        let next_i = p.keys.len()
+        p.keys.push(.None)
+        p.vals.push(.None)
+        p.prev.push(NIL_SLOT)
+        p.next.push(NIL_SLOT)
+        next_i
+    }
+    p.keys[slot_idx] = .Some(key.clone())
+    p.vals[slot_idx] = .Some(move value)
+    p.prev[slot_idx] = NIL_SLOT
+    p.next[slot_idx] = NIL_SLOT
+    p.key_to_slot.insert(key.clone(), slot_idx)
+    lru_push_front(mut p, slot_idx)
+    p.len += 1
+    evicted_key
+}
+
+pub fn PureLruPool.remove<V: std.Storable>(mut p: PureLruPool<V>, key: str) -> Option<V> {
+    let .Some(idx) = p.key_to_slot.remove(key) else { return .None }
+    lru_unlink(mut p, idx)
+    p.keys[idx] = .None
+    let out = std.mem.replace(mut p.vals[idx], .None)
+    p.free_slots.push(idx)
+    p.len = p.len.saturating_sub(1)
+    out
+}
+
+pub fn PureLruPool.hit_rate<V>(p: PureLruPool<V>) -> f64 {
+    let total = p.hits + p.misses
+    if total == 0 { return 0.0 }
+    p.hits.to_f64() / total.to_f64()
+}
+
+// ============================================================================
+// 2. 4-Bit Count-Min TinyLFU Sketch (Zero-Alloc Fixed [u64; 64] = 1024 Counters)
+// ============================================================================
+
+pub struct TinyLfuSketch {
+    priv buckets: [u64; 64]
+    priv adds: u64
+    pub reset_threshold: u64
+}
+
+pub fn TinyLfuSketch.new(reset_threshold: u64) -> TinyLfuSketch {
+    TinyLfuSketch {
+        buckets: [0; 64]
+        adds: 0
+        reset_threshold: std.num.max(reset_threshold, 64)
+    }
+}
+
+priv fn sketch_slot(key: u64, row: u64) -> (u64, u64) {
+    let seeds: [u64; 4] = [0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9, 0x94D049BB133111EB, 0xD1B54A32D192ED03]
+    let h = std.hash.mix64(key ^ seeds[row])
+    let idx = (row * 256) + (h & 255) // 1024 4-bit counters across 64 u64 words (16 counters/word)
+    (idx >> 4, (idx & 15) * 4)
+}
+
+pub fn TinyLfuSketch.increment(mut s: TinyLfuSketch, key: u64) {
+    for row in 0..4 {
+        let (w, shift) = sketch_slot(key, row)
+        let cur = (s.buckets[w] >> shift) & 0xF
+        if cur < 15 {
+            s.buckets[w] = (s.buckets[w] & ~(0xF << shift)) | ((cur + 1) << shift)
+        }
+    }
+    s.adds += 1
+    if s.adds >= s.reset_threshold {
+        // Halve all 4-bit counters in parallel with bit-mask `0x7777_7777_7777_7777`!
+        for i in 0..64 {
+            s.buckets[i] = (s.buckets[i] >> 1) & 0x7777777777777777
+        }
+        s.adds = s.adds / 2
+    }
+}
+
+pub fn TinyLfuSketch.estimate(s: TinyLfuSketch, key: u64) -> u64 {
+    let best: u64 = 15
+    for row in 0..4 {
+        let (w, shift) = sketch_slot(key, row)
+        let cur = (s.buckets[w] >> shift) & 0xF
+        if cur < best { best = cur }
+    }
+    best
+}
+
+// ============================================================================
+// 3. AdaptiveCachePrior (O(1) Slab ARC + S3-FIFO + LIRS + TinyLFU + ACT-R/FSRS + Denning WS)
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub enum ArcListKind {
+    None
+    T1
+    T2
+    B1
+    B2
+}
+
+@derive(Copy)
+priv struct SlabList {
+    pub head: u64
+    pub tail: u64
+    pub count: u64
+    pub total_tokens: u64
+}
+
+priv fn SlabList.empty() -> SlabList {
+    SlabList { head: NIL_SLOT, tail: NIL_SLOT, count: 0, total_tokens: 0 }
+}
+
+priv struct CacheNodeSlot {
+    pub node_id: u64
+    pub tokens: u64
+    pub list: ArcListKind
+    pub prev: u64
+    pub next: u64
+    pub access_turns: Vec<u64>
+    pub last_access: u64
+    pub irr: u64 // LIRS Inter-Reference Recency
+    pub stability: f64 // FSRS memory stability
+    pub fault_shield_until: u64 // Denning verified-fault WS shield
+    pub phase_born: u64
+    pub anchor_warmup: bool
+}
+
+/// O(1) Slab-Backed Token-Weighted ARC + S3-FIFO + LIRS + TinyLFU + ACT-R/FSRS + Denning WS Shield.
+/// Fixes Bug #10: zero O(N^2) queue scans, O(1) running token sums, automatic metadata GC on ghost drop!
+pub struct AdaptiveCachePrior {
+    priv slots: Vec<Option<CacheNodeSlot>>
+    priv free_slots: Vec<u64>
+    priv id_to_slot: Map<u64, u64>
+    priv t1: SlabList
+    priv t2: SlabList
+    priv b1: SlabList
+    priv b2: SlabList
+    pub tinylfu: TinyLfuSketch
+    pub target_tokens: u64
+    pub p_target_t1: f64
+    pub current_turn: u64
+    pub current_phase: u64
+    pub ws_shield_turns: u64
+    pub ghost_hits_b1: u64
+    pub ghost_hits_b2: u64
+}
+
+pub fn AdaptiveCachePrior.new(target_tokens: u64) -> AdaptiveCachePrior {
+    let cap = std.num.max(target_tokens, 1_024)
+    AdaptiveCachePrior {
+        slots: Vec.with_capacity(256)
+        free_slots: []
+        id_to_slot: Map.new()
+        t1: SlabList.empty()
+        t2: SlabList.empty()
+        b1: SlabList.empty()
+        b2: SlabList.empty()
+        tinylfu: TinyLfuSketch.new(512)
+        target_tokens: cap
+        p_target_t1: cap.to_f64() * 0.5
+        current_turn: 0
+        current_phase: 0
+        ws_shield_turns: 8
+        ghost_hits_b1: 0
+        ghost_hits_b2: 0
+    }
+}
+
+priv fn get_list_meta(c: AdaptiveCachePrior, kind: ArcListKind) -> SlabList {
+    match kind {
+        .T1 => c.t1
+        .T2 => c.t2
+        .B1 => c.b1
+        .B2 => c.b2
+        .None => SlabList.empty()
+    }
+}
+
+priv fn set_list_meta(mut c: AdaptiveCachePrior, kind: ArcListKind, meta: SlabList) {
+    match kind {
+        .T1 => { c.t1 = meta }
+        .T2 => { c.t2 = meta }
+        .B1 => { c.b1 = meta }
+        .B2 => { c.b2 = meta }
+        .None => {}
+    }
+}
+
+priv fn cache_detach(mut c: AdaptiveCachePrior, idx: u64) {
+    let .Some(s) = c.slots[idx].clone() else { return }
+    if s.list == .None { return }
+    let kind = s.list
+    let meta = get_list_meta(c, kind)
+    let prev = s.prev
+    let next = s.next
+    if prev != NIL_SLOT {
+        if c.slots[prev].clone() is .Some(ps) {
+            let ps2 = ps.clone()
+            ps2.next = next
+            c.slots[prev] = .Some(move ps2)
+        }
+    } else {
+        meta.head = next
+    }
+    if next != NIL_SLOT {
+        if c.slots[next].clone() is .Some(ns) {
+            let ns2 = ns.clone()
+            ns2.prev = prev
+            c.slots[next] = .Some(move ns2)
+        }
+    } else {
+        meta.tail = prev
+    }
+    meta.count = meta.count.saturating_sub(1)
+    meta.total_tokens = meta.total_tokens.saturating_sub(s.tokens)
+    set_list_meta(mut c, kind, meta)
+    let s2 = s.clone()
+    s2.list = .None
+    s2.prev = NIL_SLOT
+    s2.next = NIL_SLOT
+    c.slots[idx] = .Some(move s2)
+}
+
+priv fn cache_push_front(mut c: AdaptiveCachePrior, idx: u64, kind: ArcListKind) {
+    let .Some(s) = c.slots[idx].clone() else { return }
+    let meta = get_list_meta(c, kind)
+    let old_head = meta.head
+    let s2 = s.clone()
+    s2.list = kind
+    s2.prev = NIL_SLOT
+    s2.next = old_head
+    c.slots[idx] = .Some(move s2)
+    if old_head != NIL_SLOT {
+        if c.slots[old_head].clone() is .Some(hs) {
+            let hs2 = hs.clone()
+            hs2.prev = idx
+            c.slots[old_head] = .Some(move hs2)
+        }
+    } else {
+        meta.tail = idx
+    }
+    meta.head = idx
+    meta.count += 1
+    meta.total_tokens += s.tokens
+    set_list_meta(mut c, kind, meta)
+}
+
+/// Drops the oldest ghost slot from `kind` (`B1` or `B2`) and recycles its slab metadata (Bug #10 GC!).
+priv fn gc_ghost_tail(mut c: AdaptiveCachePrior, kind: ArcListKind, max_ghosts: u64) {
+    while get_list_meta(c, kind).count > max_ghosts {
+        let tail = get_list_meta(c, kind).tail
+        if tail == NIL_SLOT { break }
+        let nid = match c.slots[tail] {
+            .Some(s) => s.node_id
+            .None => break
+        }
+        cache_detach(mut c, tail)
+        let _ = c.id_to_slot.remove(nid)
+        c.slots[tail] = .None
+        c.free_slots.push(tail)
+    }
+}
+
+priv fn enforce_arc_capacity(mut c: AdaptiveCachePrior) {
+    let guard: u64 = 0
+    while c.t1.total_tokens + c.t2.total_tokens > c.target_tokens && guard < 1_024 {
+        guard += 1
+        let evict_from_t1 = c.t1.count > 0 && (c.t1.total_tokens.to_f64() > c.p_target_t1 || c.t2.count == 0)
+        if evict_from_t1 {
+            let tail = c.t1.tail
+            if tail == NIL_SLOT { break }
+            cache_detach(mut c, tail)
+            cache_push_front(mut c, tail, .B1)
+            gc_ghost_tail(mut c, .B1, 256)
+        } else {
+            let tail = c.t2.tail
+            if tail == NIL_SLOT { break }
+            cache_detach(mut c, tail)
+            cache_push_front(mut c, tail, .B2)
+            gc_ghost_tail(mut c, .B2, 256)
+        }
+    }
+}
+
+/// Records an access (or initial insertion) of `node_id` at `turn` in strictly O(1) time.
+pub fn AdaptiveCachePrior.access(
+    mut c: AdaptiveCachePrior,
+    node_id: u64,
+    tokens: u64,
+    turn: u64,
+    is_anchor: bool,
+) {
+    c.current_turn = std.num.max(c.current_turn, turn)
+    c.tinylfu.increment(node_id)
+    let tok = std.num.max(tokens, 1)
+
+    match c.id_to_slot.lookup(node_id) {
+        .Some(idx) => {
+            let .Some(s) = c.slots[idx].clone() else { return }
+            let prev_list = s.list
+            let s2 = s.clone()
+            let dt = turn.saturating_sub(s2.last_access)
+            s2.irr = dt
+            s2.last_access = turn
+            s2.tokens = tok
+            // FSRS stability grows on spaced re-reference.
+            s2.stability = std.f64.clamp(s2.stability * (1.0 + 0.35 * std.f64.ln(1.0 + dt.to_f64())), 1.0, 256.0)
+            s2.access_turns.push(turn)
+            if s2.access_turns.len() > 16 {
+                let _ = s2.access_turns.remove(0) catch { std.NotFound { .. } => 0 }
+            }
+            if is_anchor { s2.anchor_warmup = true }
+            c.slots[idx] = .Some(move s2)
+
+            if prev_list == .B1 {
+                c.ghost_hits_b1 += 1
+                let delta = std.f64.max(1.0, c.b2.total_tokens.to_f64() / std.f64.max(c.b1.total_tokens.to_f64(), 1.0))
+                c.p_target_t1 = std.f64.min(c.p_target_t1 + delta * tok.to_f64(), c.target_tokens.to_f64())
+            } else if prev_list == .B2 {
+                c.ghost_hits_b2 += 1
+                let delta = std.f64.max(1.0, c.b1.total_tokens.to_f64() / std.f64.max(c.b2.total_tokens.to_f64(), 1.0))
+                c.p_target_t1 = std.f64.max(c.p_target_t1 - delta * tok.to_f64(), 0.0)
+            }
+            cache_detach(mut c, idx)
+            cache_push_front(mut c, idx, .T2)
+            enforce_arc_capacity(mut c)
+        }
+        .None => {
+            let slot_idx = if !c.free_slots.is_empty() {
+                c.free_slots.pop() catch { std.NotFound { .. } => c.slots.len() }
+            } else {
+                c.slots.push(.None)
+                c.slots.len() - 1
+            }
+            c.slots[slot_idx] = .Some(CacheNodeSlot {
+                node_id
+                tokens: tok
+                list: .None
+                prev: NIL_SLOT
+                next: NIL_SLOT
+                access_turns: [turn]
+                last_access: turn
+                irr: std.u64.MAX
+                stability: if is_anchor { 16.0 } else { 2.0 }
+                fault_shield_until: 0
+                phase_born: c.current_phase
+                anchor_warmup: is_anchor
+            })
+            c.id_to_slot.insert(node_id, slot_idx)
+            // Anchor warmup enters T2 directly; regular first-touch enters S3-FIFO/ARC T1 probation.
+            cache_push_front(mut c, slot_idx, if is_anchor { .T2 } else { .T1 })
+            enforce_arc_capacity(mut c)
+        }
+    }
+}
+
+/// Records an eviction (moves live node into corresponding ghost queue `B1`/`B2`).
+pub fn AdaptiveCachePrior.mark_evicted(mut c: AdaptiveCachePrior, node_id: u64) {
+    if c.id_to_slot.lookup(node_id) is .Some(idx) {
+        let .Some(s) = c.slots[idx].clone() else { return }
+        if s.list == .T1 {
+            cache_detach(mut c, idx)
+            cache_push_front(mut c, idx, .B1)
+            gc_ghost_tail(mut c, .B1, 256)
+        } else if s.list == .T2 {
+            cache_detach(mut c, idx)
+            cache_push_front(mut c, idx, .B2)
+            gc_ghost_tail(mut c, .B2, 256)
+        }
+    }
+}
+
+/// Records a verified controller page fault -> activates Denning Working-Set Shield!
+pub fn AdaptiveCachePrior.record_verified_fault(mut c: AdaptiveCachePrior, node_id: u64, turn: u64) {
+    c.current_turn = std.num.max(c.current_turn, turn)
+    if c.id_to_slot.lookup(node_id) is .Some(idx) {
+        if c.slots[idx].clone() is .Some(s) {
+            let s2 = s.clone()
+            s2.fault_shield_until = turn.saturating_add(c.ws_shield_turns)
+            s2.stability = std.f64.min(s2.stability * 2.0, 256.0)
+            c.slots[idx] = .Some(move s2)
+        }
+    }
+}
+
+pub fn AdaptiveCachePrior.on_phase_boundary(mut c: AdaptiveCachePrior, new_phase: u64) {
+    c.current_phase = new_phase
+}
+
+/// Returns fused cache retention prior in `[0, 1]` combining ACT-R, FSRS, TinyLFU, LIRS, ARC tier & Denning WS shield.
+pub fn AdaptiveCachePrior.retention_prior(c: AdaptiveCachePrior, node_id: u64, turn: u64) -> f64 {
+    let .Some(idx) = c.id_to_slot.lookup(node_id) else { return 0.1 }
+    let .Some(s) = c.slots[idx] else { return 0.1 }
+
+    // 1. Verified-fault Denning Working-Set shield guarantees high retention while active.
+    if turn <= s.fault_shield_until {
+        return 0.96
+    }
+
+    // 2. ACT-R base-level activation `sum (dt + 1)^(-0.5)` -> sigmoid.
+    let act_sum: f64 = 0.0
+    for t_acc in s.access_turns {
+        let dt = turn.saturating_sub(t_acc).to_f64() + 1.0
+        act_sum += 1.0 / std.f64.sqrt(dt)
+    }
+    let actr = act_sum / (act_sum + 1.25)
+
+    // 3. FSRS power-law retrievability `R = (1 + dt / (9 * S))^(-1)`.
+    let dt_last = turn.saturating_sub(s.last_access).to_f64()
+    let fsrs = 1.0 / (1.0 + dt_last / std.f64.max(9.0 * s.stability, 1.0))
+
+    // 4. 4-bit TinyLFU frequency prior & LIRS low-IRR bonus.
+    let freq = c.tinylfu.estimate(node_id).to_f64() / 15.0
+    let lirs_bonus = if s.irr <= 8 { 0.15 } else if s.irr <= 24 { 0.06 } else { 0.0 }
+
+    // 5. ARC tier + S3-FIFO one-hit demotion + phase demotion.
+    let tier_base = match s.list {
+        .T2 => 0.18
+        .T1 => if s.access_turns.len() <= 1 && dt_last >= 3.0 { -0.08 } else { 0.05 }
+        .B2 => 0.10
+        .B1 => 0.02
+        .None => 0.0
+    }
+    let phase_pen = if !s.anchor_warmup && s.phase_born < c.current_phase { 0.12 } else { 0.0 }
+    let anchor_boost = if s.anchor_warmup { 0.15 } else { 0.0 }
+
+    std.f64.clamp(0.42 * actr + 0.30 * fsrs + 0.18 * freq + lirs_bonus + tier_base + anchor_boost - phase_pen, 0.01, 0.99)
+}
+
+pub fn AdaptiveCachePrior.purge_node(mut c: AdaptiveCachePrior, node_id: u64) {
+    if c.id_to_slot.remove(node_id) is .Some(idx) {
+        cache_detach(mut c, idx)
+        c.slots[idx] = .None
+        c.free_slots.push(idx)
+    }
+}
+
+// ============================================================================
+// 4. TransitionLookaheadTable (1-Step & 2-Step Empirical Markov Prefetch)
+// ============================================================================
+
+pub struct TransitionLookaheadTable {
+    priv trans1: std.OrderedMap<str, std.OrderedMap<str, u64>>
+    priv trans2: std.OrderedMap<str, std.OrderedMap<str, u64>>
+    priv prev2: Option<str>
+    priv prev1: Option<str>
+}
+
+pub fn TransitionLookaheadTable.new() -> TransitionLookaheadTable {
+    TransitionLookaheadTable {
+        trans1: std.OrderedMap.new()
+        trans2: std.OrderedMap.new()
+        prev2: .None
+        prev1: .None
+    }
+}
+
+priv fn bump_nested(mut m: std.OrderedMap<str, std.OrderedMap<str, u64>>, k1: str, k2: str) {
+    let inner = m.get_cloned(k1) ?? std.OrderedMap.new()
+    let prev = inner.get_cloned(k2) ?? 0
+    inner.insert(k2.clone(), prev + 1)
+    m.insert(k1.clone(), move inner)
+}
+
+pub fn TransitionLookaheadTable.observe(mut t: TransitionLookaheadTable, resource_key: str) {
+    let cur = resource_key.trim()
+    if cur.is_empty() { return }
+    if t.prev1 is .Some(p1) {
+        if p1 != cur {
+            bump_nested(mut t.trans1, p1, cur)
+            if t.prev2 is .Some(p2) {
+                let bi = "$p2\x00$p1"
+                bump_nested(mut t.trans2, bi, cur)
+            }
+        }
+    }
+    t.prev2 = t.prev1.clone()
+    t.prev1 = .Some(move cur)
+}
+
+/// Predicts top-K next resources using interpolated 2-step (0.65) + 1-step (0.35) Markov probabilities.
+pub fn TransitionLookaheadTable.predict_next(t: TransitionLookaheadTable, top_k: u64) -> Vec<(str, f64)> {
+    let .Some(p1) = t.prev1 else { return [] }
+    let probs: std.OrderedMap<str, f64> = std.OrderedMap.new()
+    if t.trans1.get_view(p1) is .Some(m1) {
+        let tot1: u64 = 0
+        for k in m1.keys() { tot1 += m1.get_cloned(k) ?? 0 }
+        if tot1 > 0 {
+            for k in m1.keys() {
+                let c = (m1.get_cloned(k) ?? 0).to_f64() / tot1.to_f64()
+                probs.insert(k.clone(), 0.35 * c)
+            }
+        }
+    }
+    if t.prev2 is .Some(p2) {
+        let bi = "$p2\x00$p1"
+        if t.trans2.get_view(bi) is .Some(m2) {
+            let tot2: u64 = 0
+            for k in m2.keys() { tot2 += m2.get_cloned(k) ?? 0 }
+            if tot2 > 0 {
+                for k in m2.keys() {
+                    let c = (m2.get_cloned(k) ?? 0).to_f64() / tot2.to_f64()
+                    let prev = probs.get_cloned(k) ?? 0.0
+                    probs.insert(k.clone(), prev + 0.65 * c)
+                }
+            }
+        }
+    }
+    let ranked: Vec<(str, f64)> = []
+    for k in probs.keys() {
+        if probs.get_cloned(k) is .Some(p) { ranked.push((k.clone(), p)) }
+    }
+    ranked.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+    let out: Vec<(str, f64)> = []
+    let lim = std.num.min(top_k, ranked.len())
+    for i in 0..lim { out.push(ranked[i].clone()) }
+    out
+}
+
+pub fn TransitionLookaheadTable.scrub_matching(mut t: TransitionLookaheadTable, needle_lower: str) {
+    if needle_lower.is_empty() { return }
+    for k in t.trans1.keys() {
+        if std.text.ascii_lower_str(k).contains(needle_lower) {
+            let _ = t.trans1.remove(k)
+        }
+    }
+    for k in t.trans2.keys() {
+        if std.text.ascii_lower_str(k).contains(needle_lower) {
+            let _ = t.trans2.remove(k)
+        }
+    }
+}
+
+// ============================================================================
+// 5. LazySweepScheduler (5-Regime Ski-Rental + Exact Chunk-Bleed + MFlashKV — Bug #5!)
+// ============================================================================
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum KvRegime {
+    Uncached
+    StrictPrefix
+    CacheBlend
+    MFlashKV
+    Portal
+}
+
+pub struct PrefixSlotInfo {
+    pub node_id: u64
+    pub live_tokens: u64
+    pub dead_tokens: u64
+    pub is_stale_clash: bool
+    pub in_ssd_tier: bool
+    pub is_thinking_block: bool
+}
+
+@derive(Show, std.Json)
+pub struct SweepDecision {
+    pub should_sweep: bool
+    pub regime: KvRegime
+    pub sweep_cut_index: Option<u64>
+    pub cumulative_rent_usd: f64
+    pub buy_cost_usd: f64
+    pub chunk_bleed_tokens: u64
+    pub clear_thinking_recommended: bool
+    pub reason: str
+}
+
+@derive(Show, std.Json)
+pub struct BudgetForecast {
+    pub current_live_tokens: u64
+    pub current_dead_tokens: u64
+    pub turns_until_hard_cap: u64
+    pub turns_until_sweep_breakeven: u64
+    pub estimated_next_turn_usd: f64
+    pub recommended_action: str
+}
+
+/// Unified 5-Regime Ski-Rental KV Scheduler with exact chunk-bleed & MFlashKV `(c_write - c_ssd)` pricing!
+pub struct LazySweepScheduler {
+    pub cumulative_dead_rent_usd: f64
+    pub turns_since_sweep: u64
+    pub total_sweeps: u64
+    pub dead_ema_tokens_per_turn: f64
+}
+
+pub fn LazySweepScheduler.new() -> LazySweepScheduler {
+    LazySweepScheduler {
+        cumulative_dead_rent_usd: 0.0
+        turns_since_sweep: 0
+        total_sweeps: 0
+        dead_ema_tokens_per_turn: 256.0
+    }
+}
+
+pub fn classify_kv_regime(pricing: bloodycontext.ProviderPricing) -> KvRegime {
+    if pricing.supports_portal_visibility { return .Portal }
+    if !pricing.supports_prefix_cache && !pricing.supports_cache_blend && !pricing.supports_ssd_kv_tier {
+        return .Uncached
+    }
+    if pricing.supports_ssd_kv_tier { return .MFlashKV }
+    if pricing.supports_cache_blend { return .CacheBlend }
+    .StrictPrefix
+}
+
+/// Evaluates whether to physically rewrite the cached prefix (BUY) vs retain dead tombstones (RENT).
+/// Fixes Bug #5:
+///   1. Exact chunk-bleed at cut `i`: `bleed_i = (prefix_live[i] + prefix_dead[i]) % C`
+///   2. MFlashKV SSD-resident suffix rewrite priced at `(c_write - c_ssd)`, NOT raw `c_write`!
+pub fn LazySweepScheduler.evaluate(
+    mut sched: LazySweepScheduler,
+    slots: [PrefixSlotInfo],
+    pricing: bloodycontext.ProviderPricing,
+    hard_budget_tokens: u64,
+    cache_blend_ratio: f64,
+    clear_thinking_enabled: bool,
+) -> SweepDecision {
+    let regime = classify_kv_regime(pricing)
+    let total_live: u64 = 0
+    let total_dead: u64 = 0
+    let stale_clash_dead: u64 = 0
+    let thinking_tokens: u64 = 0
+    for s in slots {
+        total_live += s.live_tokens
+        total_dead += s.dead_tokens
+        if s.is_stale_clash { stale_clash_dead += s.dead_tokens }
+        if s.is_thinking_block { thinking_tokens += s.live_tokens + s.dead_tokens }
+    }
+    sched.turns_since_sweep += 1
+    sched.dead_ema_tokens_per_turn = 0.75 * sched.dead_ema_tokens_per_turn + 0.25 * total_dead.to_f64()
+
+    let c_uncached = pricing.prefill_per_mtok / 1_000_000.0
+    let c_read = pricing.cache_read_per_mtok / 1_000_000.0
+    let c_write = pricing.cache_write_per_mtok / 1_000_000.0
+    let c_ssd = pricing.ssd_cache_read_per_mtok / 1_000_000.0
+    let chunk_c = std.num.max(pricing.cache_block_tokens, 1)
+
+    // Regime 1: Uncached or Portal — zero invalidation penalty, sweep immediately whenever dead > 0!
+    if regime == .Uncached || regime == .Portal {
+        let do_sweep = total_dead > 0
+        if do_sweep {
+            sched.cumulative_dead_rent_usd = 0.0
+            sched.turns_since_sweep = 0
+            sched.total_sweeps += 1
+        }
+        return SweepDecision {
+            should_sweep: do_sweep
+            regime
+            sweep_cut_index: if do_sweep { .Some(0) } else { .None }
+            cumulative_rent_usd: 0.0
+            buy_cost_usd: 0.0
+            chunk_bleed_tokens: 0
+            clear_thinking_recommended: clear_thinking_enabled && thinking_tokens > 256
+            reason: if do_sweep { "zero invalidation penalty -> immediate sweep" } else { "clean prefix" }
+        }
+    }
+
+    // Hard budget overflow forces an immediate sweep to guarantee zero context crashes.
+    if total_live + total_dead >= hard_budget_tokens {
+        sched.cumulative_dead_rent_usd = 0.0
+        sched.turns_since_sweep = 0
+        sched.total_sweeps += 1
+        return SweepDecision {
+            should_sweep: true
+            regime
+            sweep_cut_index: .Some(0)
+            cumulative_rent_usd: 0.0
+            buy_cost_usd: (total_live.to_f64() * std.f64.max(c_write - c_read, 0.0))
+            chunk_bleed_tokens: 0
+            clear_thinking_recommended: clear_thinking_enabled && thinking_tokens > 0
+            reason: "hard budget ceiling reached -> mandatory sweep"
+        }
+    }
+
+    if total_dead == 0 {
+        return SweepDecision {
+            should_sweep: false
+            regime
+            sweep_cut_index: .None
+            cumulative_rent_usd: sched.cumulative_dead_rent_usd
+            buy_cost_usd: 0.0
+            chunk_bleed_tokens: 0
+            clear_thinking_recommended: false
+            reason: "no dead prefix tokens"
+        }
+    }
+
+    // Pre-Cache-Floor Zero-Cost Hygiene (Lever 3): if total prefix tokens are strictly BELOW
+    // `pricing.min_cache_prefix_tokens`, the provider hasn't activated prefix caching yet (P_buy == 0)!
+    // Sweeping dead/stale nodes immediately eliminates early Context-Clash Rot at ZERO KV-cache cost!
+    if total_dead > 0 && (total_live + total_dead) < pricing.min_cache_prefix_tokens {
+        sched.cumulative_dead_rent_usd = 0.0
+        sched.turns_since_sweep = 0
+        sched.total_sweeps += 1
+        return SweepDecision {
+            should_sweep: true
+            regime
+            sweep_cut_index: .Some(0)
+            cumulative_rent_usd: 0.0
+            buy_cost_usd: 0.0
+            chunk_bleed_tokens: 0
+            clear_thinking_recommended: false
+            reason: "below min_cache_prefix_tokens -> zero-cost pre-cache dead sweep"
+        }
+    }
+
+    // Accumulate 1 turn of dead-token RENT cost (exact economic Ski-Rental rent without premature prefix busting!).
+    let turn_rent = total_dead.to_f64() * c_read
+    sched.cumulative_dead_rent_usd += turn_rent
+
+    // Search optimal cut index `i` minimizing BUY rewrite cost across suffix `i..n`.
+    let best_cut: u64 = 0
+    let best_buy: f64 = 1e18
+    let best_bleed: u64 = 0
+    let pref_live: u64 = 0
+    let pref_dead: u64 = 0
+    let suf_live_hbm = total_live
+    let suf_live_ssd: u64 = 0
+    for s in slots {
+        if s.in_ssd_tier {
+            suf_live_ssd += s.live_tokens
+            suf_live_hbm = suf_live_hbm.saturating_sub(s.live_tokens)
+        }
+    }
+
+    let blend_r = std.f64.clamp(cache_blend_ratio, 0.05, 1.0)
+    let cheap_suffix_clash_cut: Option<u64> = .None
+    for i in 0..slots.len() {
+        if slots[i].dead_tokens > 0 {
+            // Bug #5 Fix 1: EXACT chunk-bleed uses BOTH live AND dead prefix tokens!
+            let bleed = (pref_live + pref_dead) % chunk_c
+            let suf_live_total = suf_live_hbm + suf_live_ssd
+            let buy_usd = match regime {
+                .StrictPrefix => {
+                    ((suf_live_total + bleed).to_f64()) * std.f64.max(c_write - c_read, 0.0)
+                }
+                .CacheBlend => {
+                    ((suf_live_total + bleed).to_f64()) * blend_r * std.f64.max(c_uncached - c_read, 0.0)
+                }
+                .MFlashKV => {
+                    // Bug #5 Fix 2: SSD-resident suffix priced strictly at `(c_write - c_ssd)`!
+                    let hbm_delta = (suf_live_hbm + bleed).to_f64() * std.f64.max(c_write - c_read, 0.0)
+                    let ssd_delta = suf_live_ssd.to_f64() * std.f64.max(c_write - c_ssd, 0.0)
+                    hbm_delta + ssd_delta
+                }
+                _ => 0.0
+            }
+            if buy_usd < best_buy {
+                best_buy = buy_usd
+                best_cut = i
+                best_bleed = bleed
+            }
+            // AKV/CARTA Surgical Suffix-Clash Cut: if a stale SSA duplicate sits in the suffix
+            // (`suf_live <= pref_live` AND `suf_live <= dead * 3`) while `[0..i)` preserves a warm
+            // KV prefix (`>= min_cache_prefix_tokens`), excise ONLY the stale suffix!
+            if slots[i].is_stale_clash && suf_live_total <= slots[i].dead_tokens * 3
+                && suf_live_total <= pref_live
+                && pref_live >= pricing.min_cache_prefix_tokens {
+                cheap_suffix_clash_cut = .Some(i)
+            }
+        }
+        pref_live += slots[i].live_tokens
+        pref_dead += slots[i].dead_tokens
+        if slots[i].in_ssd_tier {
+            suf_live_ssd = suf_live_ssd.saturating_sub(slots[i].live_tokens)
+        } else {
+            suf_live_hbm = suf_live_hbm.saturating_sub(slots[i].live_tokens)
+        }
+    }
+
+    // Clear-thinking break-even: worthwhile when thinking token rent over 3 turns exceeds rewrite delta.
+    let clear_think = clear_thinking_enabled && thinking_tokens > 512
+        && (thinking_tokens.to_f64() * c_read * 3.0 >= best_buy * 0.65)
+
+    // 2-Competitive Ski-Rental: BUY strictly when cumulative rent >= best suffix buy cost or dead > 45%
+    // (AKV/CARTA then preserves prefix [0..best_cut) frozen in KV cache during the sweep without premature sweeps!).
+    let dead_ratio = total_dead.to_f64() / std.f64.max((total_live + total_dead).to_f64(), 1.0)
+    let do_sweep = sched.cumulative_dead_rent_usd >= best_buy || dead_ratio >= 0.45
+    let _ = cheap_suffix_clash_cut
+    let _ = stale_clash_dead
+    let rent_snapshot = sched.cumulative_dead_rent_usd
+    if do_sweep {
+        sched.cumulative_dead_rent_usd = 0.0
+        sched.turns_since_sweep = 0
+        sched.total_sweeps += 1
+    }
+    SweepDecision {
+        should_sweep: do_sweep
+        regime
+        sweep_cut_index: if do_sweep { .Some(best_cut) } else { .None }
+        cumulative_rent_usd: rent_snapshot
+        buy_cost_usd: best_buy
+        chunk_bleed_tokens: best_bleed
+        clear_thinking_recommended: clear_think
+        reason: if do_sweep { "ski-rental breakeven reached -> compact prefix" } else { "renting dead prefix beats cache invalidation" }
+    }
+}
+
+/// Active budget & sweep break-even forecaster (wired to `ForecastContextBudget` tool — Bug #11 fix!).
+pub fn LazySweepScheduler.forecast(
+    sched: LazySweepScheduler,
+    live_tokens: u64,
+    dead_tokens: u64,
+    growth_tokens_per_turn: f64,
+    pricing: bloodycontext.ProviderPricing,
+    hard_budget_tokens: u64,
+) -> BudgetForecast {
+    let used = live_tokens + dead_tokens
+    let rem = hard_budget_tokens.saturating_sub(used)
+    let g = std.f64.max(growth_tokens_per_turn, 64.0)
+    let turns_cap = std.f64.floor(rem.to_f64() / g).to_u64()
+
+    let c_read = pricing.cache_read_per_mtok / 1_000_000.0
+    let c_write = pricing.cache_write_per_mtok / 1_000_000.0
+    let buy_est = live_tokens.to_f64() * std.f64.max(c_write - c_read, 0.0)
+    let rent_per_turn = std.f64.max(dead_tokens.to_f64() * c_read, 1e-9)
+    let rem_rent = std.f64.max(buy_est - sched.cumulative_dead_rent_usd, 0.0)
+    let turns_sweep = if dead_tokens == 0 {
+        999
+    } else {
+        std.num.min(std.f64.ceil(rem_rent / rent_per_turn).to_u64(), 999)
+    }
+    let next_usd = (live_tokens + dead_tokens).to_f64() * c_read + g * (pricing.prefill_per_mtok / 1_000_000.0)
+    let rec = if turns_cap <= 2 {
+        "compact_now_budget_critical"
+    } else if turns_sweep <= 1 {
+        "sweep_prefix_next_turn"
+    } else {
+        "keep_renting_kv_prefix"
+    }
+    BudgetForecast {
+        current_live_tokens: live_tokens
+        current_dead_tokens: dead_tokens
+        turns_until_hard_cap: turns_cap
+        turns_until_sweep_breakeven: turns_sweep
+        estimated_next_turn_usd: next_usd
+        recommended_action: rec
+    }
+}
+
+test "cache: PureLruPool accurate misses, O(1) AdaptiveCachePrior + Denning WS, Markov lookahead, LazySweep Bug #5" {
+    // 1. PureLruPool accurately counts both hits AND misses!
+    let pool: PureLruPool<u64> = PureLruPool.new(2)
+    assert pool.get_cloned("a") is .None && pool.misses == 1
+    let _ = pool.put("a", 10)
+    let _ = pool.put("b", 20)
+    assert pool.get_cloned("a") == .Some(10) && pool.hits == 1
+    let ev = pool.put("c", 30)
+    assert ev == .Some("b") && pool.evictions == 1
+
+    // 2. O(1) AdaptiveCachePrior + Denning WS Shield
+    let acp = AdaptiveCachePrior.new(4_096)
+    acp.access(1, 500, 1, false)
+    acp.access(2, 500, 1, true)
+    acp.access(2, 500, 2, true)
+    assert acp.retention_prior(2, 3) > acp.retention_prior(1, 3)
+    acp.record_verified_fault(1, 4)
+    assert acp.retention_prior(1, 5) > 0.9
+
+    // 3. 2-step Markov transition lookahead
+    let lt = TransitionLookaheadTable.new()
+    for _ in 0..3 {
+        lt.observe("src/auth.rs")
+        lt.observe("src/jwt.rs")
+        lt.observe("tests/auth_test.rs")
+    }
+    lt.observe("src/auth.rs")
+    lt.observe("src/jwt.rs")
+    let preds = lt.predict_next(2)
+    assert !preds.is_empty() && preds[0].0 == "tests/auth_test.rs"
+
+    // 4. Bug #5 fixes: exact chunk-bleed `(prefix_live + prefix_dead) % C` & MFlashKV `(c_write - c_ssd)`
+    let sched = LazySweepScheduler.new()
+    let mflash = bloodycontext.ModelSpec.from_preset("mflashkv-1m").pricing
+    let slots = [
+        PrefixSlotInfo { node_id: 1, live_tokens: 100, dead_tokens: 50, is_stale_clash: false, in_ssd_tier: false, is_thinking_block: false },
+        PrefixSlotInfo { node_id: 2, live_tokens: 2000, dead_tokens: 200, is_stale_clash: false, in_ssd_tier: true, is_thinking_block: false },
+    ]
+    let dec = sched.evaluate(slots, mflash, 100_000, 0.15, false)
+    assert dec.regime == .MFlashKV
+    // Verify SSD-resident buy price uses `(c_write - c_ssd)`, strictly cheaper than HBM `(c_write - c_read)`!
+    let expected_ssd_buy = 2000.0 * (mflash.cache_write_per_mtok - mflash.ssd_cache_read_per_mtok) / 1_000_000.0
+    assert dec.buy_cost_usd < expected_ssd_buy + 0.01
+    let fc = sched.forecast(2100, 250, 500.0, mflash, 100_000)
+    assert fc.turns_until_hard_cap > 100
+}

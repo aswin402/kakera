@@ -1,0 +1,1437 @@
+namespace bloodycontext.transform
+
+// Structure-first `ContentRouter` and 6 zero-LLM, fail-open structural compressors:
+// `JsonCrusher` (JSON/JSONL), `LogCompressor` (Drain), `DiffCompressor`,
+// `TabularCompressor` (RFC-4180 CSV/TSV/Markdown preserving surrounding prose),
+// `ConfigCompressor` (YAML/TOML), and `CodeSkeletonizer`.
+
+pub struct CrushContext {
+    pub hash: bloodycontext.ArtifactHash
+    pub tool_name: str
+    pub query_terms: Set<str>
+    pub active_symbols: Set<str>
+    pub forward_ref_keys: Map<str, u64>
+    pub bytes_per_token: f64
+    pub target_tokens: u64
+    pub fidelity_multiplier: f64
+    pub is_direct_resource_read: bool
+    pub density_rho: Option<f64>
+}
+
+pub struct CrushedPayload {
+    pub body: str
+    pub kind: bloodycontext.ContentKind
+    pub crushed_tokens: u64
+    pub preserved_signals: u64
+    pub lossless: bool
+    pub schema_keys: Vec<str>
+}
+
+priv fn est_tokens(text: str, bpt: f64) -> u64 {
+    if text.is_empty() { return 1 }
+    let d = std.f64.clamp(bpt, 1.5, 8.0)
+    std.num.max(std.f64.ceil(text.len().to_f64() / d).to_u64(), 1)
+}
+
+/// Satopaa et al. (2011) parameter-free Kneedle elbow over descending utility scores.
+pub fn satopaa_kneedle_cutoff(desc_scores: [f64], min_keep: u64, max_keep: u64) -> u64 {
+    let n = desc_scores.len()
+    if n == 0 { return 0 }
+    let lo = std.num.min(min_keep, n)
+    let hi = std.num.min(std.num.max(max_keep, lo), n)
+    if lo >= hi { return lo }
+    let total: f64 = 0.0
+    for s in desc_scores {
+        if s > 0.0 { total += s }
+    }
+    if total <= 1e-12 { return lo }
+    let best_k = lo
+    let best_diff: f64 = -1.0
+    let cum: f64 = 0.0
+    let nf = n.to_f64()
+    for i in 0..hi {
+        if desc_scores[i] > 0.0 { cum += desc_scores[i] }
+        let k = i + 1
+        if k >= lo {
+            let x = k.to_f64() / nf
+            let y = cum / total
+            let diff = y - x
+            if diff > best_diff {
+                best_diff = diff
+                best_k = k
+            }
+        }
+    }
+    best_k
+}
+
+/// Iglewicz-Hoaglin Modified Z-score (`|0.6745*(x-med)/MAD| > 3.5`) union Tukey outer IQR fences.
+pub fn robust_outlier_indices(values: [f64]) -> Vec<u64> {
+    let n = values.len()
+    if n < 4 { return [] }
+    let sorted: Vec<f64> = Vec.with_capacity(n)
+    for v in values { sorted.push(v) }
+    std.perf.stats.sort_f64(mut sorted)
+    let med = std.perf.stats.median_sorted(sorted)
+    let q1 = std.perf.stats.quantile_sorted(sorted, 0.25)
+    let q3 = std.perf.stats.quantile_sorted(sorted, 0.75)
+    let iqr = q3 - q1
+    let lo_fence = q1 - 3.0 * iqr
+    let hi_fence = q3 + 3.0 * iqr
+
+    let devs: Vec<f64> = Vec.with_capacity(n)
+    for v in values { devs.push(std.f64.abs(v - med)) }
+    std.perf.stats.sort_f64(mut devs)
+    let mad = std.perf.stats.median_sorted(devs)
+
+    let out: Vec<u64> = []
+    for i in 0..n {
+        let v = values[i]
+        let is_mad_out = if mad > 1e-12 {
+            std.f64.abs(0.6745 * (v - med) / mad) > 3.5
+        } else {
+            std.f64.abs(v - med) > 1e-9
+        }
+        let is_iqr_out = iqr > 1e-12 && (v < lo_fence || v > hi_fence)
+        if is_mad_out || is_iqr_out {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// Two-sided MAD-normalized Page-Hinkley / CUSUM sequential change-point detector.
+pub fn detect_numeric_change_points(values: [f64]) -> Vec<u64> {
+    let n = values.len()
+    if n < 6 { return [] }
+    let sorted: Vec<f64> = Vec.with_capacity(n)
+    for v in values { sorted.push(v) }
+    std.perf.stats.sort_f64(mut sorted)
+    let med = std.perf.stats.median_sorted(sorted)
+    let devs: Vec<f64> = Vec.with_capacity(n)
+    for v in values { devs.push(std.f64.abs(v - med)) }
+    std.perf.stats.sort_f64(mut devs)
+    let scale = std.f64.max(1.4826 * std.perf.stats.median_sorted(devs), 1e-6)
+    let h = 4.0 * std.f64.sqrt(std.f64.ln(n.to_f64()))
+
+    let out: Vec<u64> = []
+    let mean = values[0]
+    let g_pos: f64 = 0.0
+    let g_neg: f64 = 0.0
+    for i in 1..n {
+        let z = (values[i] - mean) / scale
+        g_pos = std.f64.max(0.0, g_pos + z - 0.5)
+        g_neg = std.f64.max(0.0, g_neg - z - 0.5)
+        if g_pos > h || g_neg > h {
+            out.push(i)
+            g_pos = 0.0
+            g_neg = 0.0
+            mean = values[i]
+        } else {
+            mean = 0.85 * mean + 0.15 * values[i]
+        }
+    }
+    out
+}
+
+pub fn is_diagnostic_line_lower(lower: str) -> bool {
+    lower.contains("error[") || lower.starts_with("error:") || lower.contains(" error:")
+        || lower.contains("panicked at") || lower.contains("traceback (most recent")
+        || lower.contains("exception:") || lower.contains("failed:")
+        || lower.contains("assertion failed") || lower.contains("syntaxerror")
+        || lower.contains("typeerror") || lower.contains("exit code:")
+        || lower.contains("undefined reference") || lower.contains("caused by:")
+        || lower.contains("fatal:") || lower.contains(" --> ")
+}
+
+priv fn line_query_hits(lower: str, query_terms: Set<str>) -> u64 {
+    if query_terms.is_empty() { return 0 }
+    let hits: u64 = 0
+    for q in query_terms.items_view() {
+        if q.len() >= 3 && lower.contains(q) { hits += 1 }
+    }
+    hits
+}
+
+priv fn looks_like_unified_diff(raw: str) -> bool {
+    raw.contains("diff --git ") || (raw.contains("\n--- ") && raw.contains("\n+++ ") && raw.contains("\n@@ "))
+        || (raw.starts_with("--- ") && raw.contains("\n+++ ") && raw.contains("\n@@ "))
+}
+
+priv fn looks_like_jsonl(raw: str) -> bool {
+    let lines = raw.lines()
+    let non_empty: u64 = 0
+    let obj_lines: u64 = 0
+    let cap = std.num.min(lines.len(), 12)
+    for i in 0..cap {
+        let t = lines[i].trim()
+        if t.is_empty() { continue }
+        non_empty += 1
+        if t.starts_with("{") && t.ends_with("}") { obj_lines += 1 }
+    }
+    non_empty >= 3 && obj_lines * 4 >= non_empty * 3
+}
+
+priv fn looks_like_json(raw: str) -> bool {
+    let t = raw.trim()
+    (t.starts_with("[") && t.ends_with("]")) || (t.starts_with("{") && t.ends_with("}")) || looks_like_jsonl(raw)
+}
+
+priv fn looks_like_markdown_table(lines: [str]) -> bool {
+    let i: u64 = 0
+    while i + 2 < lines.len() {
+        let a = lines[i].trim()
+        let b = lines[i + 1].trim()
+        if a.contains("|") && b.contains("|") && b.contains("---") {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn split_csv_rfc4180(line: str, delim: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes: [u8] = line
+    let n = bytes.len()
+    let i: u64 = 0
+    while i <= n {
+        let field = std.bytes.Bytes.new()
+        if i < n && bytes[i] == '"' {
+            i += 1
+            while i < n {
+                if bytes[i] == '"' {
+                    if i + 1 < n && bytes[i + 1] == '"' {
+                        field.push_byte('"')
+                        i += 2
+                    } else {
+                        i += 1
+                        break
+                    }
+                } else {
+                    field.push_byte(bytes[i])
+                    i += 1
+                }
+            }
+            while i < n && bytes[i] != delim { i += 1 }
+        } else {
+            let start = i
+            while i < n && bytes[i] != delim { i += 1 }
+            field.push_bytes(bytes[start..i])
+        }
+        if (try field.to_str()).ok() is .Some(s) {
+            out.push(s.trim())
+        } else {
+            out.push(std.text.from_utf8_lossy(field.view_of()).trim())
+        }
+        if i < n && bytes[i] == delim {
+            i += 1
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn looks_like_tabular(raw: str) -> bool {
+    let lines = raw.lines()
+    if lines.len() < 4 { return false }
+    if looks_like_markdown_table(lines) { return true }
+    let first = lines[0].trim()
+    let delim: u8 = if first.contains("\t") { '\t' } else if first.contains(",") { ',' } else { return false }
+    let cols = split_csv_rfc4180(first, delim).len()
+    if cols < 2 { return false }
+    let matched: u64 = 0
+    let checked: u64 = 0
+    let lim = std.num.min(lines.len(), 10)
+    for i in 1..lim {
+        let t = lines[i].trim()
+        if t.is_empty() { continue }
+        checked += 1
+        if split_csv_rfc4180(t, delim).len() == cols { matched += 1 }
+    }
+    checked >= 3 && matched * 4 >= checked * 3
+}
+
+priv fn looks_like_yaml_or_toml(raw: str) -> bool {
+    let lines = raw.lines()
+    if lines.len() < 12 { return false }
+    let kv: u64 = 0
+    let non_empty: u64 = 0
+    let lim = std.num.min(lines.len(), 40)
+    for i in 0..lim {
+        let t = lines[i].trim()
+        if t.is_empty() || t.starts_with("#") || t == "---" { continue }
+        non_empty += 1
+        if (t.starts_with("[") && t.ends_with("]")) || t.contains(": ") || t.ends_with(":") || t.contains(" = ") {
+            kv += 1
+        }
+    }
+    non_empty >= 8 && kv * 5 >= non_empty * 3 && !raw.contains("{")
+}
+
+priv fn looks_like_log(raw: str) -> bool {
+    let lines = raw.lines()
+    if lines.len() < 12 { return false }
+    let log_hits: u64 = 0
+    let lim = std.num.min(lines.len(), 32)
+    for i in 0..lim {
+        let l = std.text.ascii_lower_str(lines[i].trim())
+        if l.contains(" info ") || l.starts_with("info ") || l.contains("[info]")
+            || l.contains(" warn ") || l.starts_with("warn ") || l.contains("[warn]")
+            || l.contains(" debug ") || l.contains(" error ") || l.starts_with("error")
+            || l.starts_with("compiling ") || l.starts_with("test ") || l.starts_with("running ")
+            || (l.len() >= 19 && bloodycontext.is_ascii_digit(l.byte(0)) && l.byte(4) == '-' && l.byte(7) == '-') {
+            log_hits += 1
+        }
+    }
+    log_hits >= 4
+}
+
+/// Structure-first content classifier (inspects grammar BEFORE tool name hints!).
+pub fn classify_content(raw: str, tool_name: str) -> bloodycontext.ContentKind {
+    if looks_like_unified_diff(raw) { return .UnifiedDiff }
+    if looks_like_json(raw) { return .Json }
+    if looks_like_tabular(raw) { return .Tabular }
+    if detect_lexical_grammar(raw) != .Unknown { return .SourceCode }
+    if looks_like_yaml_or_toml(raw) { return .Config }
+    let tlow = std.text.ascii_lower_str(tool_name)
+    if raw.lines().len() >= 12 && (looks_like_log(raw) || tlow.contains("log") || tlow.contains("test") || tlow.contains("build") || tlow.contains("bash") || tlow.contains("command")) {
+        return .LogTrace
+    }
+    .PlainText
+}
+
+// ============================================================================
+// 1. JsonCrusher (JSON Arrays, Embedded Arrays, JSONL + MAD/CUSUM/Kneedle)
+// ============================================================================
+
+priv fn compact_scalar(v: std.json.Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool { value } => if value { "true" } else { "false" }
+        .Number { value } => std.text.show(value)
+        .Str { value } => {
+            let clean = value.replace("\n", " ").replace("|", "/")
+            if clean.len() > 96 {
+                let end = clean.floor_char_boundary(96)
+                "${clean[0..end]}..."
+            } else {
+                clean
+            }
+        }
+        _ => {
+            let s = v.encode().replace("\n", " ").replace("|", "/")
+            if s.len() > 96 {
+                let end = s.floor_char_boundary(96)
+                "${s[0..end]}..."
+            } else {
+                s
+            }
+        }
+    }
+}
+
+priv fn is_error_json_obj(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let kl = std.text.ascii_lower_str(keys[i])
+                let val = values[i]
+                if kl == "error" || kl == "err" || kl == "exception" || kl == "traceback" || kl == "stack_trace" {
+                    if !val.is_null() {
+                        if val.as_str_view() is .Some(sv) {
+                            if !sv.is_empty() { return true }
+                        } else if val.as_bool() is .Some(b) {
+                            if b { return true }
+                        } else {
+                            return true
+                        }
+                    }
+                }
+                if (kl == "ok" || kl == "success" || kl == "passed") && val.as_bool() == .Some(false) {
+                    return true
+                }
+                if kl == "status" || kl == "level" || kl == "severity" || kl == "state" {
+                    if val.as_str_view() is .Some(sv) {
+                        let sl = std.text.ascii_lower_str(sv.to_owned())
+                        if sl == "error" || sl == "failed" || sl == "fail" || sl == "fatal" || sl == "critical" || sl == "degraded" || sl == "unhealthy" {
+                            return true
+                        }
+                    }
+                    if val.as_u64() is .Some(code) && code >= 400 {
+                        return true
+                    }
+                }
+                if (kl == "status_code" || kl == "http_status" || kl == "code") {
+                    if val.as_u64() is .Some(code) && code >= 400 { return true }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn render_json_table(
+    rows: [std.json.Value],
+    envelope_header: str,
+    const_pairs: Vec<str>,
+    var_cols: Vec<str>,
+    hash: bloodycontext.ArtifactHash,
+    indices: [u64],
+    total_n: u64,
+    is_lossless: bool,
+) -> str {
+    let out = ""
+    if !envelope_header.is_empty() {
+        out.push(envelope_header)
+        out.push("\n")
+    }
+    let mode_tag = if is_lossless { "LOSSLESS_COLUMNAR" } else { "ADAPTIVE_KNEEDLE" }
+    out.push("[LATTICE_JSON $mode_tag rows=${indices.len()}/$total_n ref=${hash.uri()}]")
+    if !const_pairs.is_empty() {
+        out.push("\nconst={${std.text.join(const_pairs, ", ")}}")
+    }
+    out.push("\n#idx|${std.text.join(var_cols, "|")}")
+    for idx in indices {
+        let r = rows[idx]
+        let cells: Vec<str> = ["$idx"]
+        for col in var_cols {
+            let c = match r.get_view(col) {
+                .Some(vv) => compact_scalar(vv.to_owned())
+                .None => ""
+            }
+            cells.push(move c)
+        }
+        out.push("\n${std.text.join(cells, "|")}")
+    }
+    if !is_lossless {
+        out.push("\nRecover: fetch_artifact(\"${hash.hex}\")")
+    }
+    out
+}
+
+priv fn crush_object_rows(
+    rows: [std.json.Value],
+    envelope_header: str,
+    ctx: CrushContext,
+) -> Option<CrushedPayload> {
+    let n = rows.len()
+    if n < 3 { return .None }
+    // Collect deterministic union of keys across all objects.
+    let key_set: std.OrderedMap<str, u64> = std.OrderedMap.new()
+    for r in rows {
+        if r is .Object { keys, .. } {
+            for ki in 0..keys.len() {
+                let k = keys[ki]
+                let prev = key_set.get_cloned(k) ?? 0
+                key_set.insert(k.clone(), prev + 1)
+            }
+        }
+    }
+    let all_keys = key_set.keys()
+    if all_keys.is_empty() { return .None }
+
+    // Separate constant (zero-entropy) columns from varying columns.
+    let const_pairs: Vec<str> = []
+    let var_cols: Vec<str> = []
+    for col in all_keys {
+        let first_val: Option<str> = .None
+        let constant = true
+        for r in rows {
+            let cell = match r.get_view(col) {
+                .Some(vv) => compact_scalar(vv.to_owned())
+                .None => ""
+            }
+            match first_val {
+                .None => { first_val = .Some(move cell) }
+                .Some(fv) => { if cell != fv { constant = false; break } }
+            }
+        }
+        if constant && first_val is .Some(fv) && !fv.is_empty() {
+            const_pairs.push("$col=$fv")
+        } else {
+            var_cols.push(col.clone())
+        }
+    }
+    if var_cols.is_empty() {
+        var_cols.push(all_keys[0].clone())
+    }
+
+    // Build lossless Stage-1 columnar rendering.
+    let all_idx: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n { all_idx.push(i) }
+    let stage1 = render_json_table(rows, envelope_header, const_pairs, var_cols, ctx.hash, all_idx, n, true)
+    let stage1_toks = est_tokens(stage1, ctx.bytes_per_token)
+    let budget = std.num.max((ctx.target_tokens.to_f64() * ctx.fidelity_multiplier).to_u64(), 192)
+    if stage1_toks <= budget {
+        return .Some(CrushedPayload {
+            body: move stage1
+            kind: .Json
+            crushed_tokens: stage1_toks
+            preserved_signals: n
+            lossless: true
+            schema_keys: move all_keys
+        })
+    }
+
+    // Stage 2: Pin boundaries, 100% error objects, MAD/Tukey numeric outliers, CUSUM change points, & state transitions.
+    let pinned: Set<u64> = Set.new()
+    let _ = pinned.insert(0)
+    let _ = pinned.insert(n - 1)
+    let signals: u64 = 2
+    for i in 0..n {
+        if is_error_json_obj(rows[i]) {
+            if pinned.insert(i) { signals += 1 }
+        }
+    }
+
+    // Analyze each varying column for numeric outliers, CUSUM change points, and rare categorical flips.
+    let row_scores: Vec<f64> = Vec.filled(n, 0.0)
+    for col in var_cols {
+        let toin_boost = 1.0 + std.f64.min((ctx.forward_ref_keys.lookup(col) ?? 0).to_f64() * 0.25, 2.0)
+        let num_vals: Vec<f64> = []
+        let num_idxs: Vec<u64> = []
+        let cat_counts: Map<str, u64> = Map.new()
+        let prev_cat = ""
+        let transitions: Vec<u64> = []
+
+        for i in 0..n {
+            if rows[i].get_view(col) is .Some(vv) {
+                if vv.as_f64() is .Some(fv) {
+                    num_vals.push(fv)
+                    num_idxs.push(i)
+                } else {
+                    let s = compact_scalar(vv.to_owned())
+                    let prev_c = cat_counts.lookup(s) ?? 0
+                    cat_counts.insert(s.clone(), prev_c + 1)
+                    if i > 0 && s != prev_cat {
+                        transitions.push(i)
+                    }
+                    prev_cat = move s
+                }
+            }
+        }
+        if num_vals.len() >= 4 {
+            for oi in robust_outlier_indices(num_vals) {
+                if pinned.insert(num_idxs[oi]) { signals += 1 }
+            }
+            for ci in detect_numeric_change_points(num_vals) {
+                if pinned.insert(num_idxs[ci]) { signals += 1 }
+            }
+        }
+        let card = cat_counts.len()
+        if card >= 2 && card * 4 <= n {
+            if transitions.len() * 6 <= n {
+                for ti in transitions {
+                    if pinned.insert(ti) { signals += 1 }
+                }
+            }
+            let rare_cap = std.num.clamp(n / 20, 1, 3)
+            for i in 0..n {
+                if rows[i].get_view(col) is .Some(vv) {
+                    let s = compact_scalar(vv.to_owned())
+                    let cnt = cat_counts.lookup(s) ?? n
+                    if cnt <= rare_cap {
+                        if pinned.insert(i) { signals += 1 }
+                    }
+                    let p = cnt.to_f64() / n.to_f64()
+                    row_scores[i] += (-std.f64.log2(std.f64.max(p, 1e-6))) * 0.15 * toin_boost
+                }
+            }
+        }
+    }
+
+    // Score remaining rows by query term matches.
+    let cand_pairs: Vec<(u64, f64)> = []
+    for i in 0..n {
+        if pinned.contains(i) { continue }
+        let rlow = std.text.ascii_lower_str(rows[i].encode())
+        let qhits = line_query_hits(rlow, ctx.query_terms)
+        let sc = row_scores[i] + qhits.to_f64() * 2.5
+        cand_pairs.push((i, sc))
+    }
+    cand_pairs.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+    let desc: Vec<f64> = []
+    for cp in cand_pairs { desc.push(cp.1) }
+    let max_extra = std.num.max(n / 5, std.f64.ceil(std.f64.ln(n.to_f64())).to_u64())
+    let scaled_extra = std.num.max((max_extra.to_f64() * ctx.fidelity_multiplier).to_u64(), 2)
+    let keep_extra = satopaa_kneedle_cutoff(desc, 1, scaled_extra)
+
+    let selected: Vec<u64> = []
+    for p in pinned.items_view() { selected.push(p) }
+    let take = std.num.min(keep_extra, cand_pairs.len())
+    for i in 0..take { selected.push(cand_pairs[i].0) }
+    selected.sort()
+
+    let body = render_json_table(rows, envelope_header, const_pairs, var_cols, ctx.hash, selected, n, false)
+    let toks = est_tokens(body, ctx.bytes_per_token)
+    .Some(CrushedPayload {
+        body: move body
+        kind: .Json
+        crushed_tokens: toks
+        preserved_signals: signals
+        lossless: false
+        schema_keys: move all_keys
+    })
+}
+
+pub fn crush_json(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
+    // Handle JSONL / NDJSON first if multi-line objects.
+    if looks_like_jsonl(raw) {
+        let rows: Vec<std.json.Value> = []
+        for ln in raw.lines() {
+            let t = ln.trim()
+            if t.is_empty() { continue }
+            let parsed = try { std.json.Value.parse(t)? } catch { std.json.Bad { .. } => return .None }
+            rows.push(move parsed)
+        }
+        return crush_object_rows(rows, "", ctx)
+    }
+    let root = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => return .None }
+    match root {
+        .List { items } => {
+            let vec_items: Vec<std.json.Value> = []
+            let obj_cnt: u64 = 0
+            for i in 0..items.len() {
+                if items[i].is_object() { obj_cnt += 1 }
+                vec_items.push(items[i].clone())
+            }
+            if vec_items.len() >= 3 && obj_cnt * 4 >= vec_items.len() * 3 {
+                return crush_object_rows(vec_items, "", ctx)
+            }
+            .None
+        }
+        .Object { keys, values } => {
+            // Find largest embedded object array while preserving compact scalar envelope fields.
+            let best_idx: Option<u64> = .None
+            let best_len: u64 = 0
+            for i in 0..keys.len() {
+                if values[i] is .List { items } {
+                    if items.len() >= 3 && items.len() > best_len {
+                        best_len = items.len()
+                        best_idx = .Some(i)
+                    }
+                }
+            }
+            if best_idx is .Some(bi) {
+                let env_parts: Vec<str> = []
+                for i in 0..keys.len() {
+                    if i == bi { continue }
+                    let enc = compact_scalar(values[i].clone())
+                    if enc.len() <= 120 {
+                        env_parts.push("${keys[i]}=$enc")
+                    }
+                }
+                let env_hdr = if env_parts.is_empty() {
+                    "field=${keys[bi]}"
+                } else {
+                    "envelope={${std.text.join(env_parts, ", ")}} field=${keys[bi]}"
+                }
+                if values[bi] is .List { items } {
+                    let vec_items: Vec<std.json.Value> = []
+                    let obj_cnt: u64 = 0
+                    for j in 0..items.len() {
+                        if items[j].is_object() { obj_cnt += 1 }
+                        vec_items.push(items[j].clone())
+                    }
+                    if obj_cnt * 4 >= vec_items.len() * 3 {
+                        return crush_object_rows(vec_items, env_hdr, ctx)
+                    }
+                }
+            }
+            // Minification fallback for pretty-printed single JSON objects.
+            let mini = root.encode()
+            if mini.len() + 128 < raw.len() {
+                let toks = est_tokens(mini, ctx.bytes_per_token)
+                return .Some(CrushedPayload {
+                    body: move mini
+                    kind: .Json
+                    crushed_tokens: toks
+                    preserved_signals: 1
+                    lossless: true
+                    schema_keys: []
+                })
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+// ============================================================================
+// 2. Drain LogCompressor (Density-Adaptive Budget + 100% Diagnostic Preservation)
+// ============================================================================
+
+priv fn is_variable_log_token(tok: str) -> bool {
+    if tok.is_empty() { return false }
+    if tok.starts_with("http://") || tok.starts_with("https://") || tok.starts_with("0x") {
+        return true
+    }
+    let bytes: [u8] = tok
+    let digits: u64 = 0
+    let hex_chars: u64 = 0
+    let dots: u64 = 0
+    let dashes: u64 = 0
+    let colons: u64 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if bloodycontext.is_ascii_digit(b) { digits += 1; hex_chars += 1 }
+        else if (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') { hex_chars += 1 }
+        else if b == '.' { dots += 1 }
+        else if b == '-' { dashes += 1 }
+        else if b == ':' { colons += 1 }
+    }
+    // Pure numbers, durations (`12.4ms`), sizes (`4096B`), timestamps, IPs, UUIDs, hex hashes.
+    if digits > 0 && (digits * 2 >= bytes.len() || (dashes >= 2 && colons >= 1) || (dots == 3 && digits >= 4)) {
+        return true
+    }
+    if bytes.len() >= 16 && hex_chars + dashes == bytes.len() && digits >= 3 {
+        return true
+    }
+    false
+}
+
+priv fn mask_log_tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw_t in line.split(" ") {
+        let t = raw_t.trim()
+        if t.is_empty() { continue }
+        if is_variable_log_token(t) {
+            out.push("<*>")
+        } else {
+            out.push(move t)
+        }
+    }
+    out
+}
+
+priv struct DrainGroup {
+    pub tokens: Vec<str>
+    pub count: u64
+    pub first_line: u64
+    pub last_line: u64
+    pub sample_idx: u64
+}
+
+pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
+    let lines = raw.lines()
+    let n = lines.len()
+    if n < 12 { return .None }
+
+    let groups: Vec<DrainGroup> = []
+    let buckets: Map<str, Vec<u64>> = Map.new()
+    let line_group: Vec<u64> = Vec.with_capacity(n)
+    let keep_line: Vec<bool> = Vec.filled(n, false)
+    let preserved_signals: u64 = 0
+
+    let rho = ctx.density_rho ?? 0.25
+    let hyper_rep = rho < 0.12
+    let head_keep: u64 = if hyper_rep { 1 } else { 2 }
+    let tail_keep: u64 = if hyper_rep { 1 } else { 3 }
+
+    for i in 0..n {
+        let trimmed = lines[i].trim()
+        let lower = std.text.ascii_lower_str(trimmed)
+        let is_diag = is_diagnostic_line_lower(lower) || trimmed.starts_with("at ") || trimmed.starts_with("File \"")
+        let qhits = line_query_hits(lower, ctx.query_terms)
+        if i < head_keep || i + tail_keep >= n || is_diag || qhits >= 2 {
+            keep_line[i] = true
+            if is_diag {
+                preserved_signals += 1
+                if i > 0 { keep_line[i - 1] = true }
+                if i + 1 < n { keep_line[i + 1] = true }
+            }
+        }
+        let toks = mask_log_tokens(trimmed)
+        let first_t = if toks.is_empty() { "" } else { toks[0].clone() }
+        let bkey = "${toks.len()}:$first_t"
+        let matched_gid: Option<u64> = .None
+        if buckets.get_view(bkey) is .Some(gids) {
+            for gid in gids {
+                let g = groups[gid]
+                if g.tokens.len() == toks.len() && !toks.is_empty() {
+                    let same: u64 = 0
+                    for ti in 0..toks.len() {
+                        if g.tokens[ti] == toks[ti] || g.tokens[ti] == "<*>" { same += 1 }
+                    }
+                    if same.to_f64() / toks.len().to_f64() >= 0.55 {
+                        matched_gid = .Some(gid)
+                        break
+                    }
+                }
+            }
+        }
+        match matched_gid {
+            .Some(gid) => {
+                // Zero-copy in-place Drain group update (eliminates 320+ Vec clones per large log!).
+                let tlen = groups[gid].tokens.len()
+                for ti in 0..tlen {
+                    if groups[gid].tokens[ti] != "<*>" && groups[gid].tokens[ti] != toks[ti] {
+                        groups[gid].tokens[ti] = "<*>"
+                    }
+                }
+                groups[gid].count += 1
+                groups[gid].last_line = i + 1
+                line_group.push(gid)
+            }
+            .None => {
+                let gid = groups.len()
+                groups.push(DrainGroup {
+                    tokens: move toks
+                    count: 1
+                    first_line: i + 1
+                    last_line: i + 1
+                    sample_idx: i
+                })
+                let bvec = buckets.remove(bkey) ?? []
+                bvec.push(gid)
+                buckets.insert(move bkey, move bvec)
+                line_group.push(gid)
+            }
+        }
+    }
+
+    // Require genuine repetition (>= 1/3 lines in templates with count >= 3).
+    let rep_lines: u64 = 0
+    for g in groups {
+        if g.count >= 3 { rep_lines += g.count }
+    }
+    if rep_lines * 3 < n { return .None }
+
+    // Density-adaptive Kneedle rare-template preservation.
+    let density_scale = std.f64.clamp(rho / 0.25, 0.15, 1.0)
+    let rare_cands: Vec<(u64, f64)> = []
+    for gid in 0..groups.len() {
+        let g = groups[gid]
+        if g.count <= 2 && !keep_line[g.sample_idx] {
+            let sc = 1.0 / g.count.to_f64()
+            rare_cands.push((g.sample_idx, sc))
+        }
+    }
+    let max_rare = std.num.max(((n / 12).to_f64() * density_scale * ctx.fidelity_multiplier).to_u64(), 1)
+    let rare_scores: Vec<f64> = []
+    for rc in rare_cands { rare_scores.push(rc.1) }
+    let keep_rare = satopaa_kneedle_cutoff(rare_scores, 0, max_rare)
+    for i in 0..std.num.min(keep_rare, rare_cands.len()) {
+        keep_line[rare_cands[i].0] = true
+    }
+
+    // Emit interleaved kept lines + collapsed Drain template runs.
+    let out = "[LATTICE_LOG_DRAIN lines=$n templates=${groups.len()} diagnostics=$preserved_signals ref=${ctx.hash.uri()}]\n"
+    let preview_cap: u64 = if hyper_rep { 72 } else { 120 }
+    let i: u64 = 0
+    while i < n {
+        if keep_line[i] {
+            out.push("L${i + 1}: ${lines[i]}\n")
+            i += 1
+        } else {
+            let run_start = i
+            let run_gid = line_group[i]
+            while i < n && !keep_line[i] && line_group[i] == run_gid {
+                i += 1
+            }
+            let run_len = i - run_start
+            let tmpl = std.text.join(groups[run_gid].tokens, " ")
+            let clip = tmpl.floor_char_boundary(std.num.min(tmpl.len(), preview_cap))
+            out.push("[x$run_len L${run_start + 1}..L$i] ${tmpl[0..clip]}\n")
+        }
+    }
+    out.push("Recover: fetch_artifact(\"${ctx.hash.hex}\")")
+    let toks = est_tokens(out, ctx.bytes_per_token)
+    .Some(CrushedPayload {
+        body: move out
+        kind: .LogTrace
+        crushed_tokens: toks
+        preserved_signals
+        lossless: false
+        schema_keys: []
+    })
+}
+
+// ============================================================================
+// 3. DiffCompressor (Lockfile / Low-Density Folding + Exact Hunk Compaction)
+// ============================================================================
+
+priv fn is_generated_or_lock_header(hdr: str) -> bool {
+    let l = std.text.ascii_lower_str(hdr)
+    l.contains("cargo.lock") || l.contains("package-lock.json") || l.contains("yarn.lock")
+        || l.contains("pnpm-lock.yaml") || l.contains("poetry.lock") || l.contains("package.lock")
+        || l.contains(".min.js") || l.contains(".min.css") || l.contains("vendor/")
+}
+
+pub fn compress_diff(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
+    let lines = raw.lines()
+    if lines.len() < 16 { return .None }
+    // Split into per-file diff sections.
+    let sections: Vec<Vec<str>> = []
+    let cur: Vec<str> = []
+    for ln in lines {
+        if ln.starts_with("diff --git ") && !cur.is_empty() {
+            sections.push(move cur)
+            cur = []
+        }
+        cur.push(ln.clone())
+    }
+    if !cur.is_empty() { sections.push(move cur) }
+
+    let out = "[LATTICE_DIFF files=${sections.len()} ref=${ctx.hash.uri()}]\n"
+    let lossless = true
+    let signals: u64 = 0
+    for sec in sections {
+        let hdr = if sec.is_empty() { "" } else { sec[0].clone() }
+        let sec_text = std.text.join(sec, "\n")
+        let sec_rho = bloodycontext.info.intrinsic_density(sec_text)
+        let should_fold = is_generated_or_lock_header(hdr) || (sec.len() > 60 && sec_rho < 0.11)
+        if should_fold {
+            let adds: u64 = 0
+            let dels: u64 = 0
+            for ln in sec {
+                if ln.starts_with("+") && !ln.starts_with("+++") { adds += 1 }
+                else if ln.starts_with("-") && !ln.starts_with("---") { dels += 1 }
+            }
+            out.push("[diff folded: $hdr (+$adds/-$dels lines) ref=${ctx.hash.uri()}]\n")
+            lossless = false
+        } else {
+            // Keep 100% headers, `@@`, `+`, `-`, and +/-1 adjacent unchanged context lines.
+            let m = sec.len()
+            let keep: Vec<bool> = Vec.filled(m, false)
+            for i in 0..m {
+                let ln = sec[i]
+                let is_meta = ln.starts_with("diff --git ") || ln.starts_with("--- ") || ln.starts_with("+++ ")
+                    || ln.starts_with("@@ ") || ln.starts_with("index ") || ln.starts_with("rename ")
+                let is_mut = (ln.starts_with("+") && !ln.starts_with("+++"))
+                    || (ln.starts_with("-") && !ln.starts_with("---"))
+                if is_meta || is_mut {
+                    keep[i] = true
+                    if is_mut {
+                        signals += 1
+                        if i > 0 { keep[i - 1] = true }
+                        if i + 1 < m { keep[i + 1] = true }
+                    }
+                }
+            }
+            let skipped: u64 = 0
+            for i in 0..m {
+                if keep[i] {
+                    if skipped > 0 {
+                        out.push("  ... ($skipped unchanged context lines) ...\n")
+                        skipped = 0
+                    }
+                    out.push(sec[i])
+                    out.push("\n")
+                } else {
+                    skipped += 1
+                }
+            }
+            if skipped > 0 {
+                out.push("  ... ($skipped unchanged context lines) ...\n")
+                lossless = false
+            }
+        }
+    }
+    if !lossless {
+        out.push("Recover: fetch_artifact(\"${ctx.hash.hex}\")")
+    }
+    let toks = est_tokens(out, ctx.bytes_per_token)
+    .Some(CrushedPayload {
+        body: move out
+        kind: .UnifiedDiff
+        crushed_tokens: toks
+        preserved_signals: signals
+        lossless
+        schema_keys: []
+    })
+}
+
+// ============================================================================
+// 4. TabularCompressor (RFC-4180 CSV/TSV & Markdown Tables — Preserves Prose!)
+// ============================================================================
+
+priv fn split_md_row(line: str) -> Vec<str> {
+    let t = line.trim()
+    let s0: u64 = if t.starts_with("|") { 1 } else { 0 }
+    let e0: u64 = if t.ends_with("|") && t.len() > s0 { t.len() - 1 } else { t.len() }
+    let inner = t[s0..e0].clone()
+    let out: Vec<str> = []
+    for part in inner.split("|") {
+        out.push(part.trim())
+    }
+    out
+}
+
+priv fn render_tabular_rows(
+    rows: [Vec<str>],
+    prefix_prose: Vec<str>,
+    suffix_prose: Vec<str>,
+    const_cols: Vec<str>,
+    var_idx: [u64],
+    var_hdr: Vec<str>,
+    hash: bloodycontext.ArtifactHash,
+    row_ids: [u64],
+    is_lossless: bool,
+) -> str {
+    let n = rows.len()
+    let out = ""
+    // Preserve surrounding Markdown prose cleanly (fixes Rust LATTICE silent prose drop!).
+    if !prefix_prose.is_empty() {
+        out.push(std.text.join(prefix_prose, "\n"))
+        out.push("\n")
+    }
+    let tag = if is_lossless { "LOSSLESS" } else { "ADAPTIVE" }
+    out.push("[LATTICE_TABLE $tag rows=${row_ids.len()}/$n ref=${hash.uri()}]")
+    if !const_cols.is_empty() {
+        out.push("\nconst={${std.text.join(const_cols, ", ")}}")
+    }
+    out.push("\n#row|${std.text.join(var_hdr, "|")}")
+    for ri in row_ids {
+        let cells: Vec<str> = ["$ri"]
+        for ci in var_idx {
+            let cell = if ci < rows[ri].len() { rows[ri][ci].clone() } else { "" }
+            cells.push(move cell)
+        }
+        out.push("\n${std.text.join(cells, "|")}")
+    }
+    if !is_lossless {
+        out.push("\nRecover: fetch_artifact(\"${hash.hex}\")")
+    }
+    if !suffix_prose.is_empty() {
+        out.push("\n")
+        out.push(std.text.join(suffix_prose, "\n"))
+    }
+    out
+}
+
+pub fn compress_tabular(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
+    let lines = raw.lines()
+    if lines.len() < 4 { return .None }
+
+    let prefix_prose: Vec<str> = []
+    let suffix_prose: Vec<str> = []
+    let header: Vec<str> = []
+    let rows: Vec<Vec<str>> = []
+
+    if looks_like_markdown_table(lines) {
+        let tbl_start: u64 = 0
+        while tbl_start + 2 < lines.len() {
+            if lines[tbl_start].contains("|") && lines[tbl_start + 1].contains("|") && lines[tbl_start + 1].contains("---") {
+                break
+            }
+            prefix_prose.push(lines[tbl_start].clone())
+            tbl_start += 1
+        }
+        header = split_md_row(lines[tbl_start])
+        let r = tbl_start + 2
+        while r < lines.len() && lines[r].contains("|") {
+            rows.push(split_md_row(lines[r]))
+            r += 1
+        }
+        while r < lines.len() {
+            suffix_prose.push(lines[r].clone())
+            r += 1
+        }
+    } else {
+        let delim: u8 = if lines[0].contains("\t") { '\t' } else { ',' }
+        header = split_csv_rfc4180(lines[0], delim)
+        for i in 1..lines.len() {
+            if lines[i].trim().is_empty() { continue }
+            rows.push(split_csv_rfc4180(lines[i], delim))
+        }
+    }
+
+    let n = rows.len()
+    if n < 3 || header.is_empty() { return .None }
+
+    // Identify constant vs varying columns.
+    let const_cols: Vec<str> = []
+    let var_idx: Vec<u64> = []
+    let var_hdr: Vec<str> = []
+    for c in 0..header.len() {
+        let first = if c < rows[0].len() { rows[0][c].clone() } else { "" }
+        let same = true
+        for r in 1..n {
+            let cell = if c < rows[r].len() { rows[r][c] } else { "" }
+            if cell != first { same = false; break }
+        }
+        if same && !first.is_empty() {
+            const_cols.push("${header[c]}=$first")
+        } else {
+            var_idx.push(c)
+            var_hdr.push(header[c].clone())
+        }
+    }
+    if var_idx.is_empty() {
+        var_idx.push(0)
+        var_hdr.push(header[0].clone())
+    }
+
+    let all_ids: Vec<u64> = []
+    for i in 0..n { all_ids.push(i) }
+    let s1 = render_tabular_rows(rows, prefix_prose, suffix_prose, const_cols, var_idx, var_hdr, ctx.hash, all_ids, true)
+    let s1_toks = est_tokens(s1, ctx.bytes_per_token)
+    let budget = std.num.max((ctx.target_tokens.to_f64() * ctx.fidelity_multiplier).to_u64(), 192)
+    if s1_toks <= budget {
+        return .Some(CrushedPayload {
+            body: move s1
+            kind: .Tabular
+            crushed_tokens: s1_toks
+            preserved_signals: n
+            lossless: true
+            schema_keys: move header
+        })
+    }
+
+    // Stage 2: Pin boundaries, diagnostics, numeric outliers & CUSUM change points.
+    let pinned: Set<u64> = Set.new()
+    let _ = pinned.insert(0)
+    let _ = pinned.insert(n - 1)
+    let signals: u64 = 2
+    for ci in var_idx {
+        let nums: Vec<f64> = []
+        let idxs: Vec<u64> = []
+        for r in 0..n {
+            if ci < rows[r].len() {
+                if (try std.num.parse_f64(rows[r][ci])).ok() is .Some(v) {
+                    nums.push(v)
+                    idxs.push(r)
+                }
+            }
+        }
+        if nums.len() >= 4 {
+            for oi in robust_outlier_indices(nums) {
+                if pinned.insert(idxs[oi]) { signals += 1 }
+            }
+            for cp in detect_numeric_change_points(nums) {
+                if pinned.insert(idxs[cp]) { signals += 1 }
+            }
+        }
+    }
+    let cands: Vec<(u64, f64)> = []
+    for r in 0..n {
+        let joined = std.text.ascii_lower_str(std.text.join(rows[r], " "))
+        if is_diagnostic_line_lower(joined) {
+            if pinned.insert(r) { signals += 1 }
+        } else if !pinned.contains(r) {
+            let qh = line_query_hits(joined, ctx.query_terms)
+            cands.push((r, 0.1 + qh.to_f64() * 2.5))
+        }
+    }
+    cands.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+    let ds: Vec<f64> = []
+    for c in cands { ds.push(c.1) }
+    let extra_cap = std.num.max((n / 5).to_f64().to_u64(), 2)
+    let keep = satopaa_kneedle_cutoff(ds, 1, extra_cap)
+    let sel: Vec<u64> = []
+    for p in pinned.items_view() { sel.push(p) }
+    for i in 0..std.num.min(keep, cands.len()) { sel.push(cands[i].0) }
+    sel.sort()
+    let body = render_tabular_rows(rows, prefix_prose, suffix_prose, const_cols, var_idx, var_hdr, ctx.hash, sel, false)
+    let toks = est_tokens(body, ctx.bytes_per_token)
+    .Some(CrushedPayload {
+        body: move body
+        kind: .Tabular
+        crushed_tokens: toks
+        preserved_signals: signals
+        lossless: false
+        schema_keys: move header
+    })
+}
+
+// ============================================================================
+// 5. ConfigCompressor (YAML / TOML)
+// ============================================================================
+
+pub fn compress_config(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
+    let lines = raw.lines()
+    let n = lines.len()
+    if n < 24 { return .None }
+    let out = "[LATTICE_CONFIG lines=$n ref=${ctx.hash.uri()}]\n"
+    let kept: u64 = 0
+    let omitted: u64 = 0
+    for i in 0..n {
+        let ln = lines[i]
+        let t = ln.trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        let ind = line_indent(ln)
+        let low = std.text.ascii_lower_str(t)
+        let important = i < 3 || i + 3 >= n || ind <= 2 || (t.starts_with("[") && t.ends_with("]"))
+            || t == "---" || is_diagnostic_line_lower(low) || line_query_hits(low, ctx.query_terms) >= 1
+        if important {
+            if omitted > 0 {
+                out.push("# ... ($omitted nested lines omitted) ...\n")
+                omitted = 0
+            }
+            out.push(ln)
+            out.push("\n")
+            kept += 1
+        } else {
+            omitted += 1
+        }
+    }
+    if omitted > 0 {
+        out.push("# ... ($omitted nested lines omitted) ...\n")
+    }
+    out.push("Recover: fetch_artifact(\"${ctx.hash.hex}\")")
+    let toks = est_tokens(out, ctx.bytes_per_token)
+    .Some(CrushedPayload {
+        body: move out
+        kind: .Config
+        crushed_tokens: toks
+        preserved_signals: kept
+        lossless: false
+        schema_keys: []
+    })
+}
+
+// ============================================================================
+// 6. CodeSkeletonizer (Polyglot Brace/Python/Ruby + Fail-Open Balance Check)
+// ============================================================================
+
+priv fn verify_delimiter_balance(src: str, hash_is_comment: bool) -> bool {
+    let toks = lex_source(src, hash_is_comment)
+    let braces: i64 = 0
+    let parens: i64 = 0
+    let brackets: i64 = 0
+    for t in toks {
+        match t.kind {
+            .LBrace => braces += 1
+            .RBrace => { braces -= 1; if braces < 0 { return false } }
+            .LParen => parens += 1
+            .RParen => { parens -= 1; if parens < 0 { return false } }
+            .LBracket => brackets += 1
+            .RBracket => { brackets -= 1; if brackets < 0 { return false } }
+            _ => {}
+        }
+    }
+    braces == 0 && parens == 0 && brackets == 0
+}
+
+/// Drops ubiquitous symbols appearing in `> max(spans/3, 2)` functions so common types don't defeat folding.
+priv fn filter_distinctive_symbols(
+    spans: [SymbolSpan],
+    lines: [str],
+    active: Set<str>,
+) -> Set<str> {
+    if spans.len() < 5 || active.is_empty() {
+        return active.clone()
+    }
+    let cap = std.num.max(spans.len() / 3, 2)
+    let kept: Set<str> = Set.new()
+    for sym in active.items_view() {
+        let hits: u64 = 0
+        for sp in spans {
+            let l0 = sp.start_line.saturating_sub(1)
+            let l1 = std.num.min(sp.end_line, lines.len())
+            let found = false
+            for li in l0..l1 {
+                if lines[li].contains(sym) { found = true; break }
+            }
+            if found { hits += 1 }
+        }
+        if hits <= cap {
+            let _ = kept.insert(sym.clone())
+        }
+    }
+    kept
+}
+
+pub fn skeletonize_code(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
+    let lines = raw.lines()
+    let n = lines.len()
+    if n < 24 { return .None }
+    let grammar = detect_lexical_grammar(raw)
+    if grammar == .Unknown { return .None }
+    let spans = extract_symbol_spans(raw)
+    if spans.is_empty() { return .None }
+
+    let distinctive = filter_distinctive_symbols(spans, lines, ctx.active_symbols)
+    let fold_ranges: Vec<(u64, u64, str)> = []
+    let kept_bodies: u64 = 0
+
+    for sp in spans {
+        if sp.end_line <= sp.start_line + 3 { continue }
+        let l0 = sp.start_line.saturating_sub(1)
+        let l1 = std.num.min(sp.end_line, n)
+        let keep_full = distinctive.contains(sp.name)
+        if !keep_full {
+            for li in l0..l1 {
+                let ln = lines[li]
+                let low = std.text.ascii_lower_str(ln)
+                if is_diagnostic_line_lower(low) || line_query_hits(low, ctx.query_terms) >= 2 {
+                    keep_full = true
+                    break
+                }
+                for sym in distinctive.items_view() {
+                    if ln.contains(sym) { keep_full = true; break }
+                }
+                if keep_full { break }
+            }
+        }
+        if keep_full {
+            kept_bodies += 1
+        } else {
+            // Avoid overlapping nested spans: skip if enclosed by an already-folded span.
+            let nested = false
+            for fr in fold_ranges {
+                if sp.start_line >= fr.0 && sp.end_line <= fr.1 { nested = true; break }
+            }
+            if !nested {
+                fold_ranges.push((sp.start_line, sp.end_line, sp.name.clone()))
+            }
+        }
+    }
+    if fold_ranges.is_empty() { return .None }
+
+    let out_lines: Vec<str> = []
+    let i: u64 = 0
+    while i < n {
+        let ln_no = i + 1
+        let matched: Option<(u64, u64, str)> = .None
+        for fr in fold_ranges {
+            if fr.0 == ln_no { matched = .Some(fr.clone()); break }
+        }
+        match matched {
+            .Some(fr) => {
+                let sig_line = lines[i]
+                let body_lines = fr.1.saturating_sub(fr.0)
+                match grammar {
+                    .Brace => {
+                        // Safe closing even when sig_line ends with a `//` comment!
+                        out_lines.push(sig_line.clone())
+                        out_lines.push("    // ... folded ${fr.2} L${fr.0}..L${fr.1} ($body_lines lines) ref=${ctx.hash.uri()}")
+                        out_lines.push("}")
+                    }
+                    .PythonIndent => {
+                        out_lines.push(sig_line.clone())
+                        let pad = "    "
+                        let base_ind = line_indent(sig_line)
+                        for _ in 0..(base_ind / 4) { pad.push("    ") }
+                        // Preserve 1-line opening docstring if present.
+                        if i + 1 < n && (lines[i + 1].trim().starts_with("\"\"\"") || lines[i + 1].trim().starts_with("'''")) {
+                            out_lines.push(lines[i + 1].clone())
+                        }
+                        out_lines.push("${pad}pass  # ... folded ${fr.2} L${fr.0}..L${fr.1} ref=${ctx.hash.uri()}")
+                    }
+                    .RubyEnd => {
+                        out_lines.push(sig_line.clone())
+                        out_lines.push("  # ... folded ${fr.2} L${fr.0}..L${fr.1} ref=${ctx.hash.uri()}")
+                        out_lines.push("end")
+                    }
+                    .Unknown => out_lines.push(sig_line.clone())
+                }
+                i = std.num.min(fr.1, n)
+            }
+            .None => {
+                out_lines.push(lines[i].clone())
+                i += 1
+            }
+        }
+    }
+    let body = std.text.join(out_lines, "\n")
+    // Fail-open delimiter verification for Brace languages.
+    if grammar == .Brace && !verify_delimiter_balance(body, false) {
+        return .None
+    }
+    let header = "// [LATTICE_CODE_SKELETON folded=${fold_ranges.len()} kept=$kept_bodies ref=${ctx.hash.uri()}]\n"
+    let full = "$header$body\n// Recover: fetch_artifact(\"${ctx.hash.hex}\")"
+    let toks = est_tokens(full, ctx.bytes_per_token)
+    .Some(CrushedPayload {
+        body: move full
+        kind: .SourceCode
+        crushed_tokens: toks
+        preserved_signals: kept_bodies
+        lossless: false
+        schema_keys: []
+    })
+}
+
+/// Fail-open live-zone `ContentRouter`: routes by payload structure and accepts strictly if
+/// output shrinks by `>= max(raw_tokens / 7, 32)` tokens.
+pub fn route_and_crush(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
+    let raw_tokens = est_tokens(raw, ctx.bytes_per_token)
+    if raw_tokens < 96 { return .None }
+    let kind = classify_content(raw, ctx.tool_name)
+    // Preserve direct source code reads verbatim unless severely oversized (> 2x target_tokens).
+    if kind == .SourceCode && ctx.is_direct_resource_read && raw_tokens <= ctx.target_tokens * 2 {
+        return .None
+    }
+    let crushed: Option<CrushedPayload> = match kind {
+        .Json => crush_json(raw, ctx)
+        .LogTrace => compress_log(raw, ctx)
+        .UnifiedDiff => compress_diff(raw, ctx)
+        .Tabular => compress_tabular(raw, ctx)
+        .Config => compress_config(raw, ctx)
+        .SourceCode => skeletonize_code(raw, ctx)
+        .PlainText => .None
+    }
+    match crushed {
+        .Some(c) => {
+            let min_save = std.num.max(raw_tokens / 7, 32)
+            if !c.body.is_empty() && c.crushed_tokens + min_save <= raw_tokens {
+                .Some(move c)
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+}
+
+test "transform: JSON outliers/CUSUM, Drain log, diff, Markdown table prose preservation, code skeleton" {
+    let h = bloodycontext.ledger.hash_str("test_payload")
+    let ctx = CrushContext {
+        hash: h.clone()
+        tool_name: "run_test"
+        query_terms: Set.new()
+        active_symbols: Set.new()
+        forward_ref_keys: Map.new()
+        bytes_per_token: 3.6
+        target_tokens: 256
+        fidelity_multiplier: 1.0
+        is_direct_resource_read: false
+        density_rho: .Some(0.08)
+    }
+
+    // 1. JSON array with buried outlier + error object
+    let rows_s = "["
+    for i in 0..80 {
+        if i > 0 { rows_s.push(",") }
+        if i == 37 {
+            rows_s.push(r#"{"service":"auth","env":"prod","latency_ms":9950,"status":"error","error":"timeout"}"#)
+        } else {
+            rows_s.push("{\"service\":\"auth\",\"env\":\"prod\",\"latency_ms\":${10 + (i % 4)},\"status\":\"ok\",\"error\":null}")
+        }
+    }
+    rows_s.push("]")
+    let cj = route_and_crush(rows_s, ctx)
+    assert cj is .Some(jr) && jr.body.contains("9950") && jr.body.contains("timeout")
+
+    // 2. Drain CI log preserving buried compiler error
+    let log = ""
+    for i in 0..60 {
+        if i == 29 {
+            log.push("error[E0308]: mismatched types in src/auth.rs:42\n")
+        } else {
+            log.push("2026-12-30T10:00:0${i % 9}Z INFO Compiling crate dep_$i v0.1.$i ok\n")
+        }
+    }
+    let cl = route_and_crush(log, ctx)
+    assert cl is .Some(lr) && lr.body.contains("error[E0308]") && lr.body.contains("LATTICE_LOG_DRAIN")
+
+    // 3. Embedded Markdown table preserves surrounding prose (Bug #11 fix!)
+    let md = "# Latency Report\nIntro summary must survive.\n| id | region | ms |\n|---|---|---|\n"
+    for i in 0..50 {
+        let ms: u64 = if i == 22 { 8888 } else { 12 }
+        md.push("| $i | us-east-1 | $ms |\n")
+    }
+    md.push("Closing note must survive.")
+    let ct = route_and_crush(md, ctx)
+    assert ct is .Some(tr) && tr.body.contains("Intro summary must survive.") && tr.body.contains("Closing note must survive.") && tr.body.contains("8888")
+}

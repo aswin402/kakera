@@ -1,0 +1,9 @@
+namespace bloodycontext.store
+
+// `bloodycontext.store` — Disk-backed 4 KiB page-aligned `BCX1` Merkle packfile,
+// event-sourced WAL (`trajectory.wal`), `PersistentEngine` full restart rehydration,
+// and symlink-safe OKF §6.2 / DOX directory loaders (`caps: [.Fs]`, pure Blood `std`).
+
+pub fn store_version() -> str {
+    "bloodycontext.store/0.1.0"
+}

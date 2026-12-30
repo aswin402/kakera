@@ -1,0 +1,9 @@
+namespace bloodycontext.bench
+
+// `bloodycontext.bench` — Exact 26-Workload (`W1`–`W26`) x 7-Baseline (`B0`–`B6`) Benchmark Arena,
+// Milestone Presets, Single-Layer Ablations, Exact Paired Two-Sided McNemar Test,
+// Symmetric Real-Trace JSONL `eval`, and End-to-End Integration Verification Suite.
+
+pub fn bench_version() -> str {
+    "bloodycontext.bench/0.1.0"
+}

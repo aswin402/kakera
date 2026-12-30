@@ -1,0 +1,277 @@
+namespace bloodycontext.bench
+
+// Exact Quantitative Metrics, Goldilocks Score (1:1 Rust LATTICE Parity), Cost-Adjusted `Goldi$`,
+// 5-Regime Symmetric Billing, and Exact Two-Sided Paired McNemar Statistical Significance Test.
+
+@derive(Copy, Show)
+pub struct TurnSample {
+    pub active_tokens: u64
+    pub billed_cost_usd: f64
+    pub kv_hit_ratio: f64
+    pub live_recall: f64
+    pub constraint_retention: f64
+    pub rot_exposure: f64
+    pub page_faults: u64
+    pub is_read_turn: bool
+    pub latency_ms: f64
+    pub turn_passed: bool
+}
+
+@derive(Show, std.Json)
+pub struct StrategyMetrics {
+    pub strategy: str
+    pub workload_id: str
+    pub turns: u64
+    pub live_recall_pct: f64
+    pub page_fault_rate_pct: f64
+    pub total_page_faults: u64
+    pub mean_rot_exposure: f64
+    pub total_billed_cost_usd: f64
+    pub kv_cache_hit_pct: f64
+    pub peak_tokens: u64
+    pub mean_tokens: u64
+    pub invariant_retention_pct: f64
+    pub p95_latency_ms: f64
+    pub zero_crash_pct: f64
+    pub crashes: u64
+    pub sweeps: u64
+    pub goldilocks_score: f64
+    pub goldi_cost_score: f64
+}
+
+/// Exact 5-regime wire-level input billing (USD) matching Rust LATTICE symmetrically across baselines and BloodyContext.
+pub fn turn_input_cost(
+    pricing: bloodycontext.ProviderPricing,
+    shared_hbm_toks: u64,
+    shared_ssd_toks: u64,
+    uncached_toks: u64,
+) -> f64 {
+    let m = 1_000_000.0
+    if !pricing.supports_prefix_cache && !pricing.supports_cache_blend && !pricing.supports_ssd_kv_tier && !pricing.supports_portal_visibility {
+        return (shared_hbm_toks + shared_ssd_toks + uncached_toks).to_f64() * pricing.prefill_per_mtok / m
+    }
+    if pricing.supports_ssd_kv_tier {
+        return (shared_hbm_toks.to_f64() * pricing.cache_read_per_mtok
+            + shared_ssd_toks.to_f64() * pricing.ssd_cache_read_per_mtok
+            + uncached_toks.to_f64() * pricing.cache_write_per_mtok) / m
+    }
+    if pricing.supports_cache_blend {
+        let r = std.f64.clamp(pricing.blend_recompute_ratio, 0.05, 1.0)
+        let blend_rate = r * pricing.prefill_per_mtok + (1.0 - r) * pricing.cache_read_per_mtok
+        return (shared_hbm_toks.to_f64() * pricing.cache_read_per_mtok
+            + uncached_toks.to_f64() * blend_rate) / m
+    }
+    (shared_hbm_toks.to_f64() * pricing.cache_read_per_mtok
+        + uncached_toks.to_f64() * pricing.cache_write_per_mtok) / m
+}
+
+pub fn StrategyMetrics.aggregate(
+    strategy: str,
+    workload_id: str,
+    samples: [TurnSample],
+    extra_cost_usd: f64,
+    crashes: u64,
+    sweeps: u64,
+) -> StrategyMetrics {
+    let turns = std.num.max(samples.len(), 1)
+    let sum_recall: f64 = 0.0
+    let sum_inv: f64 = 0.0
+    let sum_rot: f64 = 0.0
+    let sum_cost: f64 = extra_cost_usd
+    let sum_kv: f64 = 0.0
+    let kv_cnt: u64 = 0
+    let total_reads: u64 = 0
+    let total_faults: u64 = 0
+    let peak_tokens: u64 = 0
+    let sum_tokens: u64 = 0
+    let lats: Vec<f64> = Vec.with_capacity(samples.len())
+
+    for i in 0..samples.len() {
+        let s = samples[i]
+        sum_recall += s.live_recall
+        sum_inv += s.constraint_retention
+        sum_rot += s.rot_exposure
+        sum_cost += s.billed_cost_usd
+        if i > 0 {
+            sum_kv += s.kv_hit_ratio
+            kv_cnt += 1
+        }
+        if s.is_read_turn { total_reads += 1 }
+        total_faults += s.page_faults
+        if s.active_tokens > peak_tokens { peak_tokens = s.active_tokens }
+        sum_tokens += s.active_tokens
+        lats.push(s.latency_ms)
+    }
+
+    let tf = turns.to_f64()
+    let mean_recall = sum_recall / tf
+    let mean_inv = sum_inv / tf
+    let mean_rot = sum_rot / tf
+    let mean_kv = if kv_cnt > 0 { sum_kv / kv_cnt.to_f64() } else { 0.0 }
+    let fault_rate = std.f64.clamp(total_faults.to_f64() / std.num.max(total_reads, 1).to_f64(), 0.0, 1.0)
+    let mean_tokens = sum_tokens / turns
+
+    std.perf.stats.sort_f64(mut lats)
+    let p95_ms = if lats.is_empty() {
+        0.0
+    } else {
+        let idx = std.num.min(std.f64.floor(lats.len().to_f64() * 0.95).to_u64(), lats.len() - 1)
+        lats[idx]
+    }
+    let crash_free = 1.0 - std.f64.clamp(crashes.to_f64() / tf, 0.0, 1.0)
+
+    // Exact 1:1 Rust LATTICE Goldilocks Score (0..100):
+    let rot_health = 1.0 / (1.0 + mean_rot)
+    let raw_score = 30.0 * mean_recall
+        + 20.0 * mean_inv
+        + 15.0 * (1.0 - fault_rate)
+        + 15.0 * rot_health
+        + 10.0 * mean_kv
+        + 10.0 * crash_free
+    let crash_mult = if crashes == 0 { 1.0 } else { std.f64.pow(0.65, std.num.min(crashes, 5).to_f64()) }
+    let goldilocks_score = std.f64.clamp(raw_score * crash_mult, 0.0, 100.0)
+
+    // Secondary Cost-Adjusted Goldilocks (`Goldi$` — explicitly rewards lower USD spend alongside accuracy!):
+    let cost_health = 1.0 / (1.0 + sum_cost / 0.35)
+    let raw_cost_score = 26.0 * mean_recall
+        + 18.0 * mean_inv
+        + 14.0 * (1.0 - fault_rate)
+        + 14.0 * rot_health
+        + 10.0 * mean_kv
+        + 8.0 * crash_free
+        + 10.0 * cost_health
+    let goldi_cost_score = std.f64.clamp(raw_cost_score * crash_mult, 0.0, 100.0)
+
+    StrategyMetrics {
+        strategy: strategy.clone()
+        workload_id: workload_id.clone()
+        turns
+        live_recall_pct: mean_recall * 100.0
+        page_fault_rate_pct: fault_rate * 100.0
+        total_page_faults: total_faults
+        mean_rot_exposure: mean_rot
+        total_billed_cost_usd: sum_cost
+        kv_cache_hit_pct: mean_kv * 100.0
+        peak_tokens
+        mean_tokens
+        invariant_retention_pct: mean_inv * 100.0
+        p95_latency_ms: p95_ms
+        zero_crash_pct: crash_free * 100.0
+        crashes
+        sweeps
+        goldilocks_score
+        goldi_cost_score
+    }
+}
+
+@derive(Copy, Show, std.Json)
+pub struct McNemarReport {
+    pub a_wins: u64
+    pub b_wins: u64
+    pub total_discordant: u64
+    pub exact_p_value: f64
+    pub significant_at_005: bool
+}
+
+priv fn ln_factorial(n: u64) -> f64 {
+    if n <= 1 { return 0.0 }
+    if n <= 2_048 {
+        let s: f64 = 0.0
+        for i in 2..=n { s += std.f64.ln(i.to_f64()) }
+        return s
+    }
+    let x = n.to_f64()
+    x * std.f64.ln(x) - x + 0.5 * std.f64.ln(6.283185307179586 * x) + 1.0 / (12.0 * x)
+}
+
+/// Exact two-sided paired McNemar binomial p-value in overflow-safe log space!
+pub fn mcnemar_exact_p(a_wins: u64, b_wins: u64) -> McNemarReport {
+    let n = a_wins + b_wins
+    if n == 0 {
+        return McNemarReport { a_wins, b_wins, total_discordant: 0, exact_p_value: 1.0, significant_at_005: false }
+    }
+    let k_max = std.num.min(a_wins, b_wins)
+    let ln_n = ln_factorial(n)
+    let ln_half_n = -(n.to_f64()) * 0.6931471805599453
+    let tail: f64 = 0.0
+    for k in 0..=k_max {
+        let lp = ln_n - ln_factorial(k) - ln_factorial(n - k) + ln_half_n
+        tail += std.f64.exp(lp)
+    }
+    let p = std.f64.clamp(2.0 * tail, 0.0, 1.0)
+    McNemarReport {
+        a_wins
+        b_wins
+        total_discordant: n
+        exact_p_value: p
+        significant_at_005: p < 0.05
+    }
+}
+
+pub fn fmt_f64(v: f64, decimals: u64) -> str {
+    let s = ""
+    std.text.push_f64(mut s, v, decimals.to_u8())
+    s
+}
+
+/// Formats an aggregate leaderboard across all strategies over the benchmark suite.
+pub fn format_leaderboard(results: [StrategyMetrics]) -> str {
+    let order: Vec<str> = []
+    let grouped: std.OrderedMap<str, Vec<StrategyMetrics>> = std.OrderedMap.new()
+    for r in results {
+        if !grouped.contains(r.strategy) { order.push(r.strategy.clone()) }
+        let list = grouped.get_cloned(r.strategy) ?? []
+        list.push(r.clone())
+        grouped.insert(r.strategy.clone(), move list)
+    }
+
+    let out = "Strategy              | Goldi | Goldi$ | Recall% | Fault% |  Rot |  Cost($) | KVHit% | MeanTok | Inv%  | Crash | p95(ms)\n"
+    out.push("----------------------+-------+--------+---------+--------+------+----------+--------+---------+-------+-------+--------\n")
+    for strat in order {
+        let .Some(rs) = grouped.get_view(strat) else { continue }
+        let n = std.num.max(rs.len(), 1).to_f64()
+        let g: f64 = 0.0
+        let gc: f64 = 0.0
+        let rec: f64 = 0.0
+        let flt: f64 = 0.0
+        let rot: f64 = 0.0
+        let cost: f64 = 0.0
+        let kv: f64 = 0.0
+        let mtok: f64 = 0.0
+        let inv: f64 = 0.0
+        let cr: u64 = 0
+        let p95: f64 = 0.0
+        for r in rs {
+            g += r.goldilocks_score
+            gc += r.goldi_cost_score
+            rec += r.live_recall_pct
+            flt += r.page_fault_rate_pct
+            rot += r.mean_rot_exposure
+            cost += r.total_billed_cost_usd
+            kv += r.kv_cache_hit_pct
+            mtok += r.mean_tokens.to_f64()
+            inv += r.invariant_retention_pct
+            cr += r.crashes
+            if r.p95_latency_ms > p95 { p95 = r.p95_latency_ms }
+        }
+        let name = strat.clone()
+        while name.len() < 21 { name.push(" ") }
+        out.push("$name | ${fmt_f64(g / n, 1)}  | ${fmt_f64(gc / n, 1)}   | ${fmt_f64(rec / n, 1)}%   | ${fmt_f64(flt / n, 1)}%   | ${fmt_f64(rot / n, 2)} | ${fmt_f64(cost, 4)}   | ${fmt_f64(kv / n, 1)}%  | ${(mtok / n).to_u64()}    | ${fmt_f64(inv / n, 1)}% | $cr     | ${fmt_f64(p95, 2)}\n")
+    }
+    out
+}
+
+test "metrics: exact Goldilocks formula and exact McNemar p-value" {
+    let rep = mcnemar_exact_p(12, 1)
+    assert rep.significant_at_005 && rep.exact_p_value < 0.005
+    let tie = mcnemar_exact_p(5, 5)
+    assert !tie.significant_at_005 && tie.exact_p_value > 0.99
+
+    let s = TurnSample {
+        active_tokens: 4_000, billed_cost_usd: 0.01, kv_hit_ratio: 0.85,
+        live_recall: 1.0, constraint_retention: 1.0, rot_exposure: 0.10,
+        page_faults: 0, is_read_turn: true, latency_ms: 0.5, turn_passed: true
+    }
+    let m = StrategyMetrics.aggregate("test", "W1", [s, s], 0.0, 0, 1)
+    assert m.goldilocks_score > 95.0 && m.goldi_cost_score > 92.0
+}

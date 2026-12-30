@@ -1,0 +1,253 @@
+namespace bloodycontext
+
+/// Orthogonal feature flags grouped cleanly by architectural layer.
+/// Replaces Rust LATTICE's 46 flat tangled booleans while still supporting
+/// single-layer controlled ablations and milestone presets.
+@derive(Copy, Eq, Show, std.Json)
+pub struct StorageFlags {
+    pub ingress_spill: bool = true
+    pub structural_crushing: bool = true
+    pub density_log_budget: bool = true
+    pub lexical_fsm_and_cdc: bool = true
+    pub pure_lru_and_packfile: bool = true
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct CompilerFlags {
+    pub ssa_kill: bool = true
+    pub ssa_read_alias: bool = true
+    pub pdg_slice: bool = true
+    pub dred_tms: bool = true
+    pub glossary_synonyms: bool = true
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct GovernanceFlags {
+    pub contract_lattice: bool = true
+    pub trust_lattice: bool = true
+    pub ifc_unicode_security: bool = true
+    pub okf_epistemic: bool = true
+    pub host_backstops_and_markov: bool = true
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct GraphFlags {
+    pub ppr_graph: bool = true
+    pub leiden_fold: bool = true
+    pub link_prediction: bool = true
+    pub ward_tree: bool = true
+    pub ucb_spread: bool = true
+    pub entropy_beam: bool = true
+    pub fold_variance: bool = true
+    pub turbovec_b4_b2: bool = true
+    pub subspace_cofetch: bool = true
+    pub csa2_dsa_hierarchy: bool = true
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct InfoFlags {
+    pub zstd_info: bool = true
+    pub ppmi_subword: bool = true
+    pub bocpd_e_detector: bool = true
+    pub engram_phrase_memory: bool = true
+    pub fast_kernels: bool = true
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct CacheFlags {
+    pub arc_s3fifo: bool = true
+    pub causal_arc_prior: bool = true
+    pub denning_proactive_ws: bool = true
+    pub phase_actr_memory: bool = true
+    pub prefill_warmup_and_lookahead: bool = true
+    pub lazysweep: bool = true
+    pub randomized_ski_rental: bool = false
+    pub chunk_alignment: bool = true
+    pub deep_cut_lazysweep: bool = true
+    pub mflashkv_two_tier_sweep: bool = true
+    pub carta_suffix_only_cut: bool = false
+    pub kvflow_ste_lookahead: bool = false
+    pub meter_prefix_floor_guard: bool = false
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct OptimizerControlFlags {
+    pub submodular_goldilocks: bool = true
+    pub adagres_dtaci: bool = true
+    pub online_control: bool = true
+    pub tool_telemetry: bool = true
+    pub utility_credit_and_loop_guards: bool = true
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct AdapterFlags {
+    pub prefix_aligner: bool = true
+    pub dual_profile: bool = true
+    pub frontier_adapters_and_thinking: bool = true
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct FeatureFlags {
+    pub storage: StorageFlags = StorageFlags {}
+    pub compiler: CompilerFlags = CompilerFlags {}
+    pub governance: GovernanceFlags = GovernanceFlags {}
+    pub graph: GraphFlags = GraphFlags {}
+    pub info: InfoFlags = InfoFlags {}
+    pub cache: CacheFlags = CacheFlags {}
+    pub opt: OptimizerControlFlags = OptimizerControlFlags {}
+    pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v2() -> FeatureFlags {
+    let f = FeatureFlags {}
+    FeatureFlags {
+        cache: CacheFlags {
+            carta_suffix_only_cut: true
+            kvflow_ste_lookahead: true
+            meter_prefix_floor_guard: true
+            ..f.cache
+        }
+        ..f
+    }
+}
+
+pub fn FeatureFlags.bloody_v1() -> FeatureFlags {
+    FeatureFlags {}
+}
+
+pub fn FeatureFlags.lattice_v11() -> FeatureFlags {
+    FeatureFlags {}
+}
+
+pub fn FeatureFlags.lattice_v10() -> FeatureFlags {
+    let f = FeatureFlags {}
+    FeatureFlags {
+        storage: StorageFlags { pure_lru_and_packfile: false, ..f.storage }
+        cache: CacheFlags {
+            prefill_warmup_and_lookahead: false
+            mflashkv_two_tier_sweep: false
+            ..f.cache
+        }
+        ..f
+    }
+}
+
+pub fn FeatureFlags.lattice_v9() -> FeatureFlags {
+    let f = FeatureFlags.lattice_v10()
+    FeatureFlags {
+        governance: GovernanceFlags { host_backstops_and_markov: false, ..f.governance }
+        graph: GraphFlags { csa2_dsa_hierarchy: false, ..f.graph }
+        info: InfoFlags { engram_phrase_memory: false, ..f.info }
+        opt: OptimizerControlFlags { utility_credit_and_loop_guards: false, ..f.opt }
+        adapters: AdapterFlags { frontier_adapters_and_thinking: false, ..f.adapters }
+        ..f
+    }
+}
+
+pub fn FeatureFlags.lattice_v8() -> FeatureFlags {
+    let f = FeatureFlags.lattice_v9()
+    FeatureFlags {
+        storage: StorageFlags { lexical_fsm_and_cdc: false, ..f.storage }
+        governance: GovernanceFlags { ifc_unicode_security: false, ..f.governance }
+        info: InfoFlags { bocpd_e_detector: false, ..f.info }
+        cache: CacheFlags {
+            phase_actr_memory: false
+            deep_cut_lazysweep: false
+            ..f.cache
+        }
+        opt: OptimizerControlFlags { adagres_dtaci: false, ..f.opt }
+        ..f
+    }
+}
+
+pub fn FeatureFlags.lattice_v1() -> FeatureFlags {
+    FeatureFlags {
+        storage: StorageFlags {
+            ingress_spill: true
+            structural_crushing: false
+            density_log_budget: false
+            lexical_fsm_and_cdc: false
+            pure_lru_and_packfile: false
+        }
+        compiler: CompilerFlags {
+            ssa_kill: true
+            ssa_read_alias: false
+            pdg_slice: true
+            dred_tms: false
+            glossary_synonyms: false
+        }
+        governance: GovernanceFlags {
+            contract_lattice: false
+            trust_lattice: false
+            ifc_unicode_security: false
+            okf_epistemic: false
+            host_backstops_and_markov: false
+        }
+        graph: GraphFlags {
+            ppr_graph: true
+            leiden_fold: true
+            link_prediction: false
+            ward_tree: false
+            ucb_spread: false
+            entropy_beam: false
+            fold_variance: false
+            turbovec_b4_b2: false
+            subspace_cofetch: false
+            csa2_dsa_hierarchy: false
+        }
+        info: InfoFlags {
+            zstd_info: true
+            ppmi_subword: false
+            bocpd_e_detector: false
+            engram_phrase_memory: false
+            fast_kernels: false
+        }
+        cache: CacheFlags {
+            arc_s3fifo: true
+            causal_arc_prior: false
+            denning_proactive_ws: false
+            phase_actr_memory: false
+            prefill_warmup_and_lookahead: false
+            lazysweep: true
+            randomized_ski_rental: false
+            chunk_alignment: false
+            deep_cut_lazysweep: false
+            mflashkv_two_tier_sweep: false
+        }
+        opt: OptimizerControlFlags {
+            submodular_goldilocks: true
+            adagres_dtaci: false
+            online_control: true
+            tool_telemetry: false
+            utility_credit_and_loop_guards: false
+        }
+        adapters: AdapterFlags {
+            prefix_aligner: false
+            dual_profile: false
+            frontier_adapters_and_thinking: false
+        }
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct EngineConfig {
+    pub flags: FeatureFlags = FeatureFlags {}
+    pub max_subagent_depth: u64 = 2
+    pub evicted_rank_archive_cap: u64 = 512
+}
+
+pub fn EngineConfig.default() -> EngineConfig {
+    EngineConfig.bloody_v2()
+}
+
+pub fn EngineConfig.bloody_v1() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v1() }
+}
+
+pub fn EngineConfig.bloody_v2() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v2() }
+}
+
+pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {
+    EngineConfig { flags }
+}

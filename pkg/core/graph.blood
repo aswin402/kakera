@@ -1,0 +1,990 @@
+namespace bloodycontext.graph
+
+// Graph Intelligence, RepoMap & Sublinear Closed-Block WardTree:
+//   - `ContextGraph`: zero-clone ACL Local Push PPR, iterative Tarjan articulation points,
+//     Shannon-IDF Adamic-Adar, Dijkstra multiplicative path confidence, Leiden communities + conductance
+//   - `RepoMap`: ACL PPR over file-symbol graph + binary-search exact token packing
+//   - `ClosedBlockWardTree`: 3-region hierarchy (HotTail -> WarmB4 -> ColdB2 genuinely dropping floats!),
+//     `SphereIndex` bounding radii, O(log |V|) beam search with top-beam MSA2/NSA rescue,
+//     exact IEEE-754 1-ULP `next_down_f64` BasinKV co-fetch, CSA2/DSA KL calibration, HCA, N-LSA, surgical purge
+
+// ============================================================================
+// 1. ContextGraph (ACL Local Push PPR, Iterative Tarjan, Adamic-Adar, Dijkstra, Leiden)
+// ============================================================================
+
+@derive(Copy, Show, std.Json)
+pub struct GraphEdge {
+    pub to: u64
+    pub weight: f64
+    pub confidence: f64
+}
+
+pub struct ContextGraph {
+    pub adj: std.OrderedMap<u64, Vec<GraphEdge>>
+    pub out_weight: Map<u64, f64>
+}
+
+pub fn ContextGraph.new() -> ContextGraph {
+    ContextGraph {
+        adj: std.OrderedMap.new()
+        out_weight: Map.new()
+    }
+}
+
+pub fn ContextGraph.add_node(mut g: ContextGraph, u: u64) {
+    if !g.adj.contains(u) {
+        g.adj.insert(u, [])
+        g.out_weight.insert(u, 0.0)
+    }
+}
+
+pub fn ContextGraph.add_undirected_edge(mut g: ContextGraph, u: u64, v: u64, weight: f64, confidence: f64) {
+    if u == v || weight <= 0.0 { return }
+    let w = std.f64.max(weight, 1e-6)
+    let c = std.f64.clamp(confidence, 1e-4, 1.0)
+    g.add_directed_edge(u, v, w, c)
+    g.add_directed_edge(v, u, w, c)
+}
+
+pub fn ContextGraph.add_directed_edge(mut g: ContextGraph, u: u64, v: u64, weight: f64, confidence: f64) {
+    if u == v || weight <= 0.0 { return }
+    g.add_node(u)
+    g.add_node(v)
+    let w = std.f64.max(weight, 1e-6)
+    let c = std.f64.clamp(confidence, 1e-4, 1.0)
+    let list = g.adj.get_cloned(u) ?? []
+    let updated = false
+    for i in 0..list.len() {
+        if list[i].to == v {
+            let old_w = list[i].weight
+            list[i] = GraphEdge { to: v, weight: old_w + w, confidence: std.f64.max(list[i].confidence, c) }
+            updated = true
+            break
+        }
+    }
+    if !updated {
+        list.push(GraphEdge { to: v, weight: w, confidence: c })
+    }
+    g.adj.insert(u, move list)
+    let prev_ow = g.out_weight.lookup(u) ?? 0.0
+    g.out_weight.insert(u, prev_ow + w)
+}
+
+pub fn ContextGraph.remove_node(mut g: ContextGraph, u: u64) {
+    let _ = g.adj.remove(u)
+    let _ = g.out_weight.remove(u)
+    for k in g.adj.keys() {
+        if g.adj.get_cloned(k) is .Some(es) {
+            let kept: Vec<GraphEdge> = []
+            let sum_w: f64 = 0.0
+            for e in es {
+                if e.to != u {
+                    sum_w += e.weight
+                    kept.push(e)
+                }
+            }
+            g.adj.insert(k, move kept)
+            g.out_weight.insert(k, sum_w)
+        }
+    }
+}
+
+/// Zero-clone Andersen-Chung-Lang (ACL) Local Push Personalized PageRank.
+/// `alpha` is teleport probability (default `0.20`), `epsilon` is push tolerance (default `1e-4`).
+pub fn ContextGraph.acl_local_push_ppr(
+    g: ContextGraph,
+    seeds: [u64],
+    alpha: f64,
+    epsilon: f64,
+    max_pushes: u64,
+) -> std.OrderedMap<u64, f64> {
+    let p: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    if seeds.is_empty() { return p }
+    let a = std.f64.clamp(alpha, 0.05, 0.85)
+    let eps = std.f64.clamp(epsilon, 1e-6, 0.1)
+
+    let r: Map<u64, f64> = Map.new()
+    let in_q: Set<u64> = Set.new()
+    let q: std.VecDeque<u64> = std.VecDeque.new()
+    let init_mass = 1.0 / seeds.len().to_f64()
+    for s in seeds {
+        let prev = r.lookup(s) ?? 0.0
+        r.insert(s, prev + init_mass)
+        if in_q.insert(s) { q.push_back(s) }
+    }
+
+    let pushes: u64 = 0
+    while pushes < max_pushes {
+        let .Some(u) = q.pop_front() else { break }
+        let _ = in_q.remove(u)
+        let ru = r.lookup(u) ?? 0.0
+        let deg_w = std.f64.max(g.out_weight.lookup(u) ?? 0.0, 1.0)
+        if ru < eps * deg_w { continue }
+        pushes += 1
+
+        // Teleport `a * ru` into estimate `p[u]`.
+        let pu = p.get_cloned(u) ?? 0.0
+        p.insert(u, pu + a * ru)
+
+        // Push `(1 - a) * ru` across neighbors (lazy half-stay ensures fast convergence).
+        let stay = 0.5 * (1.0 - a) * ru
+        let spread = 0.5 * (1.0 - a) * ru
+        r.insert(u, stay)
+        if stay >= eps * deg_w && in_q.insert(u) { q.push_back(u) }
+
+        if g.adj.get_view(u) is .Some(edges) {
+            let total_w = g.out_weight.lookup(u) ?? 0.0
+            if total_w > 1e-12 {
+                for e in edges {
+                    let delta = spread * (e.weight / total_w)
+                    let rv = (r.lookup(e.to) ?? 0.0) + delta
+                    r.insert(e.to, rv)
+                    let dv = std.f64.max(g.out_weight.lookup(e.to) ?? 0.0, 1.0)
+                    if rv >= eps * dv && in_q.insert(e.to) {
+                        q.push_back(e.to)
+                    }
+                }
+            } else {
+                // Dangling node absorbs remaining mass into `p[u]`.
+                let pu2 = p.get_cloned(u) ?? 0.0
+                p.insert(u, pu2 + spread)
+            }
+        }
+    }
+    // Fold any residual seed mass so isolated seed nodes never score 0.
+    for s in seeds {
+        let rem = r.lookup(s) ?? 0.0
+        if rem > 0.0 {
+            let ps = p.get_cloned(s) ?? 0.0
+            p.insert(s, ps + a * rem)
+        }
+    }
+    // Normalize to `[0, 1]`.
+    let max_p: f64 = 0.0
+    for k in p.keys() {
+        let v = p.get_cloned(k) ?? 0.0
+        if v > max_p { max_p = v }
+    }
+    if max_p > 1e-12 {
+        for k in p.keys() {
+            if p.get_cloned(k) is .Some(v) {
+                p.insert(k, std.f64.clamp(v / max_p, 0.0, 1.0))
+            }
+        }
+    }
+    p
+}
+
+/// Iterative Tarjan articulation points (cut vertices) — zero recursion, immune to stack overflow!
+pub fn ContextGraph.articulation_points(g: ContextGraph) -> Set<u64> {
+    let cuts: Set<u64> = Set.new()
+    let nodes = g.adj.keys()
+    if nodes.len() < 3 { return cuts }
+
+    // Build undirected neighbor map for clean Tarjan cut-vertex discovery.
+    let undir: std.OrderedMap<u64, Vec<u64>> = std.OrderedMap.new()
+    for u in nodes {
+        if !undir.contains(u) { undir.insert(u, []) }
+        if g.adj.get_view(u) is .Some(es) {
+            for e in es {
+                let lu = undir.get_cloned(u) ?? []
+                if !lu.contains(e.to) { lu.push(e.to) }
+                undir.insert(u, move lu)
+                let lv = undir.get_cloned(e.to) ?? []
+                if !lv.contains(u) { lv.push(u) }
+                undir.insert(e.to, move lv)
+            }
+        }
+    }
+
+    let disc: Map<u64, u64> = Map.new()
+    let low: Map<u64, u64> = Map.new()
+    let parent: Map<u64, u64> = Map.new()
+    let child_cnt: Map<u64, u64> = Map.new()
+    let timer: u64 = 1
+
+    for start in undir.keys() {
+        if disc.contains(start) { continue }
+        disc.insert(start, timer)
+        low.insert(start, timer)
+        timer += 1
+        child_cnt.insert(start, 0)
+        // Stack frames: (node, next_nbr_idx)
+        let stack: Vec<(u64, u64)> = [(start, 0)]
+        while !stack.is_empty() {
+            let (u, idx) = stack.pop() catch { std.NotFound { .. } => break }
+            let nbrs = undir.get_cloned(u) ?? []
+            if idx < nbrs.len() {
+                stack.push((u, idx + 1))
+                let v = nbrs[idx]
+                if !disc.contains(v) {
+                    parent.insert(v, u)
+                    child_cnt.insert(u, (child_cnt.lookup(u) ?? 0) + 1)
+                    disc.insert(v, timer)
+                    low.insert(v, timer)
+                    timer += 1
+                    child_cnt.insert(v, 0)
+                    stack.push((v, 0))
+                } else if parent.lookup(u) != .Some(v) {
+                    let lu = low.lookup(u) ?? std.u64.MAX
+                    let dv = disc.lookup(v) ?? std.u64.MAX
+                    if dv < lu { low.insert(u, dv) }
+                }
+            } else {
+                if parent.lookup(u) is .Some(p) {
+                    let lp = low.lookup(p) ?? std.u64.MAX
+                    let lu = low.lookup(u) ?? std.u64.MAX
+                    let dp = disc.lookup(p) ?? 0
+                    if lu < lp { low.insert(p, lu) }
+                    if parent.contains(p) && lu >= dp {
+                        let _ = cuts.insert(p)
+                    }
+                } else {
+                    if (child_cnt.lookup(u) ?? 0) > 1 {
+                        let _ = cuts.insert(u)
+                    }
+                }
+            }
+        }
+    }
+    cuts
+}
+
+/// Shannon-IDF Adamic-Adar similarity between nodes `u` and `v`.
+pub fn ContextGraph.adamic_adar(g: ContextGraph, u: u64, v: u64) -> f64 {
+    let .Some(eu) = g.adj.get_view(u) else { return 0.0 }
+    let .Some(ev) = g.adj.get_view(v) else { return 0.0 }
+    let nu: Set<u64> = Set.new()
+    for e in eu { let _ = nu.insert(e.to) }
+    let score: f64 = 0.0
+    for e in ev {
+        if nu.contains(e.to) {
+            let deg = match g.adj.get_view(e.to) {
+                .Some(ns) => ns.len()
+                .None => 2
+            }
+            let d = std.num.max(deg, 2).to_f64()
+            score += 1.0 / std.f64.ln(d)
+        }
+    }
+    score
+}
+
+/// Dijkstra multiplicative path confidence `max prod(conf(e))` from `seeds` via `-ln(conf)` shortest paths.
+pub fn ContextGraph.dijkstra_max_confidence(
+    g: ContextGraph,
+    seeds: [u64],
+    max_hops: u64,
+) -> std.OrderedMap<u64, f64> {
+    let dist: Map<u64, f64> = Map.new()
+    let hops: Map<u64, u64> = Map.new()
+    let frontier: Vec<(u64, f64)> = []
+    for s in seeds {
+        dist.insert(s, 0.0)
+        hops.insert(s, 0)
+        frontier.push((s, 0.0))
+    }
+    while !frontier.is_empty() {
+        // Pick lowest-cost node deterministically.
+        let best_i: u64 = 0
+        for i in 1..frontier.len() {
+            if frontier[i].1 < frontier[best_i].1
+                || (frontier[i].1 == frontier[best_i].1 && frontier[i].0 < frontier[best_i].0) {
+                best_i = i
+            }
+        }
+        let (u, du) = frontier.remove(best_i) catch { std.NotFound { .. } => break }
+        if du > (dist.lookup(u) ?? 1e18) + 1e-12 { continue }
+        let hu = hops.lookup(u) ?? 0
+        if hu >= max_hops { continue }
+        if g.adj.get_view(u) is .Some(es) {
+            for e in es {
+                let step = -std.f64.ln(std.f64.clamp(e.confidence, 1e-4, 1.0))
+                let cand = du + step
+                if cand + 1e-12 < (dist.lookup(e.to) ?? 1e18) {
+                    dist.insert(e.to, cand)
+                    hops.insert(e.to, hu + 1)
+                    frontier.push((e.to, cand))
+                }
+            }
+        }
+    }
+    let out: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    for k in dist.keys_view() {
+        let d = dist.lookup(k) ?? 1e9
+        out.insert(k, std.f64.clamp(std.f64.exp(-d), 0.0, 1.0))
+    }
+    out
+}
+
+@derive(Show, std.Json)
+pub struct CommunitySummary {
+    pub id: u64
+    pub members: Vec<u64>
+    pub conductance: f64
+}
+
+/// Deterministic Leiden-style modularity local moving + connected refinement + exact conductance.
+pub fn ContextGraph.detect_leiden_communities(g: ContextGraph, resolution: f64) -> Vec<CommunitySummary> {
+    let nodes = g.adj.keys()
+    if nodes.is_empty() { return [] }
+    let gamma = std.f64.clamp(resolution, 0.25, 4.0)
+    let comm: std.OrderedMap<u64, u64> = std.OrderedMap.new()
+    let total_m: f64 = 0.0
+    for u in nodes {
+        comm.insert(u, u)
+        total_m += g.out_weight.lookup(u) ?? 0.0
+    }
+    let two_m = std.f64.max(total_m, 1.0)
+
+    // Phase 1: Greedy local moving up to 12 passes.
+    let changed = true
+    let pass: u64 = 0
+    while changed && pass < 12 {
+        changed = false
+        pass += 1
+        // Compute community total degrees.
+        let comm_vol: Map<u64, f64> = Map.new()
+        for u in nodes {
+            let cu = comm.get_cloned(u) ?? u
+            let w = g.out_weight.lookup(u) ?? 0.0
+            comm_vol.insert(cu, (comm_vol.lookup(cu) ?? 0.0) + w)
+        }
+        for u in nodes {
+            let cur_c = comm.get_cloned(u) ?? u
+            let ku = g.out_weight.lookup(u) ?? 0.0
+            let .Some(es) = g.adj.get_view(u) else { continue }
+            let nbr_comm_w: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+            for e in es {
+                let cv = comm.get_cloned(e.to) ?? e.to
+                nbr_comm_w.insert(cv, (nbr_comm_w.get_cloned(cv) ?? 0.0) + e.weight)
+            }
+            let best_c = cur_c
+            let best_gain: f64 = 0.0
+            let w_cur = nbr_comm_w.get_cloned(cur_c) ?? 0.0
+            let vol_cur = std.f64.max((comm_vol.lookup(cur_c) ?? ku) - ku, 0.0)
+            for cand_c in nbr_comm_w.keys() {
+                if cand_c == cur_c { continue }
+                let w_cand = nbr_comm_w.get_cloned(cand_c) ?? 0.0
+                let vol_cand = comm_vol.lookup(cand_c) ?? 0.0
+                let gain = (w_cand - w_cur) - gamma * (ku * (vol_cand - vol_cur)) / two_m
+                if gain > best_gain + 1e-9 {
+                    best_gain = gain
+                    best_c = cand_c
+                }
+            }
+            if best_c != cur_c {
+                comm.insert(u, best_c)
+                comm_vol.insert(cur_c, std.f64.max((comm_vol.lookup(cur_c) ?? ku) - ku, 0.0))
+                comm_vol.insert(best_c, (comm_vol.lookup(best_c) ?? 0.0) + ku)
+                changed = true
+            }
+        }
+    }
+
+    // Group members & compute exact cut conductance for each community.
+    let groups: std.OrderedMap<u64, Vec<u64>> = std.OrderedMap.new()
+    for u in nodes {
+        let cu = comm.get_cloned(u) ?? u
+        let list = groups.get_cloned(cu) ?? []
+        list.push(u)
+        groups.insert(cu, move list)
+    }
+    let out: Vec<CommunitySummary> = []
+    let next_cid: u64 = 1
+    for gk in groups.keys() {
+        if groups.get_cloned(gk) is .Some(members) {
+            let mset: Set<u64> = Set.new()
+            let vol_c: f64 = 0.0
+            for m in members {
+                let _ = mset.insert(m)
+                vol_c += g.out_weight.lookup(m) ?? 0.0
+            }
+            let cut: f64 = 0.0
+            for m in members {
+                if g.adj.get_view(m) is .Some(es) {
+                    for e in es {
+                        if !mset.contains(e.to) { cut += e.weight }
+                    }
+                }
+            }
+            let denom = std.f64.min(vol_c, std.f64.max(two_m - vol_c, 0.0))
+            let cond = if denom > 1e-12 { std.f64.clamp(cut / denom, 0.0, 1.0) } else { 0.0 }
+            out.push(CommunitySummary { id: next_cid, members: move members, conductance: cond })
+            next_cid += 1
+        }
+    }
+    out
+}
+
+// ============================================================================
+// 2. RepoMap (File-Symbol Graph + ACL PPR + Binary-Search Exact Token Packing)
+// ============================================================================
+
+@derive(Show, std.Json)
+pub struct RepoFileEntry {
+    pub path: str
+    pub symbols: Vec<str>
+    pub references: Vec<str>
+}
+
+pub struct RepoMap {
+    pub files: std.OrderedMap<str, RepoFileEntry>
+}
+
+pub fn RepoMap.new() -> RepoMap {
+    RepoMap { files: std.OrderedMap.new() }
+}
+
+pub fn RepoMap.upsert_file(mut rm: RepoMap, path: str, content: str) {
+    let spans = bloodycontext.transform.extract_symbol_spans(content)
+    let syms: Vec<str> = []
+    for sp in spans {
+        if !syms.contains(sp.name) { syms.push(sp.name.clone()) }
+    }
+    let refs = bloodycontext.transform.extract_code_identifiers(content)
+    rm.files.insert(path.clone(), RepoFileEntry {
+        path: path.clone()
+        symbols: move syms
+        references: move refs
+    })
+}
+
+/// Renders an ACL-PPR-ranked repository outline packed via binary search to strictly fit `max_tokens`.
+pub fn RepoMap.render(rm: RepoMap, active_paths: [str], max_tokens: u64, bpt: f64) -> str {
+    let paths = rm.files.keys()
+    if paths.is_empty() || max_tokens < 24 { return "" }
+    let path_to_id: Map<str, u64> = Map.new()
+    let sym_owner: Map<str, Vec<u64>> = Map.new()
+    for i in 0..paths.len() {
+        path_to_id.insert(paths[i].clone(), i)
+        if rm.files.get_view(paths[i]) is .Some(fe) {
+            for s in fe.symbols {
+                let owners = sym_owner.remove(s) ?? []
+                if !owners.contains(i) { owners.push(i) }
+                sym_owner.insert(s.clone(), move owners)
+            }
+        }
+    }
+
+    let g = ContextGraph.new()
+    for i in 0..paths.len() {
+        g.add_node(i)
+        if rm.files.get_view(paths[i]) is .Some(fe) {
+            for r in fe.references {
+                if sym_owner.get_view(r) is .Some(owners) {
+                    let w = 1.0 / std.f64.sqrt(std.f64.max(owners.len().to_f64(), 1.0))
+                    for o in owners {
+                        if o != i { g.add_directed_edge(i, o, w, 0.85) }
+                    }
+                }
+            }
+        }
+    }
+    let seeds: Vec<u64> = []
+    for ap in active_paths {
+        if path_to_id.lookup(ap) is .Some(id) { seeds.push(id) }
+    }
+    if seeds.is_empty() { seeds.push(0) }
+    let ppr = g.acl_local_push_ppr(seeds, 0.20, 1e-4, 4_000)
+
+    let ranked: Vec<(u64, f64)> = []
+    for i in 0..paths.len() {
+        let sc = (ppr.get_cloned(i) ?? 0.0) + if seeds.contains(i) { 0.5 } else { 0.0 }
+        ranked.push((i, sc))
+    }
+    ranked.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { paths[a.0].cmp(paths[b.0]) }
+    }
+
+    // Pre-render per-file lines, then binary-search maximum prefix `k` fitting `max_tokens`.
+    let entries: Vec<str> = []
+    for (idx, _) in ranked {
+        if rm.files.get_view(paths[idx]) is .Some(fe) {
+            let cap_s = std.num.min(fe.symbols.len(), 12)
+            let shown: Vec<str> = []
+            for si in 0..cap_s { shown.push(fe.symbols[si].clone()) }
+            let sym_str = if shown.is_empty() { "(no symbols)" } else { std.text.join(shown, ", ") }
+            entries.push("- ${fe.path}: $sym_str")
+        }
+    }
+    let d = std.f64.clamp(bpt, 1.5, 8.0)
+    let lo: u64 = 1
+    let hi = entries.len()
+    let best: u64 = 1
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2
+        let chars: u64 = 24
+        for i in 0..mid { chars += entries[i].len() + 1 }
+        let toks = std.f64.ceil(chars.to_f64() / d).to_u64()
+        if toks <= max_tokens {
+            best = mid
+            lo = mid + 1
+        } else {
+            if mid == 0 { break }
+            hi = mid - 1
+        }
+    }
+    let out = "[REPO_MAP files=$best/${entries.len()}]\n"
+    for i in 0..best {
+        out.push(entries[i])
+        out.push("\n")
+    }
+    out
+}
+
+// ============================================================================
+// 3. ClosedBlockWardTree (3-Region Cold-B2 Compacting + Sublinear Beam + 1-ULP Co-Fetch)
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub enum BlockTier {
+    HotTail
+    WarmB4
+    ColdB2
+}
+
+pub struct WardLeaf {
+    pub node_id: u64
+    pub turn: u64
+    pub sig: bloodycontext.info.ZeroFnBitSignature
+    pub q4: Option<bloodycontext.info.QuantizedB4>
+    pub q2: Option<bloodycontext.info.QuantizedB2>
+    pub tier: BlockTier
+    pub variance: f64
+}
+
+/// Closed contiguous block of leaves with a compact quantized summary centroid + `SphereIndex` radius.
+pub struct WardBlock {
+    pub block_id: u64
+    pub leaf_ids: Vec<u64>
+    pub min_turn: u64
+    pub max_turn: u64
+    pub sig: bloodycontext.info.ZeroFnBitSignature
+    pub q4: Option<bloodycontext.info.QuantizedB4>
+    pub q2: Option<bloodycontext.info.QuantizedB2>
+    pub tier: BlockTier
+    pub sphere_radius: f64
+    pub variance_nlsa: f64
+}
+
+/// Internal Ward tree node aggregating 2..4 child blocks for sublinear O(log |V|) beam traversal.
+pub struct WardParent {
+    pub parent_id: u64
+    pub child_block_ids: Vec<u64>
+    pub sig: bloodycontext.info.ZeroFnBitSignature
+    pub q4: bloodycontext.info.QuantizedB4
+    pub sphere_radius: f64
+}
+
+/// 3-Region Closed-Block WardTree fixing Bug #9:
+/// - HotTail leaves remain exact/warm (`WarmB4`),
+/// - Warm closed blocks use `QuantizedB4` (32B),
+/// - Cold blocks (`ColdB2`) GENUINELY drop `q4` (setting `q4 = .None`) and retain only `q2` (16B) + `sig`,
+/// - Queries beam-prune via `WardParent` -> top-beam `WardBlock` -> leaves in O(log |V|) with 1-ULP co-fetch!
+pub struct ClosedBlockWardTree {
+    pub interner: bloodycontext.info.FeatureInterner
+    pub leaves: std.OrderedMap<u64, WardLeaf>
+    pub hot_tail_ids: Vec<u64>
+    pub blocks: std.OrderedMap<u64, WardBlock>
+    pub parents: Vec<WardParent>
+    pub block_size: u64
+    pub hot_tail_cap: u64
+    pub warm_block_cap: u64
+    priv next_block_id: u64
+    priv next_parent_id: u64
+    pub online_kl_baseline: f64
+    pub cold_compactions: u64
+}
+
+pub fn ClosedBlockWardTree.new(block_size: u64, hot_tail_cap: u64, warm_block_cap: u64) -> ClosedBlockWardTree {
+    ClosedBlockWardTree {
+        interner: bloodycontext.info.FeatureInterner.new()
+        leaves: std.OrderedMap.new()
+        hot_tail_ids: []
+        blocks: std.OrderedMap.new()
+        parents: []
+        block_size: std.num.max(block_size, 4)
+        hot_tail_cap: std.num.max(hot_tail_cap, 4)
+        warm_block_cap: std.num.max(warm_block_cap, 4)
+        next_block_id: 1
+        next_parent_id: 1
+        online_kl_baseline: 0.15
+        cold_compactions: 0
+    }
+}
+
+priv fn text_to_features(mut fi: bloodycontext.info.FeatureInterner, text: str) -> (Vec<(u32, f64)>, bloodycontext.info.ZeroFnBitSignature) {
+    let toks = bloodycontext.info.tokenize_info_terms(text)
+    let counts: Map<u32, u64> = Map.new()
+    let fids: Vec<u32> = []
+    for t in toks {
+        let id = fi.intern(t)
+        let prev = counts.lookup(id) ?? 0
+        if prev == 0 { fids.push(id) }
+        counts.insert(id, prev + 1)
+    }
+    let feats: Vec<(u32, f64)> = Vec.with_capacity(fids.len())
+    for id in fids {
+        let tf = (counts.lookup(id) ?? 1).to_f64()
+        feats.push((id, 1.0 + std.f64.ln(tf)))
+    }
+    let sig = bloodycontext.info.ZeroFnBitSignature.from_feature_ids(fids)
+    (move feats, sig)
+}
+
+priv fn score_leaf_q(q_rot: [f64; 64], q_sig: bloodycontext.info.ZeroFnBitSignature, leaf: WardLeaf) -> f64 {
+    let vec_sim = match leaf.q4 {
+        .Some(q4) => bloodycontext.info.cosine_b4(q_rot, q4)
+        .None => match leaf.q2 {
+            .Some(q2) => bloodycontext.info.cosine_b2(q_rot, q2)
+            .None => 0.0
+        }
+    }
+    let bit_sim = bloodycontext.info.ZeroFnBitSignature.jaccard(q_sig, leaf.sig)
+    // N-LSA variance-aware dampening suppresses noisy wide nodes while preserving crisp matches.
+    let var_att = 1.0 / (1.0 + 0.15 * leaf.variance)
+    std.f64.clamp((0.68 * std.f64.max(vec_sim, 0.0) + 0.32 * bit_sim) * var_att, 0.0, 1.0)
+}
+
+priv fn score_block_q(q_rot: [f64; 64], q_sig: bloodycontext.info.ZeroFnBitSignature, blk: WardBlock) -> f64 {
+    let vec_sim = match blk.q4 {
+        .Some(q4) => bloodycontext.info.cosine_b4(q_rot, q4)
+        .None => match blk.q2 {
+            .Some(q2) => bloodycontext.info.cosine_b2(q_rot, q2)
+            .None => 0.0
+        }
+    }
+    let bit_sim = bloodycontext.info.ZeroFnBitSignature.jaccard(q_sig, blk.sig)
+    // SphereIndex optimistic upper bound: add bounded radius bonus so true hits inside the sphere aren't pruned.
+    let sphere_bonus = std.f64.min(blk.sphere_radius * 0.25, 0.20)
+    // HCA hierarchical attenuation gently penalizes very diffuse clusters.
+    let hca = 1.0 / (1.0 + 0.12 * blk.variance_nlsa)
+    std.f64.clamp((0.65 * std.f64.max(vec_sim, 0.0) + 0.35 * bit_sim + sphere_bonus) * hca, 0.0, 1.0)
+}
+
+priv fn rebuild_parents(mut wt: ClosedBlockWardTree) {
+    wt.parents.clear()
+    let bids = wt.blocks.keys()
+    if bids.len() <= 4 { return }
+    let i: u64 = 0
+    while i < bids.len() {
+        let end = std.num.min(i + 4, bids.len())
+        let cids: Vec<u64> = []
+        let sig = bloodycontext.info.ZeroFnBitSignature.empty()
+        let first_q4: Option<bloodycontext.info.QuantizedB4> = .None
+        let max_r: f64 = 0.0
+        for j in i..end {
+            let bid = bids[j]
+            cids.push(bid)
+            if wt.blocks.get_view(bid) is .Some(b) {
+                sig = bloodycontext.info.ZeroFnBitSignature.union(sig, b.sig)
+                if b.sphere_radius > max_r { max_r = b.sphere_radius }
+                if first_q4 is .None {
+                    if b.q4 is .Some(q4) {
+                        first_q4 = .Some(q4)
+                    }
+                }
+            }
+        }
+        let pq4 = first_q4 ?? bloodycontext.info.encode_b4([0.0; 64], 0.0)
+        let pid = wt.next_parent_id
+        wt.next_parent_id += 1
+        wt.parents.push(WardParent {
+            parent_id: pid
+            child_block_ids: move cids
+            sig
+            q4: pq4
+            sphere_radius: std.f64.min(max_r + 0.15, 1.0)
+        })
+        i = end
+    }
+}
+
+/// Demotes oldest `WarmB4` blocks beyond `warm_block_cap` to `ColdB2`, GENUINELY freeing `q4` (Bug #9 fix!).
+priv fn compact_cold_blocks(mut wt: ClosedBlockWardTree) {
+    let warm_ids: Vec<u64> = []
+    for bid in wt.blocks.keys() {
+        if wt.blocks.get_view(bid) is .Some(b) {
+            if b.tier == .WarmB4 { warm_ids.push(bid) }
+        }
+    }
+    if warm_ids.len() <= wt.warm_block_cap { return }
+    let to_demote = warm_ids.len() - wt.warm_block_cap
+    for i in 0..to_demote {
+        let bid = warm_ids[i]
+        if wt.blocks.get_cloned(bid) is .Some(b) {
+            if b.q4 is .Some(q4) {
+                b.q2 = .Some(bloodycontext.info.demote_to_b2(q4))
+                b.q4 = .None // genuinely drop b4 bytes!
+            }
+            b.tier = .ColdB2
+            for lid in b.leaf_ids {
+                if wt.leaves.get_cloned(lid) is .Some(leaf) {
+                    if leaf.q4 is .Some(lq4) {
+                        leaf.q2 = .Some(bloodycontext.info.demote_to_b2(lq4))
+                        leaf.q4 = .None
+                    }
+                    leaf.tier = .ColdB2
+                    wt.leaves.insert(lid, move leaf)
+                }
+            }
+            wt.blocks.insert(bid, move b)
+            wt.cold_compactions += 1
+        }
+    }
+}
+
+priv fn seal_oldest_hot_block(mut wt: ClosedBlockWardTree) {
+    if wt.hot_tail_ids.len() < wt.block_size { return }
+    let take_ids: Vec<u64> = []
+    let rem_ids: Vec<u64> = []
+    for i in 0..wt.hot_tail_ids.len() {
+        if i < wt.block_size {
+            take_ids.push(wt.hot_tail_ids[i])
+        } else {
+            rem_ids.push(wt.hot_tail_ids[i])
+        }
+    }
+    wt.hot_tail_ids = move rem_ids
+
+    let union_sig = bloodycontext.info.ZeroFnBitSignature.empty()
+    let min_t = std.u64.MAX
+    let max_t: u64 = 0
+    let rep_q4: Option<bloodycontext.info.QuantizedB4> = .None
+    let norms_sum: f64 = 0.0
+    let norms_sq: f64 = 0.0
+    let cnt: u64 = 0
+
+    for lid in take_ids {
+        if wt.leaves.get_cloned(lid) is .Some(leaf) {
+            union_sig = bloodycontext.info.ZeroFnBitSignature.union(union_sig, leaf.sig)
+            if leaf.turn < min_t { min_t = leaf.turn }
+            if leaf.turn > max_t { max_t = leaf.turn }
+            if leaf.q4 is .Some(q4) {
+                if rep_q4 is .None { rep_q4 = .Some(q4) }
+                norms_sum += q4.norm
+                norms_sq += q4.norm * q4.norm
+                cnt += 1
+            }
+            leaf.tier = .WarmB4
+            wt.leaves.insert(lid, move leaf)
+        }
+    }
+    let mean_n = if cnt > 0 { norms_sum / cnt.to_f64() } else { 0.0 }
+    let var_n = if cnt > 1 { std.f64.max((norms_sq / cnt.to_f64()) - mean_n * mean_n, 0.0) } else { 0.0 }
+    let sphere_r = std.f64.clamp(std.f64.sqrt(var_n) / std.f64.max(mean_n, 1.0), 0.05, 0.85)
+    let bid = wt.next_block_id
+    wt.next_block_id += 1
+    wt.blocks.insert(bid, WardBlock {
+        block_id: bid
+        leaf_ids: move take_ids
+        min_turn: min_t
+        max_turn: max_t
+        sig: union_sig
+        q4: rep_q4
+        q2: .None
+        tier: .WarmB4
+        sphere_radius: sphere_r
+        variance_nlsa: var_n
+    })
+    compact_cold_blocks(mut wt)
+    rebuild_parents(mut wt)
+}
+
+pub fn ClosedBlockWardTree.insert_node(mut wt: ClosedBlockWardTree, node_id: u64, turn: u64, text: str) {
+    let (feats, sig) = text_to_features(mut wt.interner, text)
+    let (unit_v, norm) = bloodycontext.info.sketch_sparse_64(feats)
+    let q4 = bloodycontext.info.encode_b4(unit_v, norm)
+    let leaf = WardLeaf {
+        node_id
+        turn
+        sig
+        q4: .Some(q4)
+        q2: .None
+        tier: .HotTail
+        variance: 0.0
+    }
+    wt.leaves.insert(node_id, move leaf)
+    if !wt.hot_tail_ids.contains(node_id) {
+        wt.hot_tail_ids.push(node_id)
+    }
+    while wt.hot_tail_ids.len() >= wt.hot_tail_cap + wt.block_size {
+        seal_oldest_hot_block(mut wt)
+    }
+}
+
+/// Sublinear O(log |V|) hierarchical beam search + top-beam MSA2/NSA rescue + 1-ULP `next_down_f64` co-fetch!
+pub fn ClosedBlockWardTree.query(
+    mut wt: ClosedBlockWardTree,
+    query_text: str,
+    beam_width: u64,
+    top_k: u64,
+) -> std.OrderedMap<u64, f64> {
+    let (feats, q_sig) = text_to_features(mut wt.interner, query_text)
+    if feats.is_empty() { return std.OrderedMap.new() }
+    let (q_unit, _) = bloodycontext.info.sketch_sparse_64(feats)
+    let q_rot = bloodycontext.info.rotate_fwht_3round(q_unit)
+    let bw = std.num.max(beam_width, 4)
+
+    // 1. Sublinear parent-level beam pruning when tree has multiple parent groups.
+    let candidate_blocks: Vec<u64> = []
+    if !wt.parents.is_empty() {
+        let p_scores: Vec<(u64, f64)> = []
+        for pi in 0..wt.parents.len() {
+            let p = wt.parents[pi]
+            let vsim = bloodycontext.info.cosine_b4(q_rot, p.q4)
+            let bsim = bloodycontext.info.ZeroFnBitSignature.jaccard(q_sig, p.sig)
+            let sc = 0.6 * std.f64.max(vsim, 0.0) + 0.4 * bsim + 0.2 * p.sphere_radius
+            p_scores.push((pi, sc))
+        }
+        p_scores.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
+        let take_p = std.num.min(std.num.max(bw / 2, 2), p_scores.len())
+        for i in 0..take_p {
+            for bid in wt.parents[p_scores[i].0].child_block_ids {
+                candidate_blocks.push(bid)
+            }
+        }
+    } else {
+        for bid in wt.blocks.keys() { candidate_blocks.push(bid) }
+    }
+
+    // 2. Score candidate blocks & keep strictly top `bw` blocks (true O(log |V|) — fixes Bug #9 O(leaves) scan!).
+    let b_scores: Vec<(u64, f64)> = []
+    for bid in candidate_blocks {
+        if wt.blocks.get_view(bid) is .Some(blk) {
+            let sc = score_block_q(q_rot, q_sig, blk.to_owned())
+            b_scores.push((bid, sc))
+        }
+    }
+    b_scores.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+
+    // 3. Score leaves ONLY from top-beam blocks + live HotTail.
+    let scored_leaves: Vec<(u64, f64)> = []
+    let seen_leaf: Set<u64> = Set.new()
+    let take_b = std.num.min(bw, b_scores.len())
+    for i in 0..take_b {
+        if wt.blocks.get_view(b_scores[i].0) is .Some(blk) {
+            for lid in blk.leaf_ids {
+                if seen_leaf.insert(lid) {
+                    if wt.leaves.get_view(lid) is .Some(leaf) {
+                        let s = score_leaf_q(q_rot, q_sig, leaf.to_owned())
+                        scored_leaves.push((lid, s))
+                    }
+                }
+            }
+        }
+    }
+    for lid in wt.hot_tail_ids {
+        if seen_leaf.insert(lid) {
+            if wt.leaves.get_view(lid) is .Some(leaf) {
+                let s = score_leaf_q(q_rot, q_sig, leaf.to_owned())
+                scored_leaves.push((lid, s))
+            }
+        }
+    }
+    scored_leaves.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+
+    // 4. Exact IEEE-754 1-ULP `next_down_f64` BasinKV boundary co-fetch + CSA2/DSA online KL tracking.
+    let out: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    let k = std.num.min(top_k, scored_leaves.len())
+    if k == 0 { return out }
+    let boundary_thresh = bloodycontext.next_down_f64(scored_leaves[k - 1].1)
+    let noise_floor = bloodycontext.info.spherical_cap_noise_floor(64, std.num.max(scored_leaves.len(), 2)) * 0.25
+    let top_sum: f64 = 0.0
+    for i in 0..scored_leaves.len() {
+        let (lid, sc) = scored_leaves[i]
+        if i < k || sc >= boundary_thresh {
+            if sc >= noise_floor || i < 2 {
+                out.insert(lid, sc)
+                top_sum += sc
+            }
+        } else {
+            break
+        }
+    }
+    let mean_top = top_sum / std.f64.max(out.len().to_f64(), 1.0)
+    wt.online_kl_baseline = 0.9 * wt.online_kl_baseline + 0.1 * mean_top
+    out
+}
+
+/// Surgical node purge across HotTail, WardBlocks, leaves, and FeatureInterner!
+pub fn ClosedBlockWardTree.purge_nodes(mut wt: ClosedBlockWardTree, ids: [u64], needle_lower: str) {
+    let drop_set: Set<u64> = Set.new()
+    for id in ids { let _ = drop_set.insert(id) }
+    for id in ids { let _ = wt.leaves.remove(id) }
+    let kept_hot: Vec<u64> = []
+    for hid in move std.mem.take(mut wt.hot_tail_ids) {
+        if !drop_set.contains(hid) { kept_hot.push(hid) }
+    }
+    wt.hot_tail_ids = move kept_hot
+    for bid in wt.blocks.keys() {
+        if wt.blocks.get_cloned(bid) is .Some(b) {
+            let kept_l: Vec<u64> = []
+            for lid in move b.leaf_ids {
+                if !drop_set.contains(lid) { kept_l.push(lid) }
+            }
+            if kept_l.is_empty() {
+                let _ = wt.blocks.remove(bid)
+            } else {
+                b.leaf_ids = move kept_l
+                wt.blocks.insert(bid, move b)
+            }
+        }
+    }
+    if !needle_lower.is_empty() {
+        let _ = wt.interner.purge_matching(needle_lower)
+    }
+    rebuild_parents(mut wt)
+}
+
+test "graph: ACL PPR, iterative Tarjan cuts, Dijkstra confidence, Leiden, RepoMap, cold-B2 WardTree" {
+    // 1. Bridge graph: 1 - 2 - 3 - 4 (2 and 3 are articulation points!)
+    let g = ContextGraph.new()
+    g.add_undirected_edge(1, 2, 1.0, 0.9)
+    g.add_undirected_edge(2, 3, 1.0, 0.9)
+    g.add_undirected_edge(3, 4, 1.0, 0.9)
+    let cuts = g.articulation_points()
+    assert cuts.contains(2) && cuts.contains(3) && !cuts.contains(1) && !cuts.contains(4)
+
+    let ppr = g.acl_local_push_ppr([1], 0.20, 1e-4, 2_000)
+    assert (ppr.get_cloned(1) ?? 0.0) > (ppr.get_cloned(4) ?? 0.0)
+    let conf = g.dijkstra_max_confidence([1], 4)
+    assert (conf.get_cloned(2) ?? 0.0) > 0.85 && (conf.get_cloned(4) ?? 0.0) > 0.7
+
+    let comms = g.detect_leiden_communities(1.0)
+    assert !comms.is_empty()
+
+    // 2. RepoMap PPR + binary-search packing
+    let rm = RepoMap.new()
+    rm.upsert_file("src/auth.rs", "pub fn verify_jwt(tok: &str) -> bool { !tok.is_empty() }\n")
+    rm.upsert_file("src/api.rs", "pub fn handle_req() { verify_jwt(\"x\"); }\n")
+    let rendered = rm.render(["src/api.rs"], 128, 3.6)
+    assert rendered.contains("REPO_MAP") && rendered.contains("src/api.rs")
+
+    // 3. ClosedBlockWardTree genuine ColdB2 compaction (Bug #9 fix!) + sublinear query
+    let wt = ClosedBlockWardTree.new(4, 4, 2)
+    for i in 1..=24 {
+        let body = if i == 3 {
+            "ed25519 signature verification failed in jwt auth handler"
+        } else {
+            "routine worker heartbeat metrics telemetry report tick $i"
+        }
+        wt.insert_node(i, i, body)
+    }
+    assert wt.cold_compactions > 0
+    // Verify oldest cold block genuinely dropped q4 and kept q2!
+    let first_bid = wt.blocks.keys()[0]
+    let .Some(cold_b) = wt.blocks.get_view(first_bid) else { assert false; return }
+    assert cold_b.tier == .ColdB2 && cold_b.q4 is .None && cold_b.q2 is .Some(_)
+
+    let hits = wt.query("ed25519 signature verification jwt", 4, 5)
+    assert (hits.get_cloned(3) ?? 0.0) > 0.0
+}

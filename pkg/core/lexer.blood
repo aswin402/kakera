@@ -1,0 +1,850 @@
+namespace bloodycontext.transform
+
+// Zero-regex single-pass polyglot lexical FSM, Serena-style symbol span extractor,
+// and deterministic file-path scanner. Handles nested `/* */`, Rust raw strings (`r"..."`
+// and `r#"..."#`), Rust lifetimes (`'a`) & loop labels (`'outer:`), Python `"""`,
+// JS/TS template `${...}` interpolation, Go receivers, and C++/Java/C#/TS methods.
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum LexGrammar {
+    Brace
+    PythonIndent
+    RubyEnd
+    Unknown
+}
+
+@derive(Copy, Eq, Show)
+pub enum TokKind {
+    Ident
+    LParen
+    RParen
+    LBrace
+    RBrace
+    LBracket
+    RBracket
+    Colon
+    Semi
+    Comma
+    Arrow
+    FatArrow
+    Eq
+    Newline
+    Other
+}
+
+@derive(Show)
+pub struct LexToken {
+    pub kind: TokKind
+    pub text: str
+    pub line: u64
+    pub col: u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SymbolSpan {
+    pub name: str
+    pub kind: str
+    pub signature: str
+    pub start_line: u64
+    pub end_line: u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SymbolBody {
+    pub span: SymbolSpan
+    pub body: str
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    bloodycontext.is_ascii_alpha(b) || b == '_' || b == '$'
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    bloodycontext.is_ascii_alnum(b) || b == '_' || b == '$'
+}
+
+/// Checks if `bytes[pos]` (`'`) begins a Rust lifetime (`'a`, `'static`) or loop label (`'outer:`)
+/// rather than a character literal `'x'` or `'\\n'`.
+priv fn is_rust_lifetime_or_label(bytes: [u8], pos: u64) -> bool {
+    let n = bytes.len()
+    if pos + 1 >= n || bytes[pos] != '\'' { return false }
+    let next = bytes[pos + 1]
+    if !bloodycontext.is_ascii_alpha(next) && next != '_' { return false }
+    // A single-char literal has closing quote at pos + 2: `'a'`
+    if pos + 2 < n && bytes[pos + 2] == '\'' { return false }
+    // Scan identifier after `'`
+    let j = pos + 2
+    while j < n && (bloodycontext.is_ascii_alnum(bytes[j]) || bytes[j] == '_') {
+        j += 1
+    }
+    // If closed by `'`, it's a single-quoted string (Python/JS/Ruby), not a Rust lifetime/label.
+    if j < n && bytes[j] == '\'' { return false }
+    true
+}
+
+/// Single-pass lexical FSM stripping comments and strings while emitting structural tokens.
+pub fn lex_source(src: str, hash_is_comment: bool) -> Vec<LexToken> {
+    let tokens: Vec<LexToken> = []
+    let bytes: [u8] = src
+    let n = bytes.len()
+    let i: u64 = 0
+    let line: u64 = 1
+    let line_start: u64 = 0
+    let template_brace_stack: Vec<u64> = []
+    let brace_depth: u64 = 0
+
+    while i < n {
+        let b = bytes[i]
+        let col = i - line_start
+        // Newlines
+        if b == '\n' {
+            tokens.push(LexToken { kind: .Newline, text: "\n", line, col })
+            i += 1
+            line += 1
+            line_start = i
+            continue
+        }
+        if b == '\r' || b == ' ' || b == '\t' {
+            i += 1
+            continue
+        }
+        // Line comment `//`
+        if b == '/' && i + 1 < n && bytes[i + 1] == '/' {
+            i += 2
+            while i < n && bytes[i] != '\n' { i += 1 }
+            continue
+        }
+        // Nested block comment `/* ... */`
+        if b == '/' && i + 1 < n && bytes[i + 1] == '*' {
+            i += 2
+            let depth: u64 = 1
+            while i < n && depth > 0 {
+                if bytes[i] == '\n' {
+                    line += 1
+                    line_start = i + 1
+                    i += 1
+                } else if bytes[i] == '/' && i + 1 < n && bytes[i + 1] == '*' {
+                    depth += 1
+                    i += 2
+                } else if bytes[i] == '*' && i + 1 < n && bytes[i + 1] == '/' {
+                    depth -= 1
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+            continue
+        }
+        // Hash comment `# ...` (sparing Rust `#[`/`#!` and C `#include`/`#define`/`#ifdef`/`#pragma`)
+        if b == '#' && hash_is_comment {
+            let is_attr = i + 1 < n && (bytes[i + 1] == '[' || bytes[i + 1] == '!')
+            if !is_attr {
+                while i < n && bytes[i] != '\n' { i += 1 }
+                continue
+            }
+        }
+        // Rust raw string: `r"..."`, `r#"..."#`, `br"..."`, `br#"..."#` (fixes zero-hash `r"..."`!)
+        if (b == 'r' || (b == 'b' && i + 1 < n && bytes[i + 1] == 'r')) {
+            let r_pos = if b == 'b' { i + 1 } else { i }
+            let k = r_pos + 1
+            let hashes: u64 = 0
+            while k < n && bytes[k] == '#' {
+                hashes += 1
+                k += 1
+            }
+            if k < n && bytes[k] == '"' {
+                // Only treat as raw string if preceded by non-ident char.
+                let prev_ok = i == 0 || !is_ident_cont(bytes[i - 1])
+                if prev_ok {
+                    i = k + 1
+                    while i < n {
+                        if bytes[i] == '\n' {
+                            line += 1
+                            line_start = i + 1
+                            i += 1
+                        } else if bytes[i] == '"' {
+                            let h_match: u64 = 0
+                            while h_match < hashes && i + 1 + h_match < n && bytes[i + 1 + h_match] == '#' {
+                                h_match += 1
+                            }
+                            if h_match == hashes {
+                                i += 1 + hashes
+                                break
+                            }
+                            i += 1
+                        } else {
+                            i += 1
+                        }
+                    }
+                    continue
+                }
+            }
+        }
+        // Triple-quoted strings `"""..."""` or `'''...'''`
+        if (b == '"' || b == '\'') && i + 2 < n && bytes[i + 1] == b && bytes[i + 2] == b {
+            let q = b
+            i += 3
+            while i < n {
+                if bytes[i] == '\n' {
+                    line += 1
+                    line_start = i + 1
+                    i += 1
+                } else if bytes[i] == '\\' && i + 1 < n {
+                    if bytes[i + 1] == '\n' { line += 1; line_start = i + 2 }
+                    i += 2
+                } else if bytes[i] == q && i + 2 < n && bytes[i + 1] == q && bytes[i + 2] == q {
+                    i += 3
+                    break
+                } else {
+                    i += 1
+                }
+            }
+            continue
+        }
+        // Double-quoted string `"..."`
+        if b == '"' {
+            i += 1
+            while i < n && bytes[i] != '\n' {
+                if bytes[i] == '\\' && i + 1 < n {
+                    i += 2
+                } else if bytes[i] == '"' {
+                    i += 1
+                    break
+                } else {
+                    i += 1
+                }
+            }
+            continue
+        }
+        // Single-quoted string / char literal (sparing Rust lifetimes `'a` and loop labels `'outer:`)
+        if b == '\'' {
+            if !hash_is_comment && is_rust_lifetime_or_label(bytes, i) {
+                i += 1
+                while i < n && (bloodycontext.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
+                continue
+            }
+            i += 1
+            while i < n && bytes[i] != '\n' {
+                if bytes[i] == '\\' && i + 1 < n {
+                    i += 2
+                } else if bytes[i] == '\'' {
+                    i += 1
+                    break
+                } else {
+                    i += 1
+                }
+            }
+            continue
+        }
+        // Backtick string (Go raw string or JS/TS template literal with `${...}`)
+        if b == '`' {
+            i += 1
+            while i < n {
+                if bytes[i] == '\n' {
+                    line += 1
+                    line_start = i + 1
+                    i += 1
+                } else if bytes[i] == '\\' && i + 1 < n {
+                    if bytes[i + 1] == '\n' { line += 1; line_start = i + 2 }
+                    i += 2
+                } else if bytes[i] == '$' && i + 1 < n && bytes[i + 1] == '{' {
+                    template_brace_stack.push(brace_depth)
+                    brace_depth += 1
+                    i += 2
+                    break
+                } else if bytes[i] == '`' {
+                    i += 1
+                    break
+                } else {
+                    i += 1
+                }
+            }
+            continue
+        }
+        // Closing `}` resuming a JS template literal
+        if b == '}' && !template_brace_stack.is_empty() {
+            let top = template_brace_stack[template_brace_stack.len() - 1]
+            if brace_depth == top + 1 {
+                let _ = template_brace_stack.pop() catch { std.NotFound { .. } => 0 }
+                brace_depth = top
+                i += 1
+                // Continue scanning template string
+                while i < n {
+                    if bytes[i] == '\n' {
+                        line += 1
+                        line_start = i + 1
+                        i += 1
+                    } else if bytes[i] == '\\' && i + 1 < n {
+                        i += 2
+                    } else if bytes[i] == '$' && i + 1 < n && bytes[i + 1] == '{' {
+                        template_brace_stack.push(brace_depth)
+                        brace_depth += 1
+                        i += 2
+                        break
+                    } else if bytes[i] == '`' {
+                        i += 1
+                        break
+                    } else {
+                        i += 1
+                    }
+                }
+                continue
+            }
+        }
+        // Identifiers / keywords
+        if is_ident_start(b) {
+            let start = i
+            i += 1
+            while i < n && is_ident_cont(bytes[i]) { i += 1 }
+            tokens.push(LexToken {
+                kind: .Ident
+                text: src[start..i].clone()
+                line
+                col
+            })
+            continue
+        }
+        // Two-char arrows
+        if b == '-' && i + 1 < n && bytes[i + 1] == '>' {
+            tokens.push(LexToken { kind: .Arrow, text: "->", line, col })
+            i += 2
+            continue
+        }
+        if b == '=' && i + 1 < n && bytes[i + 1] == '>' {
+            tokens.push(LexToken { kind: .FatArrow, text: "=>", line, col })
+            i += 2
+            continue
+        }
+        // Single-char structural tokens
+        let kind: TokKind = match b {
+            '(' => .LParen
+            ')' => .RParen
+            '{' => { brace_depth += 1; .LBrace }
+            '}' => { brace_depth = brace_depth.saturating_sub(1); .RBrace }
+            '[' => .LBracket
+            ']' => .RBracket
+            ':' => .Colon
+            ';' => .Semi
+            ',' => .Comma
+            '=' => .Eq
+            _ => .Other
+        }
+        let next_i = src.floor_char_boundary(std.num.min(i + 1, n))
+        let step_end = if next_i > i { next_i } else {
+            let dec = std.text.decode_char_bounded(src, i, n)
+            std.num.min(i + std.num.max(dec.len, 1), n)
+        }
+        tokens.push(LexToken { kind, text: src[i..step_end].clone(), line, col })
+        i = step_end
+    }
+    tokens
+}
+
+/// Infers source grammar family purely from lexical token structure (zero filename/regex dependence).
+pub fn detect_lexical_grammar(src: str) -> LexGrammar {
+    let brace_toks = lex_source(src, false)
+    let braces: u64 = 0
+    let brace_kw: u64 = 0
+    let py_sigs: u64 = 0
+    let rb_sigs: u64 = 0
+    let rb_ends: u64 = 0
+
+    let i: u64 = 0
+    while i < brace_toks.len() {
+        let t = brace_toks[i]
+        match t.kind {
+            .LBrace | .RBrace => braces += 1
+            .Ident => {
+                if t.text == "fn" || t.text == "func" || t.text == "function" || t.text == "struct"
+                    || t.text == "enum" || t.text == "trait" || t.text == "impl" || t.text == "interface"
+                    || t.text == "package" || t.text == "namespace" {
+                    brace_kw += 1
+                }
+            }
+            _ => {}
+        }
+        i += 1
+    }
+
+    let hash_toks = lex_source(src, true)
+    let j: u64 = 0
+    while j < hash_toks.len() {
+        let t = hash_toks[j]
+        if t.kind == .Ident {
+            if t.text == "def" || t.text == "class" || t.text == "module" {
+                // Look ahead on same line for `:` (Python) vs newline without `:` (Ruby)
+                let k = j + 1
+                let saw_colon = false
+                let paren_d: u64 = 0
+                while k < hash_toks.len() {
+                    let tk = hash_toks[k]
+                    if tk.kind == .LParen { paren_d += 1 }
+                    else if tk.kind == .RParen { paren_d = paren_d.saturating_sub(1) }
+                    else if tk.kind == .Colon && paren_d == 0 { saw_colon = true; break }
+                    else if tk.kind == .Newline && paren_d == 0 { break }
+                    k += 1
+                }
+                if saw_colon { py_sigs += 1 } else { rb_sigs += 1 }
+            } else if t.text == "end" {
+                rb_ends += 1
+            }
+        }
+        j += 1
+    }
+
+    if py_sigs >= 1 && py_sigs >= rb_sigs && braces < py_sigs * 4 {
+        return .PythonIndent
+    }
+    if rb_sigs >= 1 && rb_ends >= 1 && braces < rb_sigs * 4 {
+        return .RubyEnd
+    }
+    if braces >= 2 && (brace_kw >= 1 || braces >= 6) {
+        return .Brace
+    }
+    .Unknown
+}
+
+/// Computes matching closing brace token index for every `LBrace` in O(n).
+priv fn build_brace_match_table(toks: [LexToken]) -> Map<u64, u64> {
+    let matches: Map<u64, u64> = Map.new()
+    let stack: Vec<u64> = []
+    for i in 0..toks.len() {
+        match toks[i].kind {
+            .LBrace => stack.push(i)
+            .RBrace => {
+                if (try stack.pop()).ok() is .Some(open_idx) {
+                    matches.insert(open_idx, i)
+                }
+            }
+            _ => {}
+        }
+    }
+    matches
+}
+
+priv fn line_text_at(lines: [str], one_based: u64) -> str {
+    if one_based == 0 || one_based > lines.len() { return "" }
+    lines[one_based - 1].trim()
+}
+
+priv fn extract_brace_spans(src: str, lines: [str]) -> Vec<SymbolSpan> {
+    let toks = lex_source(src, false)
+    let brace_map = build_brace_match_table(toks)
+    let spans: Vec<SymbolSpan> = []
+    let seen: Set<str> = Set.new()
+    let n = toks.len()
+    let i: u64 = 0
+
+    while i < n {
+        let t = toks[i]
+        if t.kind == .Ident {
+            // 1. Keyword-led declarations: fn, func, function, struct, enum, trait, impl, class, interface, service, layer
+            let kw = t.text
+            if kw == "fn" || kw == "func" || kw == "function" || kw == "struct" || kw == "enum"
+                || kw == "trait" || kw == "impl" || kw == "class" || kw == "interface"
+                || kw == "service" || kw == "layer" {
+                let name = ""
+                let scan = i + 1
+                // Handle Go method receiver `func (s *Server) Handle(...)`
+                if kw == "func" && scan < n && toks[scan].kind == .LParen {
+                    let d: u64 = 1
+                    scan += 1
+                    while scan < n && d > 0 {
+                        if toks[scan].kind == .LParen { d += 1 }
+                        else if toks[scan].kind == .RParen { d -= 1 }
+                        scan += 1
+                    }
+                }
+                // Handle Rust/Blood `impl<T> Trait for Type` or `fn Type.method`
+                if scan < n && toks[scan].kind == .Ident {
+                    name = toks[scan].text.clone()
+                    if scan + 2 < n && toks[scan + 1].text == "." && toks[scan + 2].kind == .Ident {
+                        name = "${toks[scan].text}.${toks[scan + 2].text}"
+                    }
+                }
+                // Find opening `{` on declaration header (before `;`)
+                let k = scan
+                let open_brace: Option<u64> = .None
+                let limit = std.num.min(n, i + 40)
+                while k < limit {
+                    if toks[k].kind == .LBrace {
+                        open_brace = .Some(k)
+                        break
+                    }
+                    if toks[k].kind == .Semi { break }
+                    k += 1
+                }
+                if !name.is_empty() && open_brace is .Some(ob) {
+                    if brace_map.lookup(ob) is .Some(cb) {
+                        let sl = t.line
+                        let el = toks[cb].line
+                        let key = "$name:$sl"
+                        if !seen.contains(key) {
+                            let _ = seen.insert(move key)
+                            spans.push(SymbolSpan {
+                                name: move name
+                                kind: kw.clone()
+                                signature: line_text_at(lines, sl)
+                                start_line: sl
+                                end_line: el
+                            })
+                        }
+                    }
+                }
+            } else if (kw == "const" || kw == "let" || kw == "var") && i + 2 < n && toks[i + 1].kind == .Ident && toks[i + 2].kind == .Eq {
+                // 2. JS/TS arrow function: `const foo = (...) => { ... }`
+                let name = toks[i + 1].text.clone()
+                let k = i + 3
+                let saw_fat = false
+                let limit = std.num.min(n, i + 28)
+                while k < limit {
+                    if toks[k].kind == .FatArrow { saw_fat = true }
+                    if toks[k].kind == .LBrace && saw_fat {
+                        if brace_map.lookup(k) is .Some(cb) {
+                            let sl = t.line
+                            let el = toks[cb].line
+                            let key = "$name:$sl"
+                            if !seen.contains(key) {
+                                let _ = seen.insert(move key)
+                                spans.push(SymbolSpan {
+                                    name: move name
+                                    kind: "arrow_fn"
+                                    signature: line_text_at(lines, sl)
+                                    start_line: sl
+                                    end_line: el
+                                })
+                            }
+                        }
+                        break
+                    }
+                    if toks[k].kind == .Semi { break }
+                    k += 1
+                }
+            } else if i + 2 < n && toks[i + 1].kind == .LParen {
+                // 3. C++/Java/C#/TS return-type-first method: `RetType name(args) { ... }`
+                let is_control = kw == "if" || kw == "for" || kw == "while" || kw == "switch"
+                    || kw == "catch" || kw == "match" || kw == "return" || kw == "sizeof" || kw == "new"
+                let prev_is_type = i > 0 && toks[i - 1].kind == .Ident && toks[i - 1].line == t.line
+                    && toks[i - 1].text != "return" && toks[i - 1].text != "else" && toks[i - 1].text != "new"
+                if !is_control && prev_is_type {
+                    let k = i + 2
+                    let pd: u64 = 1
+                    while k < n && pd > 0 {
+                        if toks[k].kind == .LParen { pd += 1 }
+                        else if toks[k].kind == .RParen { pd -= 1 }
+                        k += 1
+                    }
+                    // Allow qualifiers (const/override/throws/-> Ret) before `{`
+                    let lim = std.num.min(n, k + 12)
+                    while k < lim && toks[k].kind != .LBrace && toks[k].kind != .Semi && toks[k].kind != .Newline {
+                        k += 1
+                    }
+                    if k < n && toks[k].kind == .LBrace {
+                        if brace_map.lookup(k) is .Some(cb) {
+                            let sl = t.line
+                            let el = toks[cb].line
+                            let key = "${kw}:$sl"
+                            if !seen.contains(key) {
+                                let _ = seen.insert(move key)
+                                spans.push(SymbolSpan {
+                                    name: kw.clone()
+                                    kind: "method"
+                                    signature: line_text_at(lines, sl)
+                                    start_line: sl
+                                    end_line: el
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    spans
+}
+
+priv fn line_indent(line: str) -> u64 {
+    let bytes: [u8] = line
+    let indent: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == ' ' { indent += 1 }
+        else if bytes[i] == '\t' { indent += 4 }
+        else { break }
+    }
+    indent
+}
+
+priv fn extract_python_spans(lines: [str]) -> Vec<SymbolSpan> {
+    let spans: Vec<SymbolSpan> = []
+    let n = lines.len()
+    let i: u64 = 0
+    while i < n {
+        let trimmed = lines[i].trim()
+        let kind = ""
+        let rest = ""
+        if trimmed.starts_with("async def ") {
+            kind = "fn"
+            rest = trimmed[10..trimmed.len()].clone()
+        } else if trimmed.starts_with("def ") {
+            kind = "fn"
+            rest = trimmed[4..trimmed.len()].clone()
+        } else if trimmed.starts_with("class ") {
+            kind = "class"
+            rest = trimmed[6..trimmed.len()].clone()
+        }
+        if !kind.is_empty() {
+            let rbytes: [u8] = rest
+            let ne: u64 = 0
+            while ne < rbytes.len() && is_ident_cont(rbytes[ne]) { ne += 1 }
+            if ne > 0 {
+                let name = rest[0..ne].clone()
+                let base_indent = line_indent(lines[i])
+                // Advance past multi-line signature if needed
+                let sig_end = i
+                while sig_end + 1 < n && !lines[sig_end].trim().ends_with(":") {
+                    sig_end += 1
+                }
+                let end_idx = sig_end
+                let j = sig_end + 1
+                while j < n {
+                    let jt = lines[j].trim()
+                    if jt.is_empty() || jt.starts_with("#") {
+                        j += 1
+                        continue
+                    }
+                    if line_indent(lines[j]) <= base_indent {
+                        break
+                    }
+                    end_idx = j
+                    j += 1
+                }
+                spans.push(SymbolSpan {
+                    name: move name
+                    kind: move kind
+                    signature: trimmed.clone()
+                    start_line: i + 1
+                    end_line: end_idx + 1
+                })
+            }
+        }
+        i += 1
+    }
+    spans
+}
+
+priv fn extract_ruby_spans(lines: [str]) -> Vec<SymbolSpan> {
+    let spans: Vec<SymbolSpan> = []
+    let stack: Vec<(u64, str, str, str)> = []
+    let depth_only: Vec<u64> = []
+    let n = lines.len()
+    for i in 0..n {
+        let trimmed = lines[i].trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        let kind = ""
+        let rest = ""
+        if trimmed.starts_with("def ") { kind = "fn"; rest = trimmed[4..trimmed.len()].clone() }
+        else if trimmed.starts_with("class ") { kind = "class"; rest = trimmed[6..trimmed.len()].clone() }
+        else if trimmed.starts_with("module ") { kind = "module"; rest = trimmed[7..trimmed.len()].clone() }
+
+        if !kind.is_empty() {
+            let rbytes: [u8] = rest
+            let ne: u64 = 0
+            while ne < rbytes.len() && (is_ident_cont(rbytes[ne]) || rbytes[ne] == '.' || rbytes[ne] == '?' || rbytes[ne] == '!') {
+                ne += 1
+            }
+            let name = if ne > 0 { rest[0..ne].clone() } else { "anon" }
+            stack.push((i + 1, move name, move kind, trimmed.clone()))
+            depth_only.push(1)
+        } else if trimmed.starts_with("if ") || trimmed.starts_with("unless ") || trimmed.starts_with("case ")
+            || trimmed.starts_with("while ") || trimmed.starts_with("begin") || trimmed.ends_with(" do")
+            || trimmed.contains(" do |") {
+            depth_only.push(0)
+        } else if trimmed == "end" || trimmed.starts_with("end ") || trimmed.starts_with("end;") {
+            if (try depth_only.pop()).ok() is .Some(tag) {
+                if tag == 1 {
+                    if (try stack.pop()).ok() is .Some(entry) {
+                        spans.push(SymbolSpan {
+                            name: entry.1
+                            kind: entry.2
+                            signature: entry.3
+                            start_line: entry.0
+                            end_line: i + 1
+                        })
+                    }
+                }
+            }
+        }
+    }
+    spans.sort_by { a, b => a.start_line.cmp(b.start_line) }
+    spans
+}
+
+/// Extracts polyglot symbol spans (zero regexes) for code skeletonization and Serena `ListSymbols`.
+pub fn extract_symbol_spans(src: str) -> Vec<SymbolSpan> {
+    let lines = src.lines()
+    if lines.is_empty() { return [] }
+    match detect_lexical_grammar(src) {
+        .Brace => extract_brace_spans(src, lines)
+        .PythonIndent => extract_python_spans(lines)
+        .RubyEnd => extract_ruby_spans(lines)
+        .Unknown => []
+    }
+}
+
+/// Serena-style surgical single-symbol body reader (`ReadSymbol`).
+pub fn read_symbol_body(src: str, symbol_name: str) -> Option<SymbolBody> {
+    let target = symbol_name.trim()
+    if target.is_empty() { return .None }
+    let spans = extract_symbol_spans(src)
+    let lines = src.lines()
+    for sp in spans {
+        if sp.name == target || sp.name.ends_with(".$target") || sp.name.ends_with("::$target") {
+            let l0 = sp.start_line.saturating_sub(1)
+            let l1 = std.num.min(sp.end_line, lines.len())
+            let body_lines: Vec<str> = []
+            for li in l0..l1 {
+                body_lines.push(lines[li].clone())
+            }
+            return .Some(SymbolBody {
+                span: sp.clone()
+                body: std.text.join(body_lines, "\n")
+            })
+        }
+    }
+    .None
+}
+
+priv fn is_path_byte(b: u8) -> bool {
+    bloodycontext.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.' || b == '/'
+}
+
+priv fn is_canonical_root_file(tok: str) -> bool {
+    tok == "Cargo.toml" || tok == "Cargo.lock" || tok == "package.json" || tok == "package.blood"
+        || tok == "workspace.blood" || tok == "AGENTS.md" || tok == "CLAUDE.md" || tok == "GEMINI.md"
+        || tok == "QWEN.md" || tok == "README.md" || tok == "Makefile" || tok == "justfile"
+        || tok == "Dockerfile" || tok == "go.mod" || tok == "pyproject.toml" || tok == "tsconfig.json"
+        || tok == ".cursorrules" || tok == "copilot-instructions.md"
+}
+
+/// O(n) zero-regex file path extractor (captures nested `dir/file.ext` & canonical root files, skipping URLs).
+pub fn extract_file_paths(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && !is_path_byte(bytes[i]) { i += 1 }
+        let start = i
+        while i < n && is_path_byte(bytes[i]) { i += 1 }
+        if i > start {
+            // Skip URLs (`http://`, `https://`, `artifact://`) using raw `[u8]` indexing (100% UTF-8 safe!).
+            let is_url = (start >= 1 && bytes[start - 1] == ':' && start + 1 < i && bytes[start] == '/' && bytes[start + 1] == '/')
+                || (start >= 3 && bytes[start - 3] == ':' && bytes[start - 2] == '/' && bytes[start - 1] == '/')
+            if !is_url {
+                let raw = text[start..i].clone()
+                // Trim leading/trailing dots/slashes
+                let s0: u64 = 0
+                let e0 = raw.len()
+                let rb: [u8] = raw
+                while s0 < e0 && (rb[s0] == '.' || rb[s0] == '/') { s0 += 1 }
+                while e0 > s0 && (rb[e0 - 1] == '.' || rb[e0 - 1] == '/') { e0 -= 1 }
+                if e0 > s0 {
+                    let cand = raw[s0..e0].clone()
+                    let keep = is_canonical_root_file(cand)
+                    if !keep && cand.contains("/") && cand.contains(".") {
+                        // Validate 1..=8 alnum extension with >= 1 alpha
+                        let dot_pos = cand.len()
+                        let cb: [u8] = cand
+                        let k = cb.len()
+                        while k > 0 {
+                            k -= 1
+                            if cb[k] == '.' { dot_pos = k; break }
+                            if cb[k] == '/' { break }
+                        }
+                        if dot_pos < cb.len() {
+                            let ext_len = cb.len() - dot_pos - 1
+                            if ext_len >= 1 && ext_len <= 8 {
+                                let has_alpha = false
+                                let all_alnum = true
+                                for ei in (dot_pos + 1)..cb.len() {
+                                    if bloodycontext.is_ascii_alpha(cb[ei]) { has_alpha = true }
+                                    if !bloodycontext.is_ascii_alnum(cb[ei]) { all_alnum = false }
+                                }
+                                if has_alpha && all_alnum { keep = true }
+                            }
+                        }
+                    }
+                    if keep && !seen.contains(cand) {
+                        let _ = seen.insert(cand.clone())
+                        out.push(move cand)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Extracts distinctive code identifiers (`snake_case` / `CamelCase`, len >= 4, capped at 256).
+pub fn extract_code_identifiers(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n && out.len() < 256 {
+        while i < n && !is_ident_start(bytes[i]) { i += 1 }
+        let start = i
+        while i < n && is_ident_cont(bytes[i]) { i += 1 }
+        let len = i - start
+        if len >= 4 && len <= 64 {
+            let has_under = false
+            let has_upper = false
+            let has_lower = false
+            for j in start..i {
+                let b = bytes[j]
+                if b == '_' { has_under = true }
+                else if b >= 'A' && b <= 'Z' { has_upper = true }
+                else if b >= 'a' && b <= 'z' { has_lower = true }
+            }
+            if has_under || (has_upper && has_lower) {
+                let id = text[start..i].clone()
+                if !seen.contains(id) {
+                    let _ = seen.insert(id.clone())
+                    out.push(move id)
+                }
+            }
+        }
+    }
+    out
+}
+
+test "lexer: polyglot FSM handles Rust lifetimes/raw strings, Go receivers, Python, Ruby, and paths" {
+    let rust_src = """
+    pub fn verify<'a>(raw: &'a str) -> bool {
+        let _s = r"hello { not a brace }"
+        let _r = r#"also { not a brace }"#
+        'outer: loop { break }
+        !raw.is_empty()
+    }
+    """
+    assert detect_lexical_grammar(rust_src) == .Brace
+    let spans = extract_symbol_spans(rust_src)
+    assert spans.len() == 1 && spans[0].name == "verify"
+    assert read_symbol_body(rust_src, "verify") is .Some(sb) && sb.body.contains("verify")
+
+    let py_src = "def compute_tax(x):\n    return x * 2\n\nclass Ledger:\n    pass\n"
+    assert detect_lexical_grammar(py_src) == .PythonIndent
+    let py_spans = extract_symbol_spans(py_src)
+    assert py_spans.len() == 2 && py_spans[0].name == "compute_tax" && py_spans[1].name == "Ledger"
+
+    let rb_src = "class Auth\n  def check(x)\n    x > 0\n  end\nend\n"
+    assert detect_lexical_grammar(rb_src) == .RubyEnd
+    assert extract_symbol_spans(rb_src).len() == 2
+
+    let paths = extract_file_paths("See src/auth/jwt.rs and Cargo.toml (not https://example.com/a.rs)")
+    assert paths.contains("src/auth/jwt.rs") && paths.contains("Cargo.toml")
+    assert !paths.contains("example.com/a.rs")
+}

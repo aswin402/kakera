@@ -1,0 +1,7 @@
+namespace bloodycontext
+
+pub const VERSION: str = "0.1.0"
+
+test "workspace core boots" {
+    assert VERSION == "0.1.0"
+}

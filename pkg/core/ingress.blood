@@ -1,0 +1,318 @@
+namespace bloodycontext
+
+/// Layer 0d: UTF-8/Scalar-Safe Sanitizer + Live-Zone ContentRouter + Ingress Spill Gate.
+/// Eliminates UTF-8 slicing crashes (Bug A4) and single-turn Catch-22 overflow (Bug C4).
+pub struct IngressGate {
+    priv bytes_per_token: f64
+    priv observed_densities: Vec<f64>
+    priv zstd_scratch: bloodycontext.info.ZstdScratch
+}
+
+pub fn IngressGate.new() -> IngressGate {
+    IngressGate {
+        bytes_per_token: 3.6
+        observed_densities: Vec.with_capacity(64)
+        zstd_scratch: bloodycontext.info.ZstdScratch.new()
+    }
+}
+
+pub fn IngressGate.bytes_per_token(g: IngressGate) -> f64 {
+    g.bytes_per_token
+}
+
+pub fn IngressGate.update_bytes_per_token(mut g: IngressGate, calibrated: f64) {
+    if std.f64.is_finite(calibrated) && calibrated > 0.5 && calibrated < 12.0 {
+        g.bytes_per_token = calibrated
+    }
+}
+
+pub fn IngressGate.estimate_tokens(g: IngressGate, text: str) -> u64 {
+    if text.is_empty() { return 1 }
+    std.num.max(std.f64.ceil(text.len().to_f64() / g.bytes_per_token).to_u64(), 1)
+}
+
+/// Strips ASCII/C0 control bytes (preserving `\n`, `\r`, `\t`) with zero-alloc fast path on clean text.
+pub fn sanitize_utf8(raw: str) -> str {
+    let bytes: [u8] = raw
+    let clean = for i in 0..bytes.len() {
+        let b = bytes[i]
+        if (b < 0x20 && b != '\n' && b != '\r' && b != '\t') || b == 0x7F {
+            break false
+        }
+    } else {
+        true
+    }
+    if clean { return raw.clone() }
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if (b >= 0x20 && b != 0x7F) || b == '\n' || b == '\r' || b == '\t' {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(out.view_of()) }
+}
+
+/// UTF-8 character-boundary-safe head+tail preview extractor (never splits multi-byte emoji or CJK!).
+pub fn safe_head_tail_preview(text: str, head_chars: u64, tail_chars: u64) -> (str, str) {
+    let offsets: Vec<u64> = []
+    let at: u64 = 0
+    let n = text.len()
+    while at < n {
+        offsets.push(at)
+        let dec = std.text.decode_char_bounded(text, at, n)
+        at += std.num.max(dec.len, 1)
+    }
+    let total = offsets.len()
+    if total <= head_chars + tail_chars {
+        return (text.clone(), "")
+    }
+    let head_end = if head_chars < total { offsets[head_chars] } else { n }
+    let tail_start = offsets[total - tail_chars]
+    (text[0..head_end].clone(), text[tail_start..n].clone())
+}
+
+/// Deterministically extracts buried mid-log compiler errors, stack traces, and assertions.
+pub fn extract_diagnostic_lines(text: str, max_lines: u64) -> Vec<str> {
+    let found: Vec<str> = []
+    if max_lines == 0 { return found }
+    let at: u64 = 0
+    let line_no: u64 = 0
+    while at < text.len() {
+        let s0 = at
+        let e0 = std.bytes.next_line(text, mut at)
+        line_no += 1
+        let trimmed = text[s0..e0].trim()
+        if trimmed.is_empty() { continue }
+        let lower = std.text.ascii_lower_str(trimmed)
+        if bloodycontext.transform.is_diagnostic_line_lower(lower) {
+            let (head, _) = safe_head_tail_preview(trimmed, 160, 0)
+            found.push("L$line_no: $head")
+            if found.len() >= max_lines { break }
+        }
+    }
+    found
+}
+
+pub fn IngressGate.build_stub_meta(
+    g: IngressGate,
+    kind: str,
+    resource: Option<str>,
+    ssa_version: Option<SsaVersion>,
+    sanitized: str,
+    density_rho: f64,
+    extracted_symbols: Vec<str>,
+) -> StubMeta {
+    let line_count = sanitized.lines().len()
+    let extracted_errors = extract_diagnostic_lines(sanitized, 6)
+    let (preview_head, preview_tail) = safe_head_tail_preview(sanitized, 180, 140)
+    let syms: Vec<str> = []
+    let cap = std.num.min(extracted_symbols.len(), 12)
+    for i in 0..cap { syms.push(extracted_symbols[i].clone()) }
+    StubMeta {
+        kind: kind.clone()
+        resource: resource.clone()
+        ssa_version
+        raw_bytes: sanitized.len()
+        line_count
+        density_rho
+        extracted_symbols: move syms
+        extracted_errors: move extracted_errors
+        preview_head: move preview_head
+        preview_tail: move preview_tail
+    }
+}
+
+pub fn IngressGate.median_density(g: IngressGate) -> f64 {
+    if g.observed_densities.is_empty() { return 0.25 }
+    let sorted = g.observed_densities.clone()
+    std.perf.stats.sort_f64(mut sorted)
+    std.perf.stats.median_sorted(sorted)
+}
+
+/// Request envelope for `IngressGate.evaluate` (clean typed struct instead of 18 positional args!).
+pub struct IngressRequest {
+    pub hash: ArtifactHash
+    pub kind: str
+    pub resource: Option<str>
+    pub ssa_version: Option<SsaVersion>
+    pub raw_text: str
+    pub extracted_symbols: Vec<str>
+    pub current_tokens: u64
+    pub effective_window: u64
+    pub usable_window: u64
+    pub min_cache_prefix_tokens: u64 = 0
+    pub meter_prefix_floor_guard: bool = false
+    pub is_direct_resource_read: bool
+    pub flags: StorageFlags
+    pub query_terms: Set<str>
+    pub active_symbols: Set<str>
+    pub forward_ref_keys: Map<str, u64>
+    pub fidelity_multiplier: f64
+}
+
+pub struct IngressResult {
+    pub outcome: Outcome
+    pub density_rho: f64
+    pub raw_bytes: u64
+    pub schema_keys: Vec<str>
+}
+
+pub fn IngressGate.evaluate(mut g: IngressGate, req: IngressRequest) -> IngressResult {
+    let sanitized = sanitize_utf8(req.raw_text)
+    let raw_bytes = sanitized.len()
+    let density_rho = bloodycontext.info.intrinsic_density_with_scratch(sanitized, mut g.zstd_scratch)
+    let token_count = g.estimate_tokens(sanitized)
+
+    let med_rho = g.median_density()
+    if raw_bytes >= 128 {
+        if g.observed_densities.len() >= 64 {
+            // Shift out oldest density sample.
+            let next: Vec<f64> = Vec.with_capacity(64)
+            for i in 1..g.observed_densities.len() {
+                next.push(g.observed_densities[i])
+            }
+            g.observed_densities = move next
+        }
+        g.observed_densities.push(density_rho)
+    }
+
+    let remaining_usable = req.usable_window.saturating_sub(req.current_tokens)
+    let hard_single_cap = std.num.max(remaining_usable / 2, 512)
+    let eff_single_cap = (req.effective_window * 2) / 5
+
+    // 1. Live-zone structural crushing BEFORE the turn enters frozen KV prefix!
+    // METER Prefix-Floor Guard (v2): on prefix-cached frontier models (`usable_window >= 65_536`),
+    // while building the initial prefix below `min_cache_prefix_tokens` (e.g. 1024 on Anthropic/OpenAI/Qwen),
+    // keep moderate payloads (`<= 1_800` tokens) verbatim so the prompt crosses the provider KV-cache
+    // activation floor immediately — unlocking 90% cache-read discounts from the very next turn while
+    // STILL aggressively crushing massive floods (> 1_800 tokens) and everything on tight/uncached models!
+    let below_cache_floor = req.meter_prefix_floor_guard
+        && req.min_cache_prefix_tokens > 0
+        && req.current_tokens < req.min_cache_prefix_tokens
+        && token_count <= 1_800
+        && req.usable_window >= 65_536
+    if req.flags.structural_crushing && !below_cache_floor {
+        let endogenous_target = std.num.clamp(req.effective_window / 8, 256, 2_048)
+        let crush_ctx = bloodycontext.transform.CrushContext {
+            hash: req.hash.clone()
+            tool_name: req.kind.clone()
+            query_terms: req.query_terms.clone()
+            active_symbols: req.active_symbols.clone()
+            forward_ref_keys: req.forward_ref_keys.clone()
+            bytes_per_token: g.bytes_per_token
+            target_tokens: endogenous_target
+            fidelity_multiplier: req.fidelity_multiplier
+            is_direct_resource_read: req.is_direct_resource_read
+            density_rho: if req.flags.density_log_budget { .Some(density_rho) } else { .None }
+        }
+        if bloodycontext.transform.route_and_crush(sanitized, crush_ctx) is .Some(crushed) {
+            if !req.flags.ingress_spill
+                || (crushed.crushed_tokens <= hard_single_cap && crushed.crushed_tokens <= eff_single_cap) {
+                return IngressResult {
+                    outcome: Outcome.Crushed {
+                        hash: req.hash.clone()
+                        body: move crushed.body
+                        content_kind: crushed.kind
+                        ssa_version: req.ssa_version
+                        raw_bytes
+                        original_tokens: token_count
+                        token_count: crushed.crushed_tokens
+                        preserved_signals: crushed.preserved_signals
+                        lossless: crushed.lossless
+                    }
+                    density_rho
+                    raw_bytes
+                    schema_keys: move crushed.schema_keys
+                }
+            }
+        }
+    }
+
+    if !req.flags.ingress_spill {
+        return IngressResult {
+            outcome: Outcome.Full {
+                hash: req.hash.clone()
+                body: move sanitized
+                ssa_version: req.ssa_version
+                raw_bytes
+                token_count
+            }
+            density_rho
+            raw_bytes
+            schema_keys: []
+        }
+    }
+
+    // 2. Boilerplate flood & single-turn Catch-22 guard.
+    let size_frac_eff = token_count.to_f64() / std.num.max(req.effective_window, 1).to_f64()
+    let is_rep_dump = density_rho < std.f64.clamp(med_rho * 0.60, 0.04, 0.14) && sanitized.lines().len() >= 80
+    let should_spill = token_count > hard_single_cap
+        || token_count > eff_single_cap
+        || (!req.is_direct_resource_read && size_frac_eff > 0.16 && is_rep_dump)
+        || (req.is_direct_resource_read && size_frac_eff > 0.35 && is_rep_dump)
+
+    if should_spill {
+        let meta = g.build_stub_meta(
+            req.kind, req.resource, req.ssa_version, sanitized, density_rho, req.extracted_symbols
+        )
+        let rendered = meta.render(req.hash, StubStatus.IngressSpilled)
+        let stub_tokens = g.estimate_tokens(rendered)
+        IngressResult {
+            outcome: Outcome.Stub {
+                hash: req.hash.clone()
+                meta: move meta
+                status: StubStatus.IngressSpilled
+                token_count: stub_tokens
+            }
+            density_rho
+            raw_bytes
+            schema_keys: []
+        }
+    } else {
+        IngressResult {
+            outcome: Outcome.Full {
+                hash: req.hash.clone()
+                body: move sanitized
+                ssa_version: req.ssa_version
+                raw_bytes
+                token_count
+            }
+            density_rho
+            raw_bytes
+            schema_keys: []
+        }
+    }
+}
+
+test "ingress: UTF-8 emoji boundary safety and Catch-22 spill guard" {
+    let emoji_text = "🚀🔥✅ alpha\x00\x07beta 世界你好 — end 🎯"
+    let clean = sanitize_utf8(emoji_text)
+    assert !clean.contains("\x00") && clean.contains("🚀🔥✅") && clean.contains("世界你好")
+    let (h, t) = safe_head_tail_preview(clean, 5, 4)
+    assert !h.is_empty() && !t.is_empty()
+
+    let gate = IngressGate.new()
+    let giant = ""
+    for i in 0..400 {
+        giant.push("plain prose line number $i with random filler words alpha beta gamma delta\n")
+    }
+    let res = gate.evaluate(IngressRequest {
+        hash: bloodycontext.ledger.hash_str(giant)
+        kind: "read_dump"
+        resource: .None
+        ssa_version: .None
+        raw_text: move giant
+        extracted_symbols: []
+        current_tokens: 1000
+        effective_window: 4096
+        usable_window: 8192
+        is_direct_resource_read: false
+        flags: StorageFlags {}
+        query_terms: Set.new()
+        active_symbols: Set.new()
+        forward_ref_keys: Map.new()
+        fidelity_multiplier: 1.0
+    })
+    assert res.outcome is .Stub { status: .IngressSpilled, .. }
+}

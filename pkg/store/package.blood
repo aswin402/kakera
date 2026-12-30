@@ -1,0 +1,8 @@
+Package {
+    name: "bloodycontext.store"
+    version: "0.0.1"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "bloodycontext", source: .Path { path: "../core" }, caps: [] }
+    ]
+}

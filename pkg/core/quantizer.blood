@@ -1,0 +1,374 @@
+namespace bloodycontext.info
+
+// Compact Zero-LLM Vector Quantization & Bit-Parallel Signatures:
+//   - `FeatureInterner` with compaction/erasure scrub (fixes Bug #8 interner residue!)
+//   - `ZeroFnBitSignature` (`[u64; 4]` = 256-bit zero-FN filter + bit-parallel AND+POPCNT via `std.u64.popcount`)
+//   - 3-Round Full-Width 64-D Walsh-Hadamard Transform (FWHT) + RaBitQ renormalization
+//   - Analytical Finite-D Beta Lloyd-Max `QuantizedB4` (`[u8; 32]`) & `QuantizedB2` (`[u8; 16]`)
+//   - Genuine cold-tier `demote_to_b2` (drops sparse floats, halves vector RAM — fixes Bug #9!)
+
+// ============================================================================
+// 1. FeatureInterner (Compactable & Erasure-Safe — Bug #8 Fix!)
+// ============================================================================
+
+pub struct FeatureInterner {
+    priv str_to_id: Map<str, u32>
+    priv id_to_str: Vec<Option<str>>
+    pub active_count: u64
+}
+
+pub fn FeatureInterner.new() -> FeatureInterner {
+    FeatureInterner {
+        str_to_id: Map.new()
+        id_to_str: []
+        active_count: 0
+    }
+}
+
+pub fn FeatureInterner.intern(mut fi: FeatureInterner, feat: str) -> u32 {
+    match fi.str_to_id.lookup(feat) {
+        .Some(id) => id
+        .None => {
+            let id = fi.id_to_str.len().to_u32()
+            fi.id_to_str.push(.Some(feat.clone()))
+            fi.str_to_id.insert(feat.clone(), id)
+            fi.active_count += 1
+            id
+        }
+    }
+}
+
+pub fn FeatureInterner.lookup_id(fi: FeatureInterner, feat: str) -> Option<u32> {
+    fi.str_to_id.lookup(feat)
+}
+
+pub fn FeatureInterner.resolve(fi: FeatureInterner, id: u32) -> Option<str> {
+    let idx = id.to_u64()
+    if idx < fi.id_to_str.len() {
+        fi.id_to_str[idx].clone()
+    } else {
+        .None
+    }
+}
+
+/// Removes every interned string containing `needle_lower` so zero sensitive tokens survive erasure!
+pub fn FeatureInterner.purge_matching(mut fi: FeatureInterner, needle_lower: str) -> u64 {
+    if needle_lower.is_empty() { return 0 }
+    let removed: u64 = 0
+    let drop_keys: Vec<str> = []
+    for k in fi.str_to_id.keys_view() {
+        if std.text.ascii_lower_str(k).contains(needle_lower) {
+            drop_keys.push(k.clone())
+        }
+    }
+    for k in move drop_keys {
+        if fi.str_to_id.remove(k) is .Some(id) {
+            let idx = id.to_u64()
+            if idx < fi.id_to_str.len() {
+                fi.id_to_str[idx] = .None
+            }
+            fi.active_count = fi.active_count.saturating_sub(1)
+            removed += 1
+        }
+    }
+    removed
+}
+
+// ============================================================================
+// 2. ZeroFnBitSignature ([u64; 4] = 256-Bit Bit-Parallel AND + POPCNT)
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub struct ZeroFnBitSignature {
+    pub words: [u64; 4]
+}
+
+pub fn ZeroFnBitSignature.empty() -> ZeroFnBitSignature {
+    ZeroFnBitSignature { words: [0, 0, 0, 0] }
+}
+
+pub fn ZeroFnBitSignature.set_bit(mut sig: ZeroFnBitSignature, bit: u64) {
+    let b = bit & 255
+    let w = b >> 6
+    let shift = b & 63
+    sig.words[w] = sig.words[w] | (1 << shift)
+}
+
+pub fn ZeroFnBitSignature.from_terms(terms: [str]) -> ZeroFnBitSignature {
+    let sig = ZeroFnBitSignature.empty()
+    for t in terms {
+        let h1 = std.hash.fnv1a(t)
+        let h2 = std.hash.mix64(h1 ^ 0x517CC1B727220A95)
+        sig.set_bit(h1 & 255)
+        sig.set_bit(h2 & 255)
+    }
+    sig
+}
+
+pub fn ZeroFnBitSignature.from_feature_ids(ids: [u32]) -> ZeroFnBitSignature {
+    let sig = ZeroFnBitSignature.empty()
+    for id in ids {
+        let h1 = std.hash.mix64(id.to_u64() ^ 0x9E3779B97F4A7C15)
+        let h2 = std.hash.mix64(h1 ^ 0xBF58476D1CE4E5B9)
+        sig.set_bit(h1 & 255)
+        sig.set_bit(h2 & 255)
+    }
+    sig
+}
+
+pub fn ZeroFnBitSignature.union(a: ZeroFnBitSignature, b: ZeroFnBitSignature) -> ZeroFnBitSignature {
+    ZeroFnBitSignature {
+        words: [
+            a.words[0] | b.words[0],
+            a.words[1] | b.words[1],
+            a.words[2] | b.words[2],
+            a.words[3] | b.words[3],
+        ]
+    }
+}
+
+/// Bit-parallel POPCNT overlap using native `std.u64.popcount`.
+pub fn ZeroFnBitSignature.overlap_bits(a: ZeroFnBitSignature, b: ZeroFnBitSignature) -> u64 {
+    std.u64.popcount(a.words[0] & b.words[0])
+        + std.u64.popcount(a.words[1] & b.words[1])
+        + std.u64.popcount(a.words[2] & b.words[2])
+        + std.u64.popcount(a.words[3] & b.words[3])
+}
+
+pub fn ZeroFnBitSignature.popcount(a: ZeroFnBitSignature) -> u64 {
+    std.u64.popcount(a.words[0]) + std.u64.popcount(a.words[1])
+        + std.u64.popcount(a.words[2]) + std.u64.popcount(a.words[3])
+}
+
+/// Zero-false-negative inclusion test: true if every bit set in `query` is present in `doc`.
+pub fn ZeroFnBitSignature.contains_all(doc: ZeroFnBitSignature, query: ZeroFnBitSignature) -> bool {
+    (doc.words[0] & query.words[0]) == query.words[0]
+        && (doc.words[1] & query.words[1]) == query.words[1]
+        && (doc.words[2] & query.words[2]) == query.words[2]
+        && (doc.words[3] & query.words[3]) == query.words[3]
+}
+
+pub fn ZeroFnBitSignature.jaccard(a: ZeroFnBitSignature, b: ZeroFnBitSignature) -> f64 {
+    let inter = ZeroFnBitSignature.overlap_bits(a, b)
+    if inter == 0 { return 0.0 }
+    let uni = std.u64.popcount(a.words[0] | b.words[0])
+        + std.u64.popcount(a.words[1] | b.words[1])
+        + std.u64.popcount(a.words[2] | b.words[2])
+        + std.u64.popcount(a.words[3] | b.words[3])
+    inter.to_f64() / std.f64.max(uni.to_f64(), 1.0)
+}
+
+// ============================================================================
+// 3. 3-Round 64-D FWHT + Analytical Beta Lloyd-Max b4/b2 + RaBitQ
+// ============================================================================
+
+// Analytical Lloyd-Max 4-bit (16-level) centroids scaled by 1/sqrt(64) = 0.125 for S^63 unit sphere.
+// Standard N(0,1) Lloyd-Max 16 centroids * 0.125:
+const B4_CENTROIDS: [f64; 16] = [
+    -0.3416, -0.2586, -0.2020, -0.1580,
+    -0.1202, -0.0861, -0.0542, -0.0160,
+     0.0160,  0.0542,  0.0861,  0.1202,
+     0.1580,  0.2020,  0.2586,  0.3416,
+]
+
+// Analytical Lloyd-Max 2-bit (4-level) centroids for N(0, 1/64): +/- 1.5104 * 0.125, +/- 0.4528 * 0.125.
+const B2_CENTROIDS: [f64; 4] = [-0.1888, -0.0566, 0.0566, 0.1888]
+
+/// In-place 64-point orthonormal Walsh-Hadamard Transform (`H_64 / 8`).
+pub fn fwht_64(mut v: [f64; 64]) {
+    let h: u64 = 1
+    while h < 64 {
+        let i: u64 = 0
+        while i < 64 {
+            for j in i..(i + h) {
+                let x = v[j]
+                let y = v[j + h]
+                v[j] = x + y
+                v[j + h] = x - y
+            }
+            i += h * 2
+        }
+        h *= 2
+    }
+    let scale = 0.125 // 1 / sqrt(64)
+    for i in 0..64 { v[i] *= scale }
+}
+
+/// 3-Round randomized Rademacher sign-flip + orthonormal FWHT rotation (exact inner-product isometry!).
+pub fn rotate_fwht_3round(input: [f64; 64]) -> [f64; 64] {
+    let v = input
+    let round_seeds: [u64; 3] = [0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9, 0x94D049BB133111EB]
+    for r in 0..3 {
+        let bits = std.rand.splitmix_word(round_seeds[r], r + 1)
+        for i in 0..64 {
+            if ((bits >> i) & 1) != 0 {
+                v[i] = -v[i]
+            }
+        }
+        fwht_64(mut v)
+    }
+    v
+}
+
+/// Projects sparse `(feature_id, weight)` into a 64-D unit-normalized CountSketch vector.
+pub fn sketch_sparse_64(features: [(u32, f64)]) -> ([f64; 64], f64) {
+    let v: [f64; 64] = [0.0; 64]
+    for (fid, w) in features {
+        let h = std.hash.mix64(fid.to_u64() ^ 0xD1B54A32D192ED03)
+        let bucket = h & 63
+        let sign = if ((h >> 6) & 1) == 0 { 1.0 } else { -1.0 }
+        v[bucket] += sign * w
+    }
+    let sq: f64 = 0.0
+    for i in 0..64 { sq += v[i] * v[i] }
+    let norm = std.f64.sqrt(sq)
+    if norm > 1e-12 {
+        for i in 0..64 { v[i] /= norm }
+    }
+    (v, norm)
+}
+
+@derive(Copy, Eq, Show)
+pub struct QuantizedB4 {
+    pub packed: [u8; 32]
+    pub norm: f64
+    pub rabitq_corr: f64
+}
+
+@derive(Copy, Eq, Show)
+pub struct QuantizedB2 {
+    pub packed: [u8; 16]
+    pub norm: f64
+    pub rabitq_corr: f64
+}
+
+priv fn quantize_scalar_b4(x: f64) -> u8 {
+    let best: u64 = 0
+    let best_d = std.f64.abs(x - B4_CENTROIDS[0])
+    for k in 1..16 {
+        let d = std.f64.abs(x - B4_CENTROIDS[k])
+        if d < best_d {
+            best_d = d
+            best = k
+        }
+    }
+    best.to_u8()
+}
+
+priv fn quantize_scalar_b2(x: f64) -> u8 {
+    if x < -0.1227 { 0 } else if x < 0.0 { 1 } else if x < 0.1227 { 2 } else { 3 }
+}
+
+/// Encodes a unit-sphere 64-D vector with 3-round FWHT + Lloyd-Max b4 + RaBitQ renormalization.
+pub fn encode_b4(unit_vec: [f64; 64], norm: f64) -> QuantizedB4 {
+    let rot = rotate_fwht_3round(unit_vec)
+    let packed: [u8; 32] = [0; 32]
+    let dot_rx: f64 = 0.0
+    let hat_sq: f64 = 0.0
+    for i in 0..32 {
+        let lo = quantize_scalar_b4(rot[2 * i])
+        let hi = quantize_scalar_b4(rot[2 * i + 1])
+        packed[i] = (lo & 0x0F) | ((hi & 0x0F) << 4)
+        let c0 = B4_CENTROIDS[lo.to_u64()]
+        let c1 = B4_CENTROIDS[hi.to_u64()]
+        dot_rx += rot[2 * i] * c0 + rot[2 * i + 1] * c1
+        hat_sq += c0 * c0 + c1 * c1
+    }
+    // RaBitQ unbiased scale factor: 1 / <x_rot, x_hat / ||x_hat||>.
+    let hat_norm = std.f64.sqrt(std.f64.max(hat_sq, 1e-12))
+    let corr = if dot_rx > 1e-9 { hat_norm / dot_rx } else { 1.0 }
+    QuantizedB4 { packed, norm, rabitq_corr: std.f64.clamp(corr, 0.5, 2.0) }
+}
+
+/// Demotes a warm `QuantizedB4` (32B) into a cold `QuantizedB2` (16B) directly without storing raw floats!
+pub fn demote_to_b2(q4: QuantizedB4) -> QuantizedB2 {
+    let packed: [u8; 16] = [0; 16]
+    let dot_rx: f64 = 0.0
+    let hat_sq: f64 = 0.0
+    for i in 0..16 {
+        let b_byte: u8 = 0
+        for sub in 0..4 {
+            let idx64 = i * 4 + sub
+            let byte4 = q4.packed[idx64 / 2]
+            let nib = if (idx64 & 1) == 0 { byte4 & 0x0F } else { (byte4 >> 4) & 0x0F }
+            let val = B4_CENTROIDS[nib.to_u64()]
+            let q2 = quantize_scalar_b2(val)
+            b_byte = b_byte | ((q2 & 0x03) << (sub * 2).to_u8())
+            let c2 = B2_CENTROIDS[q2.to_u64()]
+            dot_rx += val * c2
+            hat_sq += c2 * c2
+        }
+        packed[i] = b_byte
+    }
+    let hat_norm = std.f64.sqrt(std.f64.max(hat_sq, 1e-12))
+    let corr = if dot_rx > 1e-9 { hat_norm / dot_rx } else { 1.0 }
+    QuantizedB2 { packed, norm: q4.norm, rabitq_corr: std.f64.clamp(corr, 0.5, 2.5) }
+}
+
+/// Asymmetric cosine similarity between pre-rotated query vector `q_rot` and packed `QuantizedB4`.
+pub fn cosine_b4(q_rot: [f64; 64], doc: QuantizedB4) -> f64 {
+    if doc.norm <= 1e-12 { return 0.0 }
+    let dot: f64 = 0.0
+    let hat_sq: f64 = 0.0
+    for i in 0..32 {
+        let byte = doc.packed[i]
+        let c0 = B4_CENTROIDS[(byte & 0x0F).to_u64()]
+        let c1 = B4_CENTROIDS[((byte >> 4) & 0x0F).to_u64()]
+        dot += q_rot[2 * i] * c0 + q_rot[2 * i + 1] * c1
+        hat_sq += c0 * c0 + c1 * c1
+    }
+    let hat_norm = std.f64.sqrt(std.f64.max(hat_sq, 1e-12))
+    std.f64.clamp((dot / hat_norm) * doc.rabitq_corr, -1.0, 1.0)
+}
+
+/// Asymmetric cosine similarity between pre-rotated query vector `q_rot` and cold-tier `QuantizedB2`.
+pub fn cosine_b2(q_rot: [f64; 64], doc: QuantizedB2) -> f64 {
+    if doc.norm <= 1e-12 { return 0.0 }
+    let dot: f64 = 0.0
+    let hat_sq: f64 = 0.0
+    for i in 0..16 {
+        let byte = doc.packed[i]
+        for sub in 0..4 {
+            let code = ((byte >> (sub * 2).to_u8()) & 0x03).to_u64()
+            let c = B2_CENTROIDS[code]
+            dot += q_rot[i * 4 + sub] * c
+            hat_sq += c * c
+        }
+    }
+    let hat_norm = std.f64.sqrt(std.f64.max(hat_sq, 1e-12))
+    std.f64.clamp((dot / hat_norm) * doc.rabitq_corr, -1.0, 1.0)
+}
+
+/// Finite-D spherical-cap noise floor `sqrt(2 ln(k) / D)` separating genuine hits from random inner products.
+pub fn spherical_cap_noise_floor(dim: u64, candidate_count: u64) -> f64 {
+    let d = std.f64.max(dim.to_f64(), 1.0)
+    let k = std.f64.max(candidate_count.to_f64(), 2.0)
+    std.f64.clamp(std.f64.sqrt(2.0 * std.f64.ln(k) / d), 0.05, 0.95)
+}
+
+test "quantizer: FeatureInterner scrub, ZeroFnBitSignature popcount, 3-round FWHT + b4/b2 RaBitQ" {
+    let fi = FeatureInterner.new()
+    let id1 = fi.intern("jwt_verify")
+    let id2 = fi.intern("secret_token_xyz")
+    assert fi.lookup_id("jwt_verify") == .Some(id1)
+    assert fi.purge_matching("secret_token") == 1
+    assert fi.lookup_id("secret_token_xyz") is .None && fi.resolve(id2) is .None
+
+    let sig_doc = ZeroFnBitSignature.from_terms(["jwt", "ed25519", "verify", "expiry"])
+    let sig_q = ZeroFnBitSignature.from_terms(["jwt", "verify"])
+    let sig_other = ZeroFnBitSignature.from_terms(["postgres", "vacuum"])
+    assert sig_doc.contains_all(sig_q)
+    assert ZeroFnBitSignature.overlap_bits(sig_doc, sig_q) > ZeroFnBitSignature.overlap_bits(sig_doc, sig_other)
+
+    let (va, na) = sketch_sparse_64([(1, 2.0), (2, 1.5), (3, 1.0)])
+    let (vb, nb) = sketch_sparse_64([(1, 2.0), (2, 1.5), (4, 0.5)])
+    let (vc, nc) = sketch_sparse_64([(20, 2.0), (21, 1.5), (22, 1.0)])
+    let q_rot = rotate_fwht_3round(va)
+    let qb4 = encode_b4(vb, nb)
+    let qc4 = encode_b4(vc, nc)
+    let qb2 = demote_to_b2(qb4)
+    let qc2 = demote_to_b2(qc4)
+    assert na > 0.0 && cosine_b4(q_rot, qb4) > cosine_b4(q_rot, qc4) + 0.35
+    assert cosine_b2(q_rot, qb2) > cosine_b2(q_rot, qc2) + 0.20
+    assert spherical_cap_noise_floor(64, 100) > 0.3
+}

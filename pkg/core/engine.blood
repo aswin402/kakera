@@ -1,0 +1,1635 @@
+namespace bloodycontext.engine
+
+// Layer 8: Thin `Engine` Orchestrator Composing 5 Clean Coordinators (`caps: []`, zero FFI!)
+//   1. `LedgerCoordinator`     (DagLedger, MerkleStore, InvertedIndex)
+//   2. `AnalysisCoordinator`   (SsaTracker, Pdg, TruthMaintenanceGraph, GlossaryGraph, BitemporalIndex, PhaseBoundaryDetector)
+//   3. `GovernanceCoordinator` (InvariantGuard, ContractLattice, TrustLattice, DecisionLedger, TtsrEngine, SubagentCoordinator, DualTimescaleProfile)
+//   4. `IndexCoordinator`      (CorpusBm25, PpmiAssociationIndex, EngramPhraseIndex, ContextGraph, RepoMap, ClosedBlockWardTree, ToolSkillRouter)
+//   5. `ScheduleCoordinator`   (IngressGate, AdaptiveCachePrior, TransitionLookaheadTable, LazySweepScheduler, OnlineController, LoopGuard, ToolTelemetryMatrix, TitoWireCache, PrefixCacheAligner)
+
+// ============================================================================
+// The 5 Clean State Coordinators
+// ============================================================================
+
+pub struct LedgerCoordinator {
+    pub ledger: bloodycontext.ledger.DagLedger
+    pub merkle: bloodycontext.ledger.MerkleStore
+    pub search: bloodycontext.ledger.InvertedIndex
+}
+
+pub struct AnalysisCoordinator {
+    pub ssa: bloodycontext.compiler.SsaTracker
+    pub pdg: bloodycontext.compiler.Pdg
+    pub tms: bloodycontext.compiler.TruthMaintenanceGraph
+    pub glossary: bloodycontext.compiler.GlossaryGraph
+    pub bitemporal: bloodycontext.compiler.BitemporalIndex
+    pub phase_detector: bloodycontext.info.PhaseBoundaryDetector
+}
+
+pub struct GovernanceCoordinator {
+    pub guard: bloodycontext.governance.InvariantGuard
+    pub dox: bloodycontext.governance.ContractLattice
+    pub trust: bloodycontext.governance.TrustLattice
+    pub decisions: bloodycontext.governance.DecisionLedger
+    pub ttsr: bloodycontext.adapters.TtsrEngine
+    pub subagents: bloodycontext.adapters.SubagentCoordinator
+    pub profile: bloodycontext.adapters.DualTimescaleProfile
+}
+
+pub struct IndexCoordinator {
+    pub bm25: bloodycontext.info.CorpusBm25
+    pub ppmi: bloodycontext.info.PpmiAssociationIndex
+    pub engram: bloodycontext.info.EngramPhraseIndex
+    pub graph: bloodycontext.graph.ContextGraph
+    pub repo_map: bloodycontext.graph.RepoMap
+    pub ward_tree: bloodycontext.graph.ClosedBlockWardTree
+    pub tool_router: bloodycontext.adapters.ToolSkillRouter
+}
+
+pub struct ScheduleCoordinator {
+    pub ingress: bloodycontext.IngressGate
+    pub cache: bloodycontext.cache.AdaptiveCachePrior
+    pub lookahead: bloodycontext.cache.TransitionLookaheadTable
+    pub lazy_sweep: bloodycontext.cache.LazySweepScheduler
+    pub controller: bloodycontext.control.OnlineController
+    pub loop_guard: bloodycontext.control.LoopGuard
+    pub telemetry: bloodycontext.control.ToolTelemetryMatrix
+    pub tito: bloodycontext.adapters.TitoWireCache
+    pub aligner: bloodycontext.adapters.PrefixCacheAligner
+}
+
+// ============================================================================
+// Core Result & Telemetry Types
+// ============================================================================
+
+@derive(Show, std.Json)
+pub struct IngestResult {
+    pub node_id: bloodycontext.NodeId
+    pub turn_index: u64
+    pub token_count: u64
+    pub was_crushed: bool
+    pub was_spilled: bool
+    pub quarantined: bool
+    pub phase_shifted: bool
+    pub fault_detected: bool
+    pub ssa_kills: u64
+    pub loop_verdict: bloodycontext.control.LoopVerdict
+}
+
+@derive(Show, std.Json)
+pub struct MaterializedPrompt {
+    pub wire: bloodycontext.adapters.ProviderWirePayload
+    pub selected_node_ids: Vec<u64>
+    pub evicted_node_ids: Vec<u64>
+    pub ssd_tier_node_ids: Vec<u64>
+    pub live_tokens: u64
+    pub dead_prefix_tokens: u64
+    pub matched_kv_tokens: u64
+    pub total_prompt_tokens: u64
+    pub est_turn_cost_usd: f64
+    pub sweep_executed: bool
+    pub rewrite_stage_reached: u64
+    pub attributions: Vec<bloodycontext.optimizer.NodeAttribution>
+}
+
+@derive(Show, std.Json)
+pub struct EngineStats {
+    pub model_id: str
+    pub turn_index: u64
+    pub user_turn_epoch: u64
+    pub total_nodes: u64
+    pub active_nodes: u64
+    pub merkle_artifacts: u64
+    pub total_true_faults: u64
+    pub total_ssa_kills: u64
+    pub total_quarantines: u64
+    pub total_sweeps: u64
+    pub total_kv_hit_tokens: u64
+    pub total_prompt_tokens: u64
+    pub cumulative_cost_usd: f64
+    pub lambda_dual: f64
+    pub dtaci_alpha: f64
+    pub bytes_per_token_ema: f64
+    pub tito_freeze_hits: u64
+    pub delayed_fault_updates: u64
+}
+
+// ============================================================================
+// Engine Struct & Constructors
+// ============================================================================
+
+pub struct Engine {
+    pub model: bloodycontext.ModelSpec
+    pub config: bloodycontext.EngineConfig
+    pub namespace_id: str
+    pub cache_salt_secret: str
+    pub system_prompt: str
+    pub turn_index: u64
+    pub user_turn_epoch: u64
+    pub ledger_c: LedgerCoordinator
+    pub analysis: AnalysisCoordinator
+    pub gov: GovernanceCoordinator
+    pub index: IndexCoordinator
+    pub sched: ScheduleCoordinator
+    pub live_set: Set<u64>
+    pub evicted_set: Set<u64>
+    pub ssd_set: Set<u64>
+    pub last_attributions: Vec<bloodycontext.optimizer.NodeAttribution>
+    pub cumulative_cost_usd: f64
+    pub total_kv_hit_tokens: u64
+    pub total_prompt_tokens: u64
+    pub last_prompt_bytes: u64
+    pub last_query_hint: str
+    pub active_paths: Vec<str>
+    priv cached_bridges: Set<u64>
+    priv graph_dirty: bool
+    priv materialized_order: Vec<u64>
+}
+
+pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineConfig) -> Engine {
+    let sweet = std.num.min(model.effective_window, model.usable_window())
+    Engine {
+        model: model.clone()
+        config: config
+        namespace_id: "default"
+        cache_salt_secret: ""
+        system_prompt: ""
+        turn_index: 0
+        user_turn_epoch: 0
+        ledger_c: LedgerCoordinator {
+            ledger: bloodycontext.ledger.DagLedger.new()
+            merkle: bloodycontext.ledger.MerkleStore.new()
+            search: bloodycontext.ledger.InvertedIndex.new()
+        }
+        analysis: AnalysisCoordinator {
+            ssa: bloodycontext.compiler.SsaTracker.new()
+            pdg: bloodycontext.compiler.Pdg.new()
+            tms: bloodycontext.compiler.TruthMaintenanceGraph.new()
+            glossary: bloodycontext.compiler.GlossaryGraph.new()
+            bitemporal: bloodycontext.compiler.BitemporalIndex.new()
+            phase_detector: bloodycontext.info.PhaseBoundaryDetector.new()
+        }
+        gov: GovernanceCoordinator {
+            guard: bloodycontext.governance.InvariantGuard.new()
+            dox: bloodycontext.governance.ContractLattice.new()
+            trust: bloodycontext.governance.TrustLattice.new()
+            decisions: bloodycontext.governance.DecisionLedger.new()
+            ttsr: bloodycontext.adapters.TtsrEngine.new()
+            subagents: bloodycontext.adapters.SubagentCoordinator.new()
+            profile: bloodycontext.adapters.DualTimescaleProfile.new()
+        }
+        index: IndexCoordinator {
+            bm25: bloodycontext.info.CorpusBm25.new()
+            ppmi: bloodycontext.info.PpmiAssociationIndex.new()
+            engram: bloodycontext.info.EngramPhraseIndex.new()
+            graph: bloodycontext.graph.ContextGraph.new()
+            repo_map: bloodycontext.graph.RepoMap.new()
+            ward_tree: bloodycontext.graph.ClosedBlockWardTree.new(4, 8, 6)
+            tool_router: bloodycontext.adapters.ToolSkillRouter.new()
+        }
+        sched: ScheduleCoordinator {
+            ingress: bloodycontext.IngressGate.new()
+            cache: bloodycontext.cache.AdaptiveCachePrior.new(sweet)
+            lookahead: bloodycontext.cache.TransitionLookaheadTable.new()
+            lazy_sweep: bloodycontext.cache.LazySweepScheduler.new()
+            controller: bloodycontext.control.OnlineController.new()
+            loop_guard: bloodycontext.control.LoopGuard.new()
+            telemetry: bloodycontext.control.ToolTelemetryMatrix.new()
+            tito: bloodycontext.adapters.TitoWireCache.new()
+            aligner: bloodycontext.adapters.PrefixCacheAligner.new()
+        }
+        live_set: Set.new()
+        evicted_set: Set.new()
+        ssd_set: Set.new()
+        last_attributions: []
+        cumulative_cost_usd: 0.0
+        total_kv_hit_tokens: 0
+        total_prompt_tokens: 0
+        last_prompt_bytes: 0
+        last_query_hint: ""
+        active_paths: []
+        cached_bridges: Set.new()
+        graph_dirty: false
+        materialized_order: []
+    }
+}
+
+pub fn Engine.with_namespace(mut e: Engine, ns: str, salt_secret: str) {
+    e.namespace_id = ns.clone()
+    e.cache_salt_secret = salt_secret.clone()
+}
+
+pub fn Engine.set_system_prompt(mut e: Engine, prompt: str) {
+    e.system_prompt = bloodycontext.sanitize_utf8(prompt)
+    // Also persist as Zone0Immutable root node if DAG is empty.
+    if e.ledger_c.ledger.len() == 0 && !e.system_prompt.is_empty() {
+        let toks = e.sched.ingress.estimate_tokens(e.system_prompt)
+        let n = bloodycontext.DagNode {
+            id: bloodycontext.NodeId.new(0)
+            parent_id: .None
+            branch_id: e.ledger_c.ledger.active_branch()
+            turn_index: 0
+            user_turn_epoch: 0
+            kind: .System(e.system_prompt.clone())
+            token_count: toks
+            raw_bytes: e.system_prompt.len()
+            density_rho: 0.5
+            causal_parents: []
+            pinned_override: true
+            stability_zone: .Zone0Immutable
+            extracted_symbols: []
+            referenced_resources: []
+            marked_dead: false
+        }
+        if (try e.ledger_c.ledger.append(move n)).ok() is .Some(nid) {
+            let _ = e.live_set.insert(nid.raw)
+            let _ = e.gov.trust.register_node(nid, e.system_prompt, bloodycontext.governance.IfcLabel.system())
+            e.gov.guard.pin(nid, "system_zone0", "", 0, 1_000_000, true)
+        }
+    }
+}
+
+priv fn parse_optional_span(args_json: str) -> Option<bloodycontext.LineSpan> {
+    let parsed = try { std.json.Value.parse(args_json)? } catch { std.json.Bad { .. } => return .None }
+    let start_opt: Option<u64> = match parsed.get_view("start_line") {
+        .Some(v) => v.as_u64()
+        .None => match parsed.get_view("StartLine") { .Some(v2) => v2.as_u64(), .None => .None }
+    }
+    let end_opt: Option<u64> = match parsed.get_view("end_line") {
+        .Some(v) => v.as_u64()
+        .None => match parsed.get_view("EndLine") { .Some(v2) => v2.as_u64(), .None => .None }
+    }
+    match (start_opt, end_opt) {
+        (.Some(s), .Some(e)) => .Some(bloodycontext.LineSpan.new(s, e))
+        _ => .None
+    }
+}
+
+priv fn fast_density(text: str) -> f64 {
+    // Fast-path: skip Zstd frame setup on tiny < 256B conversational turns (use Shannon entropy directly!).
+    if text.len() < 256 {
+        return std.f64.clamp(bloodycontext.info.shannon_entropy_ratio(text), 0.15, 1.0)
+    }
+    bloodycontext.info.intrinsic_density(text)
+}
+
+priv fn index_dag_node(mut e: Engine, node: bloodycontext.DagNode) {
+    let nid = node.id
+    let text = node.searchable_text()
+    let sym_str = std.text.join(node.extracted_symbols, " ")
+    e.ledger_c.search.index_node(nid, sym_str, text)
+    e.index.bm25.index_doc(nid.raw, "$sym_str $text")
+    if text.len() >= 48 {
+        e.index.ppmi.index_doc(nid.raw, text)
+        if e.config.flags.info.engram_phrase_memory {
+            e.index.engram.index_node(nid.raw, text)
+        }
+        if e.config.flags.graph.ward_tree {
+            e.index.ward_tree.insert_node(nid.raw, node.turn_index, "$sym_str $text")
+        }
+    }
+    e.index.graph.add_node(nid.raw)
+    e.analysis.pdg.register_node_turn(nid, node.turn_index)
+    if node.parent_id is .Some(pid) {
+        e.analysis.pdg.add_edge(pid, nid, .BranchParent, 0.35)
+        e.index.graph.add_undirected_edge(pid.raw, nid.raw, 0.45, 0.85)
+        e.graph_dirty = true
+    }
+    for cp in node.causal_parents {
+        e.analysis.pdg.add_edge(cp, nid, .DataDep, 1.0)
+        e.index.graph.add_undirected_edge(cp.raw, nid.raw, 1.0, 0.95)
+        e.graph_dirty = true
+    }
+    let is_anchor = node.pinned_override || node.stability_zone == .Zone0Immutable
+    e.sched.cache.access(nid.raw, node.active_token_count(), node.turn_index, is_anchor)
+}
+
+priv fn bounded_prefix_str(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(max_bytes)
+    s[0..cut].clone()
+}
+
+priv fn track_active_paths(mut e: Engine, text: str) {
+    let sample = bounded_prefix_str(text, 4_096)
+    for p in bloodycontext.transform.extract_file_paths(sample) {
+        if !e.active_paths.contains(p) {
+            e.active_paths.push(p.clone())
+        }
+    }
+    if e.active_paths.len() > 32 {
+        let start = e.active_paths.len() - 32
+        e.active_paths = e.active_paths.slice(start, e.active_paths.len())
+    }
+}
+
+/// Primary ingestion pipeline: accepts any `TurnEvent`, runs UTF-8 sanitize, Reverse CAPTCHA / IFC,
+/// IngressGate + live-zone structural crush, SSA / PDG / Graph / Info / Cache / LoopGuard / PhaseDetector!
+pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestResult {
+    e.turn_index += 1
+    let turn = e.turn_index
+    let mut_fault = false
+    let mut_kills: u64 = 0
+    let mut_crushed = false
+    let mut_spilled = false
+    let mut_quar = false
+    let mut_phase = false
+    let mut_loop = bloodycontext.control.LoopVerdict.Healthy
+
+    match event {
+        .SystemPromptRefresh { new_system_prompt } => {
+            e.set_system_prompt(new_system_prompt)
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: e.sched.ingress.estimate_tokens(e.system_prompt),
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .ModelSwitch { new_spec } => {
+            e.model = new_spec.clone()
+            let sweet = std.num.min(new_spec.effective_window, new_spec.usable_window())
+            e.sched.cache.target_tokens = std.num.max(sweet, 1_024)
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .RegisterContract { scope_path, markdown } => {
+            let _ = e.gov.dox.register_file(scope_path, markdown)
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .PinNode { node_id } => {
+            e.gov.guard.pin(node_id, "user_pin", "", turn, 100, true)
+            if e.ledger_c.ledger.get_cloned(node_id) is .Some(n) {
+                n.pinned_override = true
+                let _ = e.ledger_c.ledger.update_node(move n)
+            }
+            return IngestResult {
+                node_id, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .UnpinNode { node_id } => {
+            e.gov.guard.unpin(node_id)
+            if e.ledger_c.ledger.get_cloned(node_id) is .Some(n) {
+                n.pinned_override = false
+                let _ = e.ledger_c.ledger.update_node(move n)
+            }
+            return IngestResult {
+                node_id, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .RecordDecision { scenario, choice, rationale, premises, .. } => {
+            let src = if premises.is_empty() { e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0) } else { premises[0] }
+            let _ = e.gov.decisions.record_decision(scenario, choice, rationale, turn, src, [])
+            return IngestResult {
+                node_id: src, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .ForgetSemantic { query, reason, dry_run } => {
+            let _ = e.forget_semantic(query, reason, dry_run)
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .ExternalFileMutation { key, new_content } => {
+            let h = e.ledger_c.merkle.put(new_content)
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let wo = e.analysis.ssa.record_write(head, turn, key, .None, h)
+            for kid in wo.killed_nodes {
+                mut_kills += 1
+                if e.ledger_c.ledger.get_cloned(kid) is .Some(kn) {
+                    kn.marked_dead = true
+                    let _ = e.ledger_c.ledger.update_node(move kn)
+                }
+            }
+            if key is .File { path, .. } {
+                e.index.repo_map.upsert_file(path, new_content)
+                let _ = e.analysis.bitemporal.assert_fact(key.display(), .None, h.short(), head, turn, turn, .None, .None, 0.95)
+            }
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: mut_kills, loop_verdict: .Healthy
+            }
+        }
+        .UserMessage { text, constraints, pin } => {
+            e.user_turn_epoch += 1
+            let clean = bloodycontext.sanitize_utf8(text)
+            e.last_query_hint = clean.clone()
+            e.sched.telemetry.observe_downstream_text(clean)
+            track_active_paths(mut e, clean)
+            if e.analysis.phase_detector.observe_text(clean) {
+                mut_phase = true
+                e.sched.cache.on_phase_boundary(e.analysis.phase_detector.current_phase)
+            }
+            let toks = e.sched.ingress.estimate_tokens(clean)
+            let syms = bloodycontext.transform.extract_code_identifiers(clean)
+            let node = bloodycontext.DagNode {
+                id: bloodycontext.NodeId.new(0)
+                parent_id: e.ledger_c.ledger.head()
+                branch_id: e.ledger_c.ledger.active_branch()
+                turn_index: turn
+                user_turn_epoch: e.user_turn_epoch
+                kind: .User { text: clean.clone(), constraints: constraints.clone(), is_pinned_constraint: pin }
+                token_count: toks
+                raw_bytes: clean.len()
+                density_rho: fast_density(clean)
+                causal_parents: []
+                pinned_override: pin || !constraints.is_empty()
+                stability_zone: if pin { .Zone1Stable } else { .Zone2Volatile }
+                extracted_symbols: move syms
+                referenced_resources: []
+                marked_dead: false
+            }
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let scan = e.gov.trust.register_node(nid, clean, bloodycontext.governance.IfcLabel.user())
+            mut_quar = scan.quarantined
+            let _ = e.live_set.insert(nid.raw)
+            e.gov.guard.record_user_ask(clean, turn, nid)
+            if pin { e.gov.guard.pin(nid, "user_constraint", "", turn, 128, true) }
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
+                index_dag_node(mut e, stored)
+            }
+            return IngestResult {
+                node_id: nid, turn_index: turn, token_count: toks,
+                was_crushed: false, was_spilled: false, quarantined: mut_quar, phase_shifted: mut_phase,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .AssistantMessage { text, reasoning, is_hypothesis } => {
+            let clean = bloodycontext.sanitize_utf8(text)
+            e.sched.telemetry.observe_downstream_text(clean)
+            track_active_paths(mut e, clean)
+            // Bug #11 fix: feed AssistantMessage into PhaseBoundaryDetector + LoopGuard!
+            if e.analysis.phase_detector.observe_text(clean) {
+                mut_phase = true
+                e.sched.cache.on_phase_boundary(e.analysis.phase_detector.current_phase)
+            }
+            mut_loop = e.sched.loop_guard.observe_assistant_output(clean)
+            if reasoning is .Some(rb) {
+                let think_v = e.sched.loop_guard.check_marathon_thinking(rb.content)
+                if think_v != .Healthy { mut_loop = think_v }
+            }
+            let toks = e.sched.ingress.estimate_tokens(clean)
+            let syms = bloodycontext.transform.extract_code_identifiers(clean)
+            let node = bloodycontext.DagNode {
+                id: bloodycontext.NodeId.new(0)
+                parent_id: e.ledger_c.ledger.head()
+                branch_id: e.ledger_c.ledger.active_branch()
+                turn_index: turn
+                user_turn_epoch: e.user_turn_epoch
+                kind: .Assistant { text: clean.clone(), reasoning: reasoning.clone(), is_hypothesis }
+                token_count: toks
+                raw_bytes: clean.len()
+                density_rho: fast_density(clean)
+                causal_parents: []
+                pinned_override: false
+                stability_zone: .Zone2Volatile
+                extracted_symbols: move syms
+                referenced_resources: []
+                marked_dead: false
+            }
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let _ = e.gov.trust.register_node(nid, clean, bloodycontext.governance.IfcLabel.verified_tool())
+            let _ = e.live_set.insert(nid.raw)
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
+                index_dag_node(mut e, stored)
+            }
+            return IngestResult {
+                node_id: nid, turn_index: turn, token_count: toks,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: mut_phase,
+                fault_detected: false, ssa_kills: 0, loop_verdict: mut_loop
+            }
+        }
+        .MediaFrame { description, media_type, width, height, raw_payload } => {
+            let h = e.ledger_c.merkle.put(raw_payload)
+            let desc = "[MEDIA $media_type ${width}x${height} ref=${h.uri()}] $description"
+            let toks = e.sched.ingress.estimate_tokens(desc)
+            let node = bloodycontext.DagNode {
+                id: bloodycontext.NodeId.new(0)
+                parent_id: e.ledger_c.ledger.head()
+                branch_id: e.ledger_c.ledger.active_branch()
+                turn_index: turn
+                user_turn_epoch: e.user_turn_epoch
+                kind: .Assistant { text: desc.clone(), reasoning: .None, is_hypothesis: false }
+                token_count: toks
+                raw_bytes: raw_payload.len()
+                density_rho: 0.5
+                causal_parents: []
+                pinned_override: false
+                stability_zone: .Zone2Volatile
+                extracted_symbols: []
+                referenced_resources: []
+                marked_dead: false
+            }
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let _ = e.live_set.insert(nid.raw)
+            e.gov.guard.record_tail_artifact(nid, h, media_type, raw_payload.len(), turn)
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) { index_dag_node(mut e, stored) }
+            return IngestResult {
+                node_id: nid, turn_index: turn, token_count: toks,
+                was_crushed: false, was_spilled: true, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .ToolExecution { call_id, tool_name, args_json, raw_output, effects, is_error, error_signature, reasoning } => {
+            let canon_args = bloodycontext.canonical_json_str(args_json)
+            let args_h = e.ledger_c.merkle.put(canon_args)
+            let args_toks = e.sched.ingress.estimate_tokens(canon_args)
+            mut_loop = e.sched.loop_guard.observe_action(tool_name, canon_args, is_error, turn)
+            track_active_paths(mut e, canon_args)
+            track_active_paths(mut e, raw_output)
+
+            // 1. Reverse CAPTCHA + 2D Product IFC security scan.
+            let caps = bloodycontext.ToolCapabilities.classify(tool_name, effects)
+            let base_lbl = if caps.network_untrusted {
+                bloodycontext.governance.IfcLabel.untrusted()
+            } else {
+                bloodycontext.governance.IfcLabel.verified_tool()
+            }
+            let scan = bloodycontext.governance.scan_and_label_payload(raw_output, base_lbl)
+            mut_quar = scan.quarantined
+            let working_body = if scan.quarantined { scan.sanitized.clone() } else { raw_output.clone() }
+
+            // 2. Store lossless raw artifact in MerkleStore + run UTF-8-safe IngressGate with TOIN forward_ref_keys!
+            let raw_h = e.ledger_c.merkle.put(working_body)
+            let qterms: Set<str> = Set.new()
+            for qt in bloodycontext.info.tokenize_info_terms(e.last_query_hint) { let _ = qterms.insert(qt.clone()) }
+            let fwd_keys = e.sched.telemetry.forward_ref_map(tool_name)
+            let sweet = std.num.min(e.model.effective_window, e.model.usable_window())
+            let is_direct_read = caps.reads_workspace && !caps.writes_workspace && !caps.exec_shell
+            let syms_pre = bloodycontext.transform.extract_code_identifiers(bounded_prefix_str(working_body, 4_096))
+            let cur_toks: u64 = 0
+            for an in e.ledger_c.ledger.active_nodes() { cur_toks += an.active_token_count() }
+            let st_flags = if scan.quarantined {
+                bloodycontext.StorageFlags { structural_crushing: false, ..e.config.flags.storage }
+            } else {
+                e.config.flags.storage
+            }
+            let ing = e.sched.ingress.evaluate(
+                bloodycontext.IngressRequest {
+                    hash: raw_h.clone()
+                    kind: tool_name.clone()
+                    resource: .None
+                    ssa_version: .None
+                    raw_text: working_body.clone()
+                    extracted_symbols: syms_pre.clone()
+                    current_tokens: cur_toks
+                    effective_window: sweet
+                    usable_window: e.model.usable_window()
+                    min_cache_prefix_tokens: e.model.pricing.min_cache_prefix_tokens
+                    meter_prefix_floor_guard: e.config.flags.cache.meter_prefix_floor_guard
+                    is_direct_resource_read: is_direct_read
+                    flags: st_flags
+                    query_terms: move qterms
+                    active_symbols: Set.new()
+                    forward_ref_keys: move fwd_keys
+                    fidelity_multiplier: e.sched.controller.compaction_fidelity
+                }
+            )
+            mut_crushed = ing.outcome.is_crushed()
+            mut_spilled = !ing.outcome.is_full()
+            e.sched.telemetry.record_call(tool_name, !is_error, ing.outcome.token_count(), ing.density_rho, ing.schema_keys)
+
+            // 3. Build & append atomic ToolSpan node.
+            let span_opt = parse_optional_span(canon_args)
+            let syms = move syms_pre
+            let ref_res: Vec<bloodycontext.ResourceKey> = []
+            for ef in effects {
+                match ef {
+                    .Read { key, .. } => ref_res.push(key.clone())
+                    .Write { key, .. } => ref_res.push(key.clone())
+                    _ => {}
+                }
+            }
+            let ts = bloodycontext.ToolSpan {
+                call_id: call_id.clone()
+                tool_name: tool_name.clone()
+                canonical_args_json: move canon_args
+                args_hash: move args_h
+                args_spilled: false
+                args_token_count: args_toks
+                outcome: ing.outcome
+                effects: effects.clone()
+                is_error
+                error_signature: error_signature.clone()
+                reasoning: reasoning.clone()
+            }
+            let total_t = ts.total_tokens()
+            let node = bloodycontext.DagNode {
+                id: bloodycontext.NodeId.new(0)
+                parent_id: e.ledger_c.ledger.head()
+                branch_id: e.ledger_c.ledger.active_branch()
+                turn_index: turn
+                user_turn_epoch: e.user_turn_epoch
+                kind: .ToolSpan(move ts)
+                token_count: total_t
+                raw_bytes: working_body.len()
+                density_rho: ing.density_rho
+                causal_parents: []
+                pinned_override: false
+                stability_zone: .Zone2Volatile
+                extracted_symbols: move syms
+                referenced_resources: move ref_res
+                marked_dead: false
+            }
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            // Lever 4: Reuse already-computed `scan` instead of scanning raw_output a second time!
+            e.gov.trust.record_scan_result(nid, scan)
+            let _ = e.live_set.insert(nid.raw)
+            if mut_spilled || ing.raw_bytes >= 8_192 {
+                e.gov.guard.record_tail_artifact(nid, raw_h, tool_name, ing.raw_bytes, turn)
+            }
+
+            // 4. Per-Span SSA liveness, TrueControllerFault -> EXP3-IX + Denning WS shield, RepoMap & Lookahead!
+            let killed_ids: Vec<bloodycontext.NodeId> = []
+            for ef in effects {
+                match ef {
+                    .Read { key, content_hash } => {
+                        e.sched.lookahead.observe(key.display())
+                        if key is .File { path, .. } { e.index.repo_map.upsert_file(path, raw_output) }
+                        let ro = if content_hash.is_valid() {
+                            e.analysis.ssa.record_read(nid, turn, key, span_opt, content_hash, e.evicted_set, e.live_set)
+                        } else {
+                            e.analysis.ssa.record_read(nid, turn, key, span_opt, raw_h, e.evicted_set, e.live_set)
+                        }
+                        for kid in ro.killed_redundant { killed_ids.push(kid) }
+                        if ro.classification == .TrueControllerFault {
+                            mut_fault = true
+                            // Bug #2 fix: train EXP3-IX + CompactionRL via 512-entry evicted rank archive + Denning WS!
+                            for prev_id in e.evicted_set.items_view() {
+                                if e.sched.controller.on_verified_fault(prev_id) {
+                                    e.sched.cache.record_verified_fault(prev_id, turn)
+                                    break
+                                }
+                            }
+                            e.sched.cache.record_verified_fault(nid.raw, turn)
+                        }
+                        if ro.live_alias_of is .Some(live_n) && e.config.flags.compiler.ssa_read_alias {
+                            let _ = bloodycontext.rewrite.stub_tool_node(
+                                mut e.ledger_c.ledger, mut e.ledger_c.merkle, nid,
+                                .LiveAlias { live_node: live_n }, e.sched.controller.bytes_per_token_ema
+                            )
+                        }
+                    }
+                    .Write { key, content_hash } => {
+                        e.sched.lookahead.observe(key.display())
+                        if key is .File { path, .. } { e.index.repo_map.upsert_file(path, raw_output) }
+                        let wo = if content_hash.is_valid() {
+                            e.analysis.ssa.record_write(nid, turn, key, span_opt, content_hash)
+                        } else {
+                            e.analysis.ssa.record_write(nid, turn, key, span_opt, raw_h)
+                        }
+                        for kid in wo.killed_nodes { killed_ids.push(kid) }
+                        let short_h = if content_hash.is_valid() { content_hash.short() } else { raw_h.short() }
+                        let _ = e.analysis.bitemporal.assert_fact(key.display(), span_opt, short_h, nid, turn, turn, .None, .None, 0.95)
+                    }
+                    .TestFail { target, signature } => {
+                        let sig = if signature.is_empty() { target.clone() } else { signature.clone() }
+                        e.analysis.ssa.record_error(nid, sig)
+                    }
+                    .ErrorSignal { signature, .. } => {
+                        e.analysis.ssa.record_error(nid, signature)
+                    }
+                    .TestPass { target } => {
+                        for kid in e.analysis.ssa.record_test_pass(nid, turn, target) {
+                            killed_ids.push(kid)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if is_error {
+                let sig = error_signature ?? tool_name
+                e.analysis.ssa.record_error(nid, sig)
+            }
+            for kid in killed_ids {
+                mut_kills += 1
+                if e.config.flags.compiler.ssa_kill {
+                    if e.ledger_c.ledger.get_cloned(kid) is .Some(kn) {
+                        kn.marked_dead = true
+                        let _ = e.ledger_c.ledger.update_node(move kn)
+                    }
+                }
+            }
+            if e.analysis.phase_detector.observe_text(bounded_prefix_str(working_body, 2_048)) {
+                mut_phase = true
+                e.sched.cache.on_phase_boundary(e.analysis.phase_detector.current_phase)
+            }
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
+                index_dag_node(mut e, stored)
+            }
+            return IngestResult {
+                node_id: nid, turn_index: turn, token_count: total_t,
+                was_crushed: mut_crushed, was_spilled: mut_spilled, quarantined: mut_quar,
+                phase_shifted: mut_phase, fault_detected: mut_fault, ssa_kills: mut_kills,
+                loop_verdict: mut_loop
+            }
+        }
+    }
+}
+
+priv fn node_role(n: bloodycontext.DagNode) -> str {
+    match n.kind {
+        .System(_) => "system"
+        .User { .. } => "user"
+        .Assistant { .. } => "assistant"
+        .ToolSpan(_) => "tool"
+        .Fold(_) => "assistant"
+    }
+}
+
+/// Runs the full 6-signal optimizer, Ski-Rental LazySweep, S1-S5 hard budget guard, real TITO freeze,
+/// UTF-8 PrefixCacheAligner, and 14-provider wire rendering!
+pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> MaterializedPrompt needs { bloodycontext.adapters.PatternMatcher } {
+    let q = if query_hint.trim().is_empty() { e.last_query_hint.clone() } else { query_hint.trim() }
+    let turn = e.turn_index
+    let _ = e.gov.guard.expire_leases(turn, "")
+    let active_pins = e.gov.guard.active_pin_ids(turn)
+
+    let active_nodes = e.ledger_c.ledger.active_nodes()
+    let hard_budget = e.model.usable_window()
+    let sweet_spot = std.num.min(e.model.effective_window, hard_budget)
+    let bpt = e.sched.controller.bytes_per_token_ema
+
+    // Zero-Pressure Fast Path (Upgrade #6): when total active tokens are comfortably below 70% of sweet spot
+    // AND zero SSA-dead nodes exist, every live node fits without competition — skip O(N) graph/BM25/Ward rescans!
+    let total_active_toks: u64 = 0
+    let dead_set: Set<u64> = Set.new()
+    let n_count = active_nodes.len()
+    for i in 0..n_count {
+        let n = active_nodes[i]
+        total_active_toks += std.num.max(n.active_token_count(), 1)
+        let is_tail = (i + 2 >= n_count) && !n.marked_dead
+        let is_p = n.pinned_override || n.stability_zone == .Zone0Immutable || active_pins.contains(n.id.raw) || is_tail
+        if n.marked_dead && !is_p { let _ = dead_set.insert(n.id.raw) }
+    }
+    let zero_pressure = total_active_toks <= (sweet_spot * 7) / 10 && dead_set.is_empty()
+
+    // 1. Compute 6 orthogonal relevance signals (only when under pressure or dead nodes present!).
+    let bm25_s: std.OrderedMap<u64, f64> = if !zero_pressure { e.index.bm25.score_all(q, e.analysis.glossary) } else { std.OrderedMap.new() }
+    let engram_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.info.engram_phrase_memory && n_count > 2 {
+        e.index.engram.query_scores(q)
+    } else { std.OrderedMap.new() }
+    let ward_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.graph.ward_tree && n_count > 4 {
+        e.index.ward_tree.query(q, 6, 24)
+    } else { std.OrderedMap.new() }
+    let ppr_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.graph.ppr_graph && n_count > 2 {
+        let seeds: Vec<u64> = []
+        let tail_start = n_count.saturating_sub(3)
+        for i in tail_start..n_count { seeds.push(active_nodes[i].id.raw) }
+        e.index.graph.acl_local_push_ppr(seeds, 0.20, 1e-4, 1_500)
+    } else { std.OrderedMap.new() }
+    if !zero_pressure && e.graph_dirty && e.config.flags.graph.ppr_graph && n_count > 4 {
+        e.cached_bridges = e.index.graph.articulation_points()
+        e.graph_dirty = false
+    }
+    let pred_map: Map<str, f64> = Map.new()
+    if !zero_pressure && e.config.flags.cache.prefill_warmup_and_lookahead {
+        let next_preds = e.sched.lookahead.predict_next(4)
+        for (rk, prob) in next_preds { pred_map.insert(rk.clone(), prob) }
+    }
+    // Upgrade #5 (KVFlow STE): boost files actively implicated in unresolved SSA errors (STE = 1)!
+    let err_targets_lower: Vec<str> = []
+    if !zero_pressure && e.config.flags.cache.kvflow_ste_lookahead {
+        for ek in e.analysis.ssa.active_errors.keys() {
+            err_targets_lower.push(std.text.ascii_lower_str(ek))
+        }
+    }
+
+    // 2. Build typed `OptimizeRequest` candidates.
+    let cands: Vec<bloodycontext.optimizer.CandidateItem> = Vec.with_capacity(n_count)
+    for i in 0..n_count {
+        let n = active_nodes[i]
+        let is_tail = (i + 2 >= n_count) && !n.marked_dead
+        let is_pinned = n.pinned_override || n.stability_zone == .Zone0Immutable || active_pins.contains(n.id.raw) || is_tail
+        let s_bm = if zero_pressure { 0.8 } else { bm25_s.get_cloned(n.id.raw) ?? 0.0 }
+        let s_ppr = ppr_s.get_cloned(n.id.raw) ?? 0.0
+        let s_cache = if zero_pressure { 0.8 } else { e.sched.cache.retention_prior(n.id.raw, turn) }
+        let s_eng = engram_s.get_cloned(n.id.raw) ?? 0.0
+        let s_ward = ward_s.get_cloned(n.id.raw) ?? 0.0
+        let s_look: f64 = 0.0
+        if !zero_pressure {
+            for rk in n.referenced_resources {
+                let d_rk = rk.display()
+                let p = pred_map.lookup(d_rk) ?? 0.0
+                if p > s_look { s_look = p }
+                if e.config.flags.cache.kvflow_ste_lookahead {
+                    let dl = std.text.ascii_lower_str(d_rk)
+                    for el in err_targets_lower {
+                        if dl.contains(el) || el.contains(dl) { s_look = 1.0; break }
+                    }
+                }
+            }
+        }
+        let rec_boost = if i + 6 >= n_count { 0.35 } else { 0.0 }
+        cands.push(bloodycontext.optimizer.CandidateItem {
+            node_id: n.id.raw
+            turn: n.turn_index
+            tokens: std.num.max(n.active_token_count(), 1)
+            is_pinned
+            is_dead: n.marked_dead && !is_pinned
+            is_incumbent: e.live_set.contains(n.id.raw)
+            is_articulation_bridge: e.cached_bridges.contains(n.id.raw)
+            is_kv_cached: e.live_set.contains(n.id.raw)
+            raw_text: if zero_pressure { "" } else { n.searchable_text() }
+            signals: [std.f64.min(s_bm + rec_boost, 1.0), s_ppr, s_cache, s_eng, s_ward, s_look]
+        })
+    }
+
+    let opt = bloodycontext.optimizer.optimize_context(bloodycontext.optimizer.OptimizeRequest {
+        candidates: move cands
+        signal_weights: e.sched.controller.signal_weights
+        sweet_spot_tokens: sweet_spot
+        hard_budget_tokens: hard_budget
+        lambda_dual: e.sched.controller.lambda_dual
+        dtaci_alpha: e.sched.controller.dtaci_alpha
+        pricing: e.model.pricing
+        use_quartic_barrier: e.config.flags.opt.submodular_goldilocks
+        use_celf_novelty: e.config.flags.opt.submodular_goldilocks && e.config.flags.info.zstd_info
+        use_twilight_nucleus: e.config.flags.opt.adagres_dtaci
+        use_adagres_beta: e.config.flags.opt.adagres_dtaci
+        use_incumbent_hysteresis: true
+    }, turn)
+
+    // 3. Archive evicted signal ranks (Bug #2 fix!) + step OnlineController.
+    e.sched.controller.record_evictions(opt.evicted_ranks)
+    let util = opt.live_tokens.to_f64() / std.f64.max(sweet_spot.to_f64(), 1.0)
+    e.sched.controller.step_turn(util, false)
+
+    let sel_set: Set<u64> = Set.new()
+    for id in opt.selected_ids { let _ = sel_set.insert(id) }
+    let ssd_new: Set<u64> = Set.new()
+    for id in opt.ssd_tier_ids { let _ = ssd_new.insert(id) }
+    for id in opt.evicted_ids {
+        let _ = e.evicted_set.insert(id)
+        e.sched.cache.mark_evicted(id)
+    }
+
+    // 4. Evaluate Ski-Rental + AKV/CARTA Suffix-Cut LazySweepScheduler in exact wire prefix order
+    //    (Zone1Stable pinned anchors FIRST, then chronological working set — matching wire layout 1:1!).
+    let slots: Vec<bloodycontext.cache.PrefixSlotInfo> = []
+    let dead_prefix_toks: u64 = 0
+    for pass in 0..2 {
+        for n in active_nodes {
+            if n.kind is .System(_) { continue }
+            let is_z1 = n.stability_zone == .Zone1Stable || n.pinned_override
+            if (pass == 0 && !is_z1) || (pass == 1 && is_z1) { continue }
+            let toks = n.active_token_count()
+            let is_live = sel_set.contains(n.id.raw)
+            let is_think = match n.kind {
+                .Assistant { reasoning: .Some(_), .. } => true
+                .ToolSpan(sp) if sp.reasoning is .Some(_) => true
+                _ => false
+            }
+            if is_live {
+                slots.push(bloodycontext.cache.PrefixSlotInfo {
+                    node_id: n.id.raw, live_tokens: toks, dead_tokens: 0, is_stale_clash: false,
+                    in_ssd_tier: ssd_new.contains(n.id.raw), is_thinking_block: is_think
+                })
+            } else if e.live_set.contains(n.id.raw) {
+                dead_prefix_toks += toks
+                slots.push(bloodycontext.cache.PrefixSlotInfo {
+                    node_id: n.id.raw, live_tokens: 0, dead_tokens: toks,
+                    is_stale_clash: e.config.flags.cache.carta_suffix_only_cut && n.marked_dead,
+                    in_ssd_tier: false, is_thinking_block: is_think
+                })
+            }
+        }
+    }
+    let sweep_dec = if e.config.flags.cache.lazysweep {
+        e.sched.lazy_sweep.evaluate(
+            slots, e.model.pricing, hard_budget, e.model.pricing.blend_recompute_ratio,
+            e.config.flags.adapters.frontier_adapters_and_thinking
+        )
+    } else {
+        // Without LazySweep, physically sweep immediately on any dead/evicted node (busting prefix cache!).
+        let must_s = !dead_set.is_empty() || !opt.evicted_ids.is_empty()
+        if must_s { e.sched.lazy_sweep.total_sweeps += 1 }
+        bloodycontext.cache.SweepDecision {
+            should_sweep: must_s, regime: bloodycontext.cache.classify_kv_regime(e.model.pricing),
+            sweep_cut_index: if must_s { .Some(0) } else { .None },
+            cumulative_rent_usd: 0.0, buy_cost_usd: 0.0, chunk_bleed_tokens: 0,
+            clear_thinking_recommended: false, reason: "lazysweep_disabled"
+        }
+    }
+
+    // 5. AKV/CARTA Suffix-Only Partial Cut (Upgrade #1): when sweeping at `sweep_cut_index = k`,
+    // keep prefix slots `[0..k)` 100% frozen in KV cache and stub/drop ONLY suffix nodes `>= k`!
+    let cut_protected: Set<u64> = Set.new()
+    if sweep_dec.should_sweep && e.config.flags.cache.carta_suffix_only_cut {
+        if sweep_dec.sweep_cut_index is .Some(cut_i) {
+            let lim_c = std.num.min(cut_i, slots.len())
+            for ci in 0..lim_c {
+                let _ = cut_protected.insert(slots[ci].node_id)
+            }
+        }
+    }
+    let rewrite_stage: u64 = 0
+    if sweep_dec.should_sweep {
+        for ev_id in opt.evicted_ids {
+            if cut_protected.contains(ev_id) { continue }
+            let _ = bloodycontext.rewrite.stub_tool_node(
+                mut e.ledger_c.ledger, mut e.ledger_c.merkle, bloodycontext.NodeId.new(ev_id), .Offloaded, bpt
+            )
+            e.sched.tito.invalidate(ev_id)
+        }
+    }
+    let rw = bloodycontext.rewrite.enforce_hard_budget_s1_s5(
+        mut e.ledger_c.ledger, mut e.ledger_c.merkle, e.analysis.ssa, e.gov.guard,
+        dead_set, turn, e.user_turn_epoch, hard_budget, bpt
+    )
+    rewrite_stage = rw.max_stage_reached
+
+    // 6. Render wire messages with REAL TITO read-back freeze + Static-Before-Dynamic Zone 1 prefix ordering
+    //    + AKV/CARTA frozen prefix + IFC check_sink_policy!
+    let wire_msgs: Vec<bloodycontext.adapters.RenderedWireMessage> = []
+    let stable_segments: Vec<(str, u64)> = []
+    let next_order: Vec<u64> = []
+    let live_included: Set<u64> = Set.new()
+    let has_quar = false
+    let updated_nodes = e.ledger_c.ledger.active_nodes()
+    // Two-pass RadixAttention ordering: Zone1Stable pinned anchors FIRST, then chronological working set!
+    let ordered_nodes: Vec<bloodycontext.DagNode> = Vec.with_capacity(updated_nodes.len())
+    for n in updated_nodes {
+        if n.kind is .System(_) { continue }
+        let include = sel_set.contains(n.id.raw)
+            || cut_protected.contains(n.id.raw)
+            || (!sweep_dec.should_sweep && e.live_set.contains(n.id.raw))
+        if !include { continue }
+        if n.stability_zone == .Zone1Stable || n.pinned_override {
+            ordered_nodes.push(n.clone())
+        }
+    }
+    for n in updated_nodes {
+        if n.kind is .System(_) { continue }
+        let include = sel_set.contains(n.id.raw)
+            || cut_protected.contains(n.id.raw)
+            || (!sweep_dec.should_sweep && e.live_set.contains(n.id.raw))
+        if !include { continue }
+        if !(n.stability_zone == .Zone1Stable || n.pinned_override) {
+            ordered_nodes.push(n.clone())
+        }
+    }
+    for n in ordered_nodes {
+        let _ = live_included.insert(n.id.raw)
+        next_order.push(n.id.raw)
+        let lbl = e.gov.trust.label_of(n.id)
+        let sink_dec = bloodycontext.governance.check_sink_policy(lbl, .PromptZone3)
+        let raw_txt = n.searchable_text()
+        let safe_txt = match sink_dec {
+            .Allow => raw_txt
+            .SanitizeAndAllow { reason } => {
+                has_quar = true
+                // Never re-emit raw quarantined injection payload!
+                "[INERT_QUARANTINED_DATA node=${n.id.label()} reason=$reason]"
+            }
+            .Deny { reason } => {
+                has_quar = true
+                "[REDACTED_BY_IFC node=${n.id.label()} reason=$reason]"
+            }
+        }
+        // Bug #11 fix: real TITO verbatim read-back!
+        let chash = bloodycontext.ledger.hash_str(safe_txt)
+        let frozen = e.sched.tito.get_or_freeze(n.id.raw, chash, safe_txt)
+        let seg_toks = std.num.max(n.active_token_count(), 1)
+        stable_segments.push((frozen.clone(), seg_toks))
+        wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+            role: node_role(n)
+            content: move frozen
+            node_id: n.id.raw
+            cache_breakpoint: n.stability_zone == .Zone1Stable
+            skip_kv_save: lbl.integrity == .Quarantined
+            in_ssd_tier: ssd_new.contains(n.id.raw)
+        })
+    }
+
+    // Assemble Zone 3 dynamic tail with Zero-Duplication Host Backstops (Lever 1: only emit evicted asks/artifacts!).
+    let z3 = ""
+    let dox_txt = e.gov.dox.render_zone3(e.active_paths, 1_200)
+    if !dox_txt.is_empty() { z3.push(dox_txt); z3.push("\n") }
+    let bs_txt = e.gov.guard.render_backstops_dedup(live_included, 1_200)
+    if !bs_txt.is_empty() { z3.push(bs_txt); z3.push("\n") }
+    let prof_txt = e.gov.profile.render_zone3()
+    if !prof_txt.is_empty() { z3.push(prof_txt); z3.push("\n") }
+    let ttsr_hits = e.gov.ttsr.evaluate(q)
+    for inj in ttsr_hits {
+        z3.push("[TTSR_RULE] $inj\n")
+    }
+
+    let aligned = e.sched.aligner.align(
+        e.system_prompt, stable_segments, z3, e.namespace_id, e.cache_salt_secret,
+        e.model.pricing, bpt, e.config.flags.adapters.prefix_aligner
+    )
+    e.last_prompt_bytes = aligned.zone0_system.len() + aligned.zone1_stable_prefix.len() + aligned.zone3_dynamic_tail.len()
+
+    let matched_kv = aligned.matched_kv_tokens
+    let total_toks = aligned.total_prompt_tokens
+    let uncached = total_toks.saturating_sub(matched_kv)
+    let turn_cost = (matched_kv.to_f64() * e.model.pricing.cache_read_per_mtok
+        + uncached.to_f64() * e.model.pricing.cache_write_per_mtok) / 1_000_000.0
+    e.cumulative_cost_usd += turn_cost
+    e.total_kv_hit_tokens += matched_kv
+    e.total_prompt_tokens += total_toks
+
+    // Update incumbent live set cleanly (preserving suffix-cut protected prefix!).
+    if sweep_dec.should_sweep {
+        e.live_set = sel_set
+        for cid in cut_protected.items_view() { let _ = e.live_set.insert(cid) }
+    } else {
+        for id in opt.selected_ids { let _ = e.live_set.insert(id) }
+    }
+    e.materialized_order = move next_order
+    e.ssd_set = ssd_new
+    e.last_attributions = opt.attributions.clone()
+
+    let wire = bloodycontext.adapters.render_provider_wire(e.model, aligned, wire_msgs, has_quar)
+    MaterializedPrompt {
+        wire: move wire
+        selected_node_ids: opt.selected_ids
+        evicted_node_ids: opt.evicted_ids
+        ssd_tier_node_ids: opt.ssd_tier_ids
+        live_tokens: opt.live_tokens
+        dead_prefix_tokens: if sweep_dec.should_sweep { 0 } else { dead_prefix_toks }
+        matched_kv_tokens: matched_kv
+        total_prompt_tokens: total_toks
+        est_turn_cost_usd: turn_cost
+        sweep_executed: sweep_dec.should_sweep
+        rewrite_stage_reached: rewrite_stage
+        attributions: opt.attributions
+    }
+}
+
+/// Calibrates live `bytes_per_token_ema` from authoritative provider API usage reports (HTTP/SSE).
+pub fn Engine.report_api_usage(mut e: Engine, usage: bloodycontext.ApiUsageReport) {
+    let total_in = usage.input_tokens + usage.cache_read_tokens + usage.cache_creation_tokens
+    if total_in > 0 && e.last_prompt_bytes > 0 {
+        e.sched.controller.calibrate_bpt(e.last_prompt_bytes, total_in)
+        e.sched.ingress.update_bytes_per_token(e.sched.controller.bytes_per_token_ema)
+    }
+}
+
+/// Complete Multi-Layer GDPR / Cryptographic Erasure (Bug #8 Fix: zero residue across ALL 14 structures!).
+pub fn Engine.forget_semantic(
+    mut e: Engine,
+    query: str,
+    reason: str,
+    dry_run: bool,
+) -> bloodycontext.governance.ErasureReceipt {
+    let needle = std.text.ascii_lower_str(query.trim())
+    let scrubbed_nodes: Vec<bloodycontext.NodeId> = []
+    let retracted_arts: Vec<bloodycontext.ArtifactHash> = []
+
+    if !needle.is_empty() {
+        for nid in e.ledger_c.ledger.all_node_ids() {
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(n) {
+                let hay = std.text.ascii_lower_str(n.searchable_text())
+                let reason_hit = match n.kind {
+                    .Assistant { reasoning: .Some(rb), .. } => std.text.ascii_lower_str(rb.content).contains(needle)
+                    .ToolSpan(sp) => {
+                        let rhit = match sp.reasoning {
+                            .Some(rb) => std.text.ascii_lower_str(rb.content).contains(needle)
+                            .None => false
+                        }
+                        let ehit = match sp.error_signature {
+                            .Some(es) => std.text.ascii_lower_str(es).contains(needle)
+                            .None => false
+                        }
+                        rhit || ehit
+                    }
+                    _ => false
+                }
+                if hay.contains(needle) || reason_hit {
+                    scrubbed_nodes.push(nid)
+                    if n.kind is .ToolSpan(sp) {
+                        let h = sp.outcome.hash_view().to_owned()
+                        if h.is_valid() && !retracted_arts.contains(h) { retracted_arts.push(move h) }
+                        if sp.args_hash.is_valid() && !retracted_arts.contains(sp.args_hash) {
+                            retracted_arts.push(sp.args_hash.clone())
+                        }
+                    }
+                    if !dry_run {
+                        let redacted = n.clone()
+                        redacted.extracted_symbols = []
+                        let keep_alive_constraints = false
+                        redacted.kind = match n.kind {
+                            .System(_) => .System("[ERASED]")
+                            .User { constraints, is_pinned_constraint, .. } => {
+                                // Preserve non-matching safety constraints even when erasing PII from user text!
+                                let kept_c: Vec<str> = []
+                                for c in constraints {
+                                    if !std.text.ascii_lower_str(c).contains(needle) { kept_c.push(c.clone()) }
+                                }
+                                if !kept_c.is_empty() { keep_alive_constraints = true }
+                                .User { text: "[ERASED]", constraints: move kept_c, is_pinned_constraint: is_pinned_constraint && keep_alive_constraints }
+                            }
+                            .Assistant { .. } => .Assistant { text: "[ERASED]", reasoning: .None, is_hypothesis: false }
+                            .ToolSpan(sp) => {
+                                let rsp = sp.clone()
+                                rsp.canonical_args_json = "{}"
+                                rsp.error_signature = .None
+                                rsp.reasoning = .None
+                                rsp.outcome = .Full {
+                                    hash: bloodycontext.ArtifactHash.new("")
+                                    body: "[ERASED]"
+                                    ssa_version: .None
+                                    raw_bytes: 8
+                                    token_count: 2
+                                }
+                                .ToolSpan(move rsp)
+                            }
+                            .Fold(f) => {
+                                let rf = f.clone()
+                                rf.summary_line = "[ERASED]"
+                                rf.merkle_refs = []
+                                .Fold(move rf)
+                            }
+                        }
+                        redacted.marked_dead = !keep_alive_constraints
+                        redacted.token_count = if keep_alive_constraints { 16 } else { 2 }
+                        let _ = e.ledger_c.ledger.update_node(move redacted)
+                    }
+                }
+            }
+        }
+    }
+
+    let mut_lessons: u64 = 0
+    let mut_decisions: u64 = 0
+    let mut_facts: u64 = 0
+    let mut_asks: u64 = 0
+
+    if !dry_run && !needle.is_empty() {
+        for ah in retracted_arts {
+            let _ = e.ledger_c.merkle.purge(ah)
+        }
+        let raw_ids: Vec<u64> = []
+        for nid in scrubbed_nodes {
+            raw_ids.push(nid.raw)
+            let _ = e.ledger_c.search.remove_node(nid)
+            e.analysis.ssa.purge_node(nid)
+            e.analysis.pdg.purge_node(nid)
+            let _ = e.analysis.tms.retract_source(nid)
+            let _ = e.analysis.bitemporal.purge_source(nid)
+            e.gov.guard.purge_node(nid)
+            e.gov.trust.purge_node(nid)
+            e.index.bm25.remove_doc(nid.raw)
+            e.index.ppmi.remove_doc(nid.raw)
+            e.index.engram.purge_node(nid.raw)
+            e.index.graph.remove_node(nid.raw)
+            e.sched.cache.purge_node(nid.raw)
+            e.sched.tito.invalidate(nid.raw)
+            let keep_live = match e.ledger_c.ledger.get_view(nid) {
+                .Some(rn) => !rn.marked_dead
+                .None => false
+            }
+            if !keep_live {
+                let _ = e.live_set.remove(nid.raw)
+            }
+            let _ = e.evicted_set.remove(nid.raw)
+        }
+        e.index.ward_tree.purge_nodes(raw_ids, needle)
+        e.index.bm25.scrub_matching(needle)
+        mut_lessons = e.analysis.ssa.scrub_matching(needle)
+        mut_decisions = e.gov.decisions.redact_matching_decisions(needle)
+        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle)
+        mut_asks = e.gov.guard.scrub_matching(needle) + e.gov.profile.scrub_matching(needle)
+        e.sched.lookahead.scrub_matching(needle)
+    }
+
+    let req_id = "erase_${e.turn_index}_${scrubbed_nodes.len()}"
+    let _ = reason
+    bloodycontext.governance.ErasureReceipt.build(
+        req_id, query, e.turn_index, scrubbed_nodes, retracted_arts,
+        mut_lessons, mut_decisions, mut_facts, mut_asks
+    )
+}
+
+pub fn Engine.stats(e: Engine) -> EngineStats {
+    EngineStats {
+        model_id: e.model.model_id.clone()
+        turn_index: e.turn_index
+        user_turn_epoch: e.user_turn_epoch
+        total_nodes: e.ledger_c.ledger.len()
+        active_nodes: e.ledger_c.ledger.active_nodes().len()
+        merkle_artifacts: e.ledger_c.merkle.len()
+        total_true_faults: e.analysis.ssa.total_true_faults
+        total_ssa_kills: e.analysis.ssa.total_kills
+        total_quarantines: e.gov.trust.total_quarantines
+        total_sweeps: e.sched.lazy_sweep.total_sweeps
+        total_kv_hit_tokens: e.total_kv_hit_tokens
+        total_prompt_tokens: e.total_prompt_tokens
+        cumulative_cost_usd: e.cumulative_cost_usd
+        lambda_dual: e.sched.controller.lambda_dual
+        dtaci_alpha: e.sched.controller.dtaci_alpha
+        bytes_per_token_ema: e.sched.controller.bytes_per_token_ema
+        tito_freeze_hits: e.sched.tito.freeze_hits
+        delayed_fault_updates: e.sched.controller.delayed_fault_updates
+    }
+}
+
+/// Executes any of the 34 pure SDK `ToolCall` commands deterministically!
+pub fn Engine.execute_tool(
+    mut e: Engine,
+    call: bloodycontext.tools.ToolCall,
+) -> bloodycontext.tools.ToolOutput needs { bloodycontext.adapters.PatternMatcher } {
+    match call {
+        .FetchArtifact { hash, start_line, end_line } => {
+            let ah = bloodycontext.ArtifactHash.new(hash)
+            if !ah.is_valid() { return bloodycontext.tools.ToolOutput.err("fetch_artifact", "invalid 64-hex artifact hash") }
+            let .Some(raw) = (try e.ledger_c.merkle.get(ah)).ok() else {
+                return bloodycontext.tools.ToolOutput.err("fetch_artifact", "artifact not found")
+            }
+            let slice = match (start_line, end_line) {
+                (.Some(s), .Some(en)) => {
+                    let ls = raw.lines()
+                    let lo = s.saturating_sub(1)
+                    let hi = std.num.min(en, ls.len())
+                    let out_l: Vec<str> = []
+                    for i in lo..hi { out_l.push(ls[i].clone()) }
+                    std.text.join(out_l, "\n")
+                }
+                _ => raw
+            }
+            let w = std.json.Writer.new()
+            w.object { mut w2 => w2.key("hash"); w2.str(ah.hex); w2.key("content"); w2.str(slice) }
+            bloodycontext.tools.ToolOutput.ok_json("fetch_artifact", "fetched ${slice.len()} bytes", std.json.Writer.finish(move w), e.sched.ingress.estimate_tokens(slice))
+        }
+        .SearchArtifact { hash, query, max_hits } => {
+            let ah = bloodycontext.ArtifactHash.new(hash)
+            let .Some(raw) = (try e.ledger_c.merkle.get(ah)).ok() else {
+                return bloodycontext.tools.ToolOutput.err("search_artifact", "artifact not found")
+            }
+            let ql = std.text.ascii_lower_str(query)
+            let ls = raw.lines()
+            let hits: Vec<str> = []
+            for i in 0..ls.len() {
+                if hits.len() >= std.num.max(max_hits, 1) { break }
+                if std.text.ascii_lower_str(ls[i]).contains(ql) {
+                    hits.push("L${i + 1}: ${ls[i]}")
+                }
+            }
+            bloodycontext.tools.ToolOutput.ok_json("search_artifact", "${hits.len()} matches", std.json.encode(hits), hits.len())
+        }
+        .ListArtifacts { limit } => {
+            let hs = e.ledger_c.merkle.list_hashes()
+            let lim = std.num.min(std.num.max(limit, 1), hs.len())
+            let out: Vec<str> = []
+            for i in 0..lim { out.push(hs[i].hex.clone()) }
+            bloodycontext.tools.ToolOutput.ok_json("list_artifacts", "${out.len()} artifacts", std.json.encode(out), out.len())
+        }
+        .ReadSymbolBody { hash, symbol_name } => {
+            let ah = bloodycontext.ArtifactHash.new(hash)
+            let .Some(raw) = (try e.ledger_c.merkle.get(ah)).ok() else {
+                return bloodycontext.tools.ToolOutput.err("read_symbol_body", "artifact not found")
+            }
+            match bloodycontext.transform.read_symbol_body(raw, symbol_name) {
+                .Some(sb) => bloodycontext.tools.ToolOutput.ok_json("read_symbol_body", "found $symbol_name", std.json.encode(sb), e.sched.ingress.estimate_tokens(sb.body))
+                .None => bloodycontext.tools.ToolOutput.err("read_symbol_body", "symbol '$symbol_name' not found")
+            }
+        }
+        .SearchSession { query, limit } => {
+            let hits = e.ledger_c.search.search_session(query, std.num.max(limit, 1))
+            bloodycontext.tools.ToolOutput.ok_json("search_session", "${hits.len()} session hits", std.json.encode(hits), hits.len())
+        }
+        .CompactFocus { query_hint, .. } => {
+            let mat = e.materialize_prompt(query_hint)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "compact_focus",
+                "selected=${mat.selected_node_ids.len()} live_tokens=${mat.live_tokens} kv_hit=${mat.matched_kv_tokens}",
+                std.json.encode(mat), mat.live_tokens
+            )
+        }
+        .ExplainAttribution { limit } => {
+            let lim = std.num.min(std.num.max(limit, 1), e.last_attributions.len())
+            let out: Vec<bloodycontext.optimizer.NodeAttribution> = []
+            for i in 0..lim { out.push(e.last_attributions[i].clone()) }
+            bloodycontext.tools.ToolOutput.ok_json("explain_attribution", "${out.len()} attributions", std.json.encode(out), out.len())
+        }
+        .BranchContext { name, from_node } => {
+            let from_opt: Option<bloodycontext.NodeId> = match from_node {
+                .Some(raw) => .Some(bloodycontext.NodeId.new(raw))
+                .None => .None
+            }
+            try {
+                e.ledger_c.ledger.create_branch(name, from_opt)?
+                bloodycontext.tools.ToolOutput.ok_json("branch_context", "created branch '$name'", "{\"branch\":\"$name\"}", 0)
+            } catch {
+                err => bloodycontext.tools.ToolOutput.err("branch_context", std.text.show(err))
+            }
+        }
+        .SwitchBranch { name } => {
+            try {
+                e.ledger_c.ledger.switch_branch(name)?
+                bloodycontext.tools.ToolOutput.ok_json("switch_branch", "switched to '$name'", "{\"active_branch\":\"$name\"}", 0)
+            } catch {
+                err => bloodycontext.tools.ToolOutput.err("switch_branch", std.text.show(err))
+            }
+        }
+        .RewindContext { target_node } => {
+            try {
+                e.ledger_c.ledger.rewind(bloodycontext.NodeId.new(target_node))?
+                bloodycontext.tools.ToolOutput.ok_json("rewind_context", "rewound to n$target_node", "{\"head\":$target_node}", 0)
+            } catch {
+                err => bloodycontext.tools.ToolOutput.err("rewind_context", std.text.show(err))
+            }
+        }
+        .FoldRegion { node_ids, summary } => {
+            let nids: Vec<bloodycontext.NodeId> = []
+            for raw in node_ids { nids.push(bloodycontext.NodeId.new(raw)) }
+            let (_, saved) = bloodycontext.rewrite.apply_deep_fold(
+                mut e.ledger_c.ledger, mut e.ledger_c.merkle, nids, e.turn_index, e.turn_index,
+                e.user_turn_epoch, summary, [], e.sched.controller.bytes_per_token_ema
+            )
+            bloodycontext.tools.ToolOutput.ok_json("fold_region", "saved $saved tokens", "{\"tokens_saved\":$saved}", saved)
+        }
+        .UnfoldNode { node_id } => {
+            let ok = bloodycontext.rewrite.unfold_tool_node(
+                mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(node_id), e.sched.controller.bytes_per_token_ema
+            )
+            if ok {
+                bloodycontext.tools.ToolOutput.ok_json("unfold_node", "unfolded n$node_id", "{\"unfolded\":true}", 0)
+            } else {
+                bloodycontext.tools.ToolOutput.err("unfold_node", "could not unfold n$node_id")
+            }
+        }
+        .TriggerMarkovReset { keep_recent } => {
+            let (_, saved) = bloodycontext.rewrite.apply_markov_reset(
+                mut e.ledger_c.ledger, mut e.ledger_c.merkle, e.analysis.ssa, e.gov.guard,
+                e.turn_index, e.user_turn_epoch, keep_recent, e.sched.controller.bytes_per_token_ema
+            )
+            bloodycontext.tools.ToolOutput.ok_json("trigger_markov_reset", "reset saved $saved tokens", "{\"tokens_saved\":$saved}", saved)
+        }
+        .PinNode { node_id, reason, ttl_turns, permanent } => {
+            let nid = bloodycontext.NodeId.new(node_id)
+            e.gov.guard.pin(nid, reason, "", e.turn_index, ttl_turns, permanent)
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(n) {
+                n.pinned_override = true
+                let _ = e.ledger_c.ledger.update_node(move n)
+            }
+            bloodycontext.tools.ToolOutput.ok_json("pin_node", "pinned n$node_id", "{\"pinned\":$node_id}", 0)
+        }
+        .UnpinNode { node_id } => {
+            let nid = bloodycontext.NodeId.new(node_id)
+            e.gov.guard.unpin(nid)
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(n) {
+                n.pinned_override = false
+                let _ = e.ledger_c.ledger.update_node(move n)
+            }
+            bloodycontext.tools.ToolOutput.ok_json("unpin_node", "unpinned n$node_id", "{\"unpinned\":$node_id}", 0)
+        }
+        .BrowseTree { query, top_k } => {
+            let hits = e.index.ward_tree.query(query, 6, std.num.max(top_k, 1))
+            let rows: Vec<(u64, f64)> = []
+            for k in hits.keys() {
+                if hits.get_cloned(k) is .Some(s) { rows.push((k, s)) }
+            }
+            let w = std.json.Writer.new()
+            w.array { mut wa =>
+                for (id, sc) in rows {
+                    wa.object { mut wo =>
+                        wo.key("node_id"); wo.u64(id)
+                        wo.key("score"); let _ = try { wo.raw(std.text.show(sc))? } catch { std.json.Bad { .. } => wo.null() }
+                    }
+                }
+            }
+            bloodycontext.tools.ToolOutput.ok_json("browse_tree", "${rows.len()} ward hits", std.json.Writer.finish(move w), rows.len())
+        }
+        .ForecastContextBudget { growth_tokens_per_turn } => {
+            // Bug #11 fix: routed directly through active LazySweepScheduler!
+            let live_t: u64 = 0
+            let dead_t: u64 = 0
+            for n in e.ledger_c.ledger.active_nodes() {
+                if n.marked_dead { dead_t += n.active_token_count() } else { live_t += n.active_token_count() }
+            }
+            let fc = e.sched.lazy_sweep.forecast(live_t, dead_t, growth_tokens_per_turn, e.model.pricing, e.model.usable_window())
+            bloodycontext.tools.ToolOutput.ok_json("forecast_context_budget", fc.recommended_action, std.json.encode(fc), live_t)
+        }
+        .RegisterContract { path, markdown } => {
+            let n = e.gov.dox.register_file(path, markdown)
+            bloodycontext.tools.ToolOutput.ok_json("register_contract", "registered $n rules", "{\"rules_added\":$n}", n)
+        }
+        .ActiveContracts { paths } => {
+            let rs = e.gov.dox.active_rules_for_paths(paths)
+            bloodycontext.tools.ToolOutput.ok_json("active_contracts", "${rs.len()} active rules", std.json.encode(rs), rs.len())
+        }
+        .AttestCommand { command, exit_code, output_summary } => {
+            let h = e.ledger_c.merkle.put(output_summary)
+            let chk = e.gov.dox.attest_command(command, exit_code, e.turn_index, h)
+            bloodycontext.tools.ToolOutput.ok_json("attest_command", if chk.verified { "verified" } else { "rejected" }, std.json.encode(chk), 0)
+        }
+        .CheckSinkPolicy { node_id, sink } => {
+            let lbl = e.gov.trust.label_of(bloodycontext.NodeId.new(node_id))
+            let dec = bloodycontext.governance.check_sink_policy(lbl, sink)
+            bloodycontext.tools.ToolOutput.ok_json("check_sink_policy", std.text.show(dec), std.json.encode(dec), 0)
+        }
+        .ForgetSemantic { query, reason, dry_run } => {
+            let rec = e.forget_semantic(query, reason, dry_run)
+            bloodycontext.tools.ToolOutput.ok_json("forget_semantic", "scrubbed ${rec.scrubbed_nodes.len()} nodes", std.json.encode(rec), rec.scrubbed_nodes.len())
+        }
+        .AddGlossarySynonym { term_a, term_b } => {
+            e.analysis.glossary.add_synonym(term_a, term_b)
+            bloodycontext.tools.ToolOutput.ok_json("add_glossary_synonym", "linked $term_a <-> $term_b", "{\"ok\":true}", 0)
+        }
+        .QueryBitemporal { key, valid_at, tx_at } => {
+            let fs = e.analysis.bitemporal.as_of(key, valid_at, tx_at)
+            bloodycontext.tools.ToolOutput.ok_json("query_bitemporal", "${fs.len()} facts", std.json.encode(fs), fs.len())
+        }
+        .RecordDecision { topic, choice, rationale, tags } => {
+            let src = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let id = e.gov.decisions.record_decision(topic, choice, rationale, e.turn_index, src, tags)
+            bloodycontext.tools.ToolOutput.ok_json("record_decision", "recorded decision #$id", "{\"decision_id\":$id}", 0)
+        }
+        .RecordDecisionOutcome { decision_id, positive } => {
+            let ok = e.gov.decisions.record_outcome(decision_id, positive)
+            if ok {
+                bloodycontext.tools.ToolOutput.ok_json("record_decision_outcome", "updated decision #$decision_id", "{\"ok\":true}", 0)
+            } else {
+                bloodycontext.tools.ToolOutput.err("record_decision_outcome", "unknown decision #$decision_id")
+            }
+        }
+        .QueryPrecedents { query, top_k } => {
+            let terms = bloodycontext.info.tokenize_info_terms(query)
+            let ranked = e.gov.decisions.rank_precedents(terms, e.analysis.glossary, std.num.max(top_k, 1))
+            let recs: Vec<bloodycontext.governance.DecisionRecord> = []
+            for (r, _) in move ranked { recs.push(move r) }
+            bloodycontext.tools.ToolOutput.ok_json("query_precedents", "${recs.len()} precedents", std.json.encode(recs), recs.len())
+        }
+        .ValidateOkfMemory { entries } => {
+            let (_, rep) = bloodycontext.governance.validate_okf_bundle(entries)
+            bloodycontext.tools.ToolOutput.ok_json("validate_okf_memory", if rep.ok { "valid" } else { "errors" }, std.json.encode(rep), rep.document_count)
+        }
+        .RenderRepoMap { active_paths, max_tokens } => {
+            let txt = e.index.repo_map.render(active_paths, std.num.max(max_tokens, 64), e.sched.controller.bytes_per_token_ema)
+            let w = std.json.Writer.new()
+            w.object { mut w2 => w2.key("repo_map"); w2.str(txt) }
+            bloodycontext.tools.ToolOutput.ok_json("render_repo_map", "rendered ${txt.len()}B", std.json.Writer.finish(move w), e.sched.ingress.estimate_tokens(txt))
+        }
+        .UpdateProfile { key, value, is_static } => {
+            if is_static { e.gov.profile.set_static(key, value) } else { e.gov.profile.set_dynamic(key, value) }
+            bloodycontext.tools.ToolOutput.ok_json("update_profile", "updated $key", "{\"ok\":true}", 0)
+        }
+        .RegisterTtsrRule { id, pattern, injection_text, priority } => {
+            e.gov.ttsr.register(id, pattern, injection_text, priority)
+            bloodycontext.tools.ToolOutput.ok_json("register_ttsr_rule", "registered $id", "{\"ok\":true}", 0)
+        }
+        .DiscoverTools { query, category, limit } => {
+            let hits = e.ledger_c.search.discover_catalog(query, category, std.num.max(limit, 1))
+            let entries: Vec<bloodycontext.ledger.CatalogEntry> = []
+            for (ent, _) in move hits { entries.push(move ent) }
+            bloodycontext.tools.ToolOutput.ok_json("discover_tools", "${entries.len()} tools", std.json.encode(entries), entries.len())
+        }
+        .SpawnSubagent { agent_id, read_only, write_paths } => {
+            let role: bloodycontext.adapters.SubagentRole = if read_only { .ReadOnly } else { .ScopedWriter }
+            let z0_h = bloodycontext.ledger.hash_str(e.system_prompt)
+            match e.gov.subagents.spawn(agent_id, role, write_paths, z0_h) {
+                .Ok(lease) => bloodycontext.tools.ToolOutput.ok_json("spawn_subagent", "spawned ${lease.agent_id}", std.json.encode(lease), 0)
+                .Err(msg) => bloodycontext.tools.ToolOutput.err("spawn_subagent", msg)
+            }
+        }
+        .CompressPayload { payload, tool_name, query_hint, ingest } => {
+            let h = e.ledger_c.merkle.put(payload)
+            let qset: Set<str> = Set.new()
+            for qt in bloodycontext.info.tokenize_info_terms(query_hint) { let _ = qset.insert(qt.clone()) }
+            let ctx = bloodycontext.transform.CrushContext {
+                hash: h.clone()
+                tool_name: tool_name.clone()
+                query_terms: move qset
+                active_symbols: Set.new()
+                forward_ref_keys: e.sched.telemetry.forward_ref_map(tool_name)
+                bytes_per_token: e.sched.controller.bytes_per_token_ema
+                target_tokens: 512
+                fidelity_multiplier: e.sched.controller.compaction_fidelity
+                is_direct_resource_read: false
+                density_rho: .Some(bloodycontext.info.intrinsic_density(payload))
+            }
+            let out_body = match bloodycontext.transform.route_and_crush(payload, ctx) {
+                .Some(c) => c.body
+                .None => payload.clone()
+            }
+            if ingest {
+                let _ = e.ingest(.ToolExecution {
+                    call_id: "compress_${e.turn_index}"
+                    tool_name: tool_name.clone()
+                    args_json: "{}"
+                    raw_output: payload.clone()
+                    effects: []
+                    is_error: false
+                    error_signature: .None
+                    reasoning: .None
+                })
+            }
+            let saved = e.sched.ingress.estimate_tokens(payload).saturating_sub(e.sched.ingress.estimate_tokens(out_body))
+            let w = std.json.Writer.new()
+            w.object { mut w2 =>
+                w2.key("hash"); w2.str(h.hex)
+                w2.key("compressed"); w2.str(out_body)
+                w2.key("tokens_saved"); w2.u64(saved)
+            }
+            bloodycontext.tools.ToolOutput.ok_json("compress_payload", "saved $saved tokens", std.json.Writer.finish(move w), saved)
+        }
+        .GetStats => {
+            let st = e.stats()
+            bloodycontext.tools.ToolOutput.ok_json("get_stats", "turn=${st.turn_index} nodes=${st.total_nodes}", std.json.encode(st), 0)
+        }
+        .IngestTurn { event } => {
+            let ir = e.ingest(event)
+            bloodycontext.tools.ToolOutput.ok_json("ingest_turn", "ingested ${ir.node_id.label()}", std.json.encode(ir), ir.token_count)
+        }
+    }
+}
+
+/// Deterministic full restart rehydration from WAL `LedgerEvent`s + `MerkleStore` (Bug #3 fix!).
+pub fn Engine.replay_from_events(
+    model: bloodycontext.ModelSpec,
+    config: bloodycontext.EngineConfig,
+    events: [bloodycontext.ledger.LedgerEvent],
+    merkle: bloodycontext.ledger.MerkleStore,
+) -> Engine fails { bloodycontext.ContextError } {
+    let eng = Engine.new(model, config)
+    eng.ledger_c.merkle = merkle.clone()
+    for ev in events {
+        eng.ledger_c.ledger.apply_event(ev.clone())?
+    }
+    // Deterministically rebuild ALL derived indexes (BM25, PPMI, Engram, WardTree, Graph, PDG, SSA, Cache, Backstops)!
+    for nid in eng.ledger_c.ledger.all_node_ids() {
+        if eng.ledger_c.ledger.get_cloned(nid) is .Some(n) {
+            if n.turn_index > eng.turn_index { eng.turn_index = n.turn_index }
+            if n.user_turn_epoch > eng.user_turn_epoch { eng.user_turn_epoch = n.user_turn_epoch }
+            if n.kind is .System(s) { eng.system_prompt = s.clone() }
+            if n.kind is .User { text, .. } {
+                eng.last_query_hint = text.clone()
+                eng.gov.guard.record_user_ask(text, n.turn_index, nid)
+            }
+            if n.pinned_override || n.stability_zone == .Zone0Immutable {
+                eng.gov.guard.pin(nid, "rehydrated_pin", "", n.turn_index, 1_000_000, true)
+            }
+            if !n.marked_dead {
+                let _ = eng.live_set.insert(nid.raw)
+            }
+            index_dag_node(mut eng, n)
+        }
+    }
+    eng
+}
+
+test "engine: full end-to-end ingest, materialize, TITO, KV hit, tool dispatch, erasure & WAL replay" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+    let eng = Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v1())
+    eng.set_system_prompt("You are BloodyContext.\nTimestamp: 2026-12-30T20:00:00Z")
+
+    let r1 = eng.ingest(.UserMessage { text: "Fix JWT signature bug in src/auth.rs", constraints: ["Never log secrets"], pin: true })
+    assert r1.node_id.raw >= 1
+
+    let log_out = ""
+    for i in 0..45 {
+        if i == 22 { log_out.push("error[E0308]: invalid ed25519 signature in src/auth.rs:42\n") }
+        else { log_out.push("2026-12-30T20:00:0${i % 9}Z INFO Compiling crate dep_$i ok\n") }
+    }
+    let h_auth = bloodycontext.ledger.hash_str(log_out)
+    let r2 = eng.ingest(.ToolExecution {
+        call_id: "t1", tool_name: "run_test", args_json: "{\"target\":\"auth\"}",
+        raw_output: log_out, effects: [.Read { key: bloodycontext.ResourceKey.file("src/auth.rs"), content_hash: h_auth }],
+        is_error: true, error_signature: .Some("E0308:auth.rs"), reasoning: .None
+    })
+    assert r2.was_crushed
+
+    let m1 = eng.materialize_prompt("JWT signature error auth.rs")
+    assert m1.live_tokens > 0 && m1.wire.total_prompt_tokens <= eng.model.usable_window()
+    let m2 = eng.materialize_prompt("JWT signature error auth.rs")
+    assert eng.sched.tito.freeze_hits > 0
+
+    // Test SDK tools + full erasure + replay rehydration
+    let fc = eng.execute_tool(.ForecastContextBudget { growth_tokens_per_turn: 400.0 })
+    assert fc.ok
+    let r_secret = eng.ingest(.UserMessage { text: "My private code is TOPSECRET_ALPHA_999", constraints: [], pin: false })
+    assert r_secret.node_id.raw > r2.node_id.raw
+    let receipt = eng.forget_semantic("TOPSECRET_ALPHA_999", "gdpr_user_request", false)
+    assert receipt.scrubbed_nodes.len() >= 1 && receipt.sha256_proof.len() == 64
+    let hits_after = eng.ledger_c.search.search_session("TOPSECRET_ALPHA_999", 5)
+    assert hits_after.is_empty()
+
+    let replayed = Engine.replay_from_events(
+        eng.model, eng.config, eng.ledger_c.ledger.events_view(), eng.ledger_c.merkle
+    )?
+    assert replayed.ledger_c.ledger.len() == eng.ledger_c.ledger.len()
+    let _ = m2
+    }
+}

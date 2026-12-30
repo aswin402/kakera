@@ -1,0 +1,1386 @@
+namespace bloodycontext
+
+/// Monotonic node identifier inside the immutable trajectory DAG.
+@derive(Copy, Eq, Ord, Hash, Show, Default, std.Json)
+pub struct NodeId {
+    pub raw: u64
+}
+
+pub fn NodeId.new(raw: u64) -> NodeId {
+    NodeId { raw }
+}
+
+pub fn NodeId.label(id: NodeId) -> str {
+    "n${id.raw}"
+}
+
+/// Monotonic Static Single Assignment (SSA) version counter per resource.
+@derive(Copy, Eq, Ord, Hash, Show, Default, std.Json)
+pub struct SsaVersion {
+    pub raw: u64
+}
+
+pub fn SsaVersion.new(raw: u64) -> SsaVersion {
+    SsaVersion { raw }
+}
+
+pub fn SsaVersion.label(v: SsaVersion) -> str {
+    "v${v.raw}"
+}
+
+/// SHA-256 content-addressed hash for the Merkle artifact store.
+@derive(Eq, Ord, Hash, Show, Default, std.Json)
+pub struct ArtifactHash {
+    pub hex: str
+}
+
+pub fn ArtifactHash.new(hex: str) -> ArtifactHash {
+    ArtifactHash { hex: hex.clone() }
+}
+
+/// Strict 64-char lowercase hex check (blocks path traversal across storage backends).
+pub fn ArtifactHash.is_valid(h: ArtifactHash) -> bool {
+    h.hex.len() == 64 && std.enc.is_lower_hex(h.hex)
+}
+
+pub fn ArtifactHash.short(h: ArtifactHash) -> str {
+    let n = std.num.min(h.hex.len(), 12)
+    let end = h.hex.floor_char_boundary(n)
+    h.hex[0..end].clone()
+}
+
+pub fn ArtifactHash.uri(h: ArtifactHash) -> str {
+    "artifact://${h.short()}"
+}
+
+/// Closed 1-based line interval `[start_line, end_line]` for partial-file SSA tracking.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub struct LineSpan {
+    pub start_line: u64
+    pub end_line: u64
+}
+
+pub fn LineSpan.new(start_line: u64, end_line: u64) -> LineSpan {
+    let lo = std.num.min(start_line, end_line)
+    let hi = std.num.max(start_line, end_line)
+    LineSpan { start_line: lo, end_line: hi }
+}
+
+pub fn LineSpan.overlaps(a: LineSpan, b: LineSpan) -> bool {
+    a.start_line <= b.end_line && b.start_line <= a.end_line
+}
+
+/// Canonical typed resource identifier for compiler-style SSA liveness tracking.
+@derive(Eq, Ord, Hash, Show, std.Json)
+pub enum ResourceKey {
+    File { path: str, symbol: Option<str> }
+    EnvVar(str)
+    TestTarget(str)
+    GitRef(str)
+    Url(str)
+    Artifact(str)
+    Custom(str)
+}
+
+pub fn ResourceKey.file(path: str) -> ResourceKey {
+    ResourceKey.File { path: path.clone(), symbol: .None }
+}
+
+pub fn ResourceKey.file_symbol(path: str, symbol: str) -> ResourceKey {
+    ResourceKey.File { path: path.clone(), symbol: .Some(symbol.clone()) }
+}
+
+/// True if `a` encompasses `b` (e.g. a whole-file write kills a symbol read in that file).
+pub fn ResourceKey.covers(a: ResourceKey, b: ResourceKey) -> bool {
+    if a == b {
+        return true
+    }
+    match (a, b) {
+        (.File { path: p1, symbol: .None }, .File { path: p2, symbol: .Some(_) }) => p1 == p2
+        _ => false
+    }
+}
+
+/// Parent container key if this key is symbol-scoped inside a file.
+pub fn ResourceKey.file_container(k: ResourceKey) -> Option<ResourceKey> {
+    match k {
+        .File { path, symbol: .Some(_) } => .Some(ResourceKey.File { path: path.clone(), symbol: .None })
+        _ => .None
+    }
+}
+
+pub fn ResourceKey.display(k: ResourceKey) -> str {
+    match k {
+        .File { path, symbol: .Some(sym) } => "file:$path::$sym"
+        .File { path, symbol: .None } => "file:$path"
+        .EnvVar(v) => "env:$v"
+        .TestTarget(t) => "test:$t"
+        .GitRef(r) => "git:$r"
+        .Url(u) => "url:$u"
+        .Artifact(a) => "art:$a"
+        .Custom(c) => "res:$c"
+    }
+}
+
+/// Deterministic abstract state effect attached to a tool span or environment event.
+@derive(Eq, Show, std.Json)
+pub enum ToolEffect {
+    Read { key: ResourceKey, content_hash: ArtifactHash }
+    Write { key: ResourceKey, content_hash: ArtifactHash }
+    TestFail { target: str, signature: str }
+    TestPass { target: str }
+    ErrorSignal { signature: str, target: Option<ResourceKey> }
+    Command { command: str, read_only: bool }
+    NoOp
+}
+
+/// Classified payload syntax family for live-zone structural compression.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ContentKind {
+    Json
+    LogTrace
+    UnifiedDiff
+    Tabular
+    SourceCode
+    Config
+    PlainText
+}
+
+pub fn ContentKind.tag(k: ContentKind) -> str {
+    match k {
+        .Json => "json"
+        .LogTrace => "log"
+        .UnifiedDiff => "diff"
+        .Tabular => "tabular"
+        .SourceCode => "code"
+        .Config => "config"
+        .PlainText => "text"
+    }
+}
+
+/// Lifecycle state of an offloaded or killed payload stub.
+@derive(Eq, Show, std.Json)
+pub enum StubStatus {
+    Offloaded
+    IngressSpilled
+    SupersededBy { resource: str, version: SsaVersion }
+    Folded { region_id: u64 }
+    LiveAlias { live_node: NodeId }
+}
+
+/// Deterministic structural metadata preserved inside a compact pointer stub.
+@derive(Show, std.Json)
+pub struct StubMeta {
+    pub kind: str
+    pub resource: Option<str>
+    pub ssa_version: Option<SsaVersion>
+    pub raw_bytes: u64
+    pub line_count: u64
+    pub density_rho: f64
+    pub extracted_symbols: Vec<str>
+    pub extracted_errors: Vec<str>
+    pub preview_head: str
+    pub preview_tail: str
+}
+
+/// Renders a guaranteed non-empty, compact, canonical deterministic stub representation.
+pub fn StubMeta.render(m: StubMeta, hash: ArtifactHash, status: StubStatus) -> str {
+    let status_tag = match status {
+        .Offloaded => "OFFLOADED"
+        .IngressSpilled => "INGRESS_SPILLED"
+        .SupersededBy { resource, version } => "SUPERSEDED($resource@${version.label()})"
+        .Folded { region_id } => "FOLDED(region=$region_id)"
+        .LiveAlias { live_node } => "LIVE_ALIAS(node#${live_node.raw})"
+    }
+    let out = "[LATTICE_STUB status=$status_tag ref=${hash.uri()} kind=${m.kind} bytes=${m.raw_bytes} lines=${m.line_count} rho="
+    std.text.push_f64(mut out, m.density_rho, 2)
+    if m.resource is .Some(res) {
+        out.push(" res=$res")
+    }
+    if m.ssa_version is .Some(ver) {
+        out.push(" ssa=${ver.label()}")
+    }
+    out.push("]")
+    if status is .LiveAlias { live_node } {
+        out.push("\nUnchanged: verbatim content already live in prefix at node#${live_node.raw}.\nRecover: fetch_artifact(\"${hash.hex}\")")
+        return out
+    }
+    if !m.extracted_errors.is_empty() {
+        out.push("\nErrors: ")
+        out.push(std.text.join(m.extracted_errors, " | "))
+    }
+    if !m.extracted_symbols.is_empty() {
+        out.push("\nSymbols: ")
+        out.push(std.text.join(m.extracted_symbols, ", "))
+    }
+    if !m.preview_head.is_empty() {
+        out.push("\nHead: ")
+        out.push(m.preview_head)
+    }
+    if !m.preview_tail.is_empty() {
+        out.push("\nTail: ")
+        out.push(m.preview_tail)
+    }
+    out.push("\nRecover: fetch_artifact(\"${hash.hex}\")")
+    out
+}
+
+/// 4-tier Multi-Resolution Ladder inside an atomic `ToolSpan`.
+/// Ordinal ranks for Theorem 6.2 Strong Normalization: Full(2) > Crushed(1) > Stub(0).
+@derive(Show, std.Json)
+pub enum Outcome {
+    Full {
+        hash: ArtifactHash
+        body: str
+        ssa_version: Option<SsaVersion>
+        raw_bytes: u64
+        token_count: u64
+    }
+    Crushed {
+        hash: ArtifactHash
+        body: str
+        content_kind: ContentKind
+        ssa_version: Option<SsaVersion>
+        raw_bytes: u64
+        original_tokens: u64
+        token_count: u64
+        preserved_signals: u64
+        lossless: bool
+    }
+    Stub {
+        hash: ArtifactHash
+        meta: StubMeta
+        status: StubStatus
+        token_count: u64
+    }
+}
+
+pub fn Outcome.hash_view(o: Outcome) -> view ArtifactHash {
+    match o {
+        .Full { hash, .. } => hash
+        .Crushed { hash, .. } => hash
+        .Stub { hash, .. } => hash
+    }
+}
+
+pub fn Outcome.token_count(o: Outcome) -> u64 {
+    match o {
+        .Full { token_count, .. } => token_count
+        .Crushed { token_count, .. } => token_count
+        .Stub { token_count, .. } => token_count
+    }
+}
+
+pub fn Outcome.is_full(o: Outcome) -> bool {
+    o is .Full { .. } | .Crushed { .. }
+}
+
+pub fn Outcome.is_raw_full(o: Outcome) -> bool {
+    o is .Full { .. }
+}
+
+pub fn Outcome.is_crushed(o: Outcome) -> bool {
+    o is .Crushed { .. }
+}
+
+pub fn Outcome.resolution_rank(o: Outcome) -> u64 {
+    match o {
+        .Full { .. } => 2
+        .Crushed { .. } => 1
+        .Stub { .. } => 0
+    }
+}
+
+pub fn Outcome.ssa_version(o: Outcome) -> Option<SsaVersion> {
+    match o {
+        .Full { ssa_version, .. } => ssa_version
+        .Crushed { ssa_version, .. } => ssa_version
+        .Stub { meta, .. } => meta.ssa_version
+    }
+}
+
+pub fn Outcome.render_text(o: Outcome) -> str {
+    match o {
+        .Full { body, .. } => if body.is_empty() { "[empty tool output]" } else { body.clone() }
+        .Crushed { body, .. } => if body.is_empty() { "[empty tool output]" } else { body.clone() }
+        .Stub { hash, meta, status, .. } => meta.render(hash, status)
+    }
+}
+
+/// Provider-signed or turn-scoped reasoning block treated as an opaque immutable blob.
+@derive(Eq, Show, std.Json)
+pub struct ReasoningBlock {
+    pub content: str
+    pub signature: Option<str> = .None
+    pub opaque_encrypted: bool = false
+    pub user_turn_epoch: u64 = 0
+    pub token_count: u64 = 0
+}
+
+/// Session-typed atomic product node pairing `tool_use` and `tool_result` indivisibly.
+@derive(Show, std.Json)
+pub struct ToolSpan {
+    pub call_id: str
+    pub tool_name: str
+    pub canonical_args_json: str
+    pub args_hash: ArtifactHash
+    pub args_spilled: bool
+    pub args_token_count: u64
+    pub outcome: Outcome
+    pub effects: Vec<ToolEffect>
+    pub is_error: bool
+    pub error_signature: Option<str>
+    pub reasoning: Option<ReasoningBlock>
+}
+
+pub fn ToolSpan.total_tokens(ts: ToolSpan) -> u64 {
+    let r_toks = match ts.reasoning {
+        .Some(r) => r.token_count
+        .None => 0
+    }
+    ts.args_token_count + ts.outcome.token_count() + r_toks + 12
+}
+
+pub fn ToolSpan.is_full(ts: ToolSpan) -> bool {
+    ts.outcome.is_full()
+}
+
+/// Term-weight entry used inside sparse fold centroids.
+@derive(Show, std.Json)
+pub struct TermWeight {
+    pub term: str
+    pub weight: f64
+}
+
+/// Resource SSA delta entry inside a `FoldNode`.
+@derive(Eq, Show, std.Json)
+pub struct LiveDeltaEntry {
+    pub resource: str
+    pub version: SsaVersion
+}
+
+/// Deterministic folded sub-task node created by SESE dominators or Leiden folding.
+@derive(Show, std.Json)
+pub struct FoldNode {
+    pub region_id: u64
+    pub entry_node: NodeId
+    pub exit_node: NodeId
+    pub folded_nodes: Vec<NodeId>
+    pub merkle_refs: Vec<ArtifactHash>
+    pub live_state_delta: Vec<LiveDeltaEntry>
+    pub resolved_targets: Vec<str>
+    pub summary_line: str
+    pub token_count: u64
+    pub intra_dispersion: f64 = 0.0
+    pub centroid_terms: Vec<TermWeight> = []
+    pub original_tokens: u64 = 0
+}
+
+pub fn FoldNode.render_text(f: FoldNode) -> str {
+    let out = "[LATTICE_FOLD region=${f.region_id} nodes=${f.folded_nodes.len()} entry=${f.entry_node.label()} exit=${f.exit_node.label()}] ${f.summary_line}"
+    if !f.live_state_delta.is_empty() {
+        out.push("\nLiveDelta: ")
+        let parts: Vec<str> = []
+        for entry in f.live_state_delta {
+            parts.push("${entry.resource}@${entry.version.label()}")
+        }
+        out.push(std.text.join(parts, ", "))
+    }
+    if !f.resolved_targets.is_empty() {
+        out.push("\nResolved: ")
+        out.push(std.text.join(f.resolved_targets, ", "))
+    }
+    if !f.merkle_refs.is_empty() {
+        let refs: Vec<str> = []
+        let limit = std.num.min(f.merkle_refs.len(), 6)
+        for i in 0..limit {
+            refs.push(f.merkle_refs[i].short())
+        }
+        out.push("\nMerkleRefs(${f.merkle_refs.len()}): ")
+        out.push(std.text.join(refs, ", "))
+    }
+    out
+}
+
+/// Algebraic node variants in the trajectory DAG.
+@derive(Show, std.Json)
+pub enum NodeKind {
+    System(str)
+    User {
+        text: str
+        constraints: Vec<str>
+        is_pinned_constraint: bool
+    }
+    Assistant {
+        text: str
+        reasoning: Option<ReasoningBlock>
+        is_hypothesis: bool
+    }
+    ToolSpan(ToolSpan)
+    Fold(FoldNode)
+}
+
+/// Stratified prefix stability zone (Zone 0 immutable -> Zone 2 volatile).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum StabilityZone {
+    Zone0Immutable
+    Zone1Stable
+    Zone2Volatile
+}
+
+/// Node stored inside the immutable trajectory DAG.
+@derive(Show, std.Json)
+pub struct DagNode {
+    pub id: NodeId
+    pub parent_id: Option<NodeId>
+    pub branch_id: str
+    pub turn_index: u64
+    pub user_turn_epoch: u64
+    pub kind: NodeKind
+    pub token_count: u64
+    pub raw_bytes: u64
+    pub density_rho: f64
+    pub causal_parents: Vec<NodeId>
+    pub pinned_override: bool
+    pub stability_zone: StabilityZone
+    pub extracted_symbols: Vec<str>
+    pub referenced_resources: Vec<ResourceKey>
+    pub marked_dead: bool
+}
+
+pub fn DagNode.searchable_text(n: DagNode) -> str {
+    match n.kind {
+        .System(s) => s.clone()
+        .User { text, constraints, .. } => {
+            if constraints.is_empty() {
+                text.clone()
+            } else {
+                "$text\n${std.text.join(constraints, "\n")}"
+            }
+        }
+        .Assistant { text, .. } => text.clone()
+        .ToolSpan(ts) => "${ts.tool_name} ${ts.canonical_args_json} ${ts.outcome.render_text()}"
+        .Fold(f) => f.render_text()
+    }
+}
+
+priv fn push_bytes_capped(mut out: std.bytes.Bytes, src: [u8], cap: u64) {
+    let rem = cap.saturating_sub(out.len())
+    if rem > 0 {
+        let take = std.num.min(src.len(), rem)
+        out.push_bytes(src[0..take])
+    }
+}
+
+/// Bounded zero-waste prefix extractor returning up to `max_bytes` of searchable bytes.
+pub fn DagNode.searchable_prefix_bytes(n: DagNode, max_bytes: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(std.num.min(max_bytes, 2048))
+    match n.kind {
+        .System(s) => push_bytes_capped(mut out, s, max_bytes)
+        .User { text, constraints, .. } => {
+            push_bytes_capped(mut out, text, max_bytes)
+            for c in constraints {
+                if out.len() >= max_bytes { break }
+                push_bytes_capped(mut out, "\n", max_bytes)
+                push_bytes_capped(mut out, c, max_bytes)
+            }
+        }
+        .Assistant { text, .. } => push_bytes_capped(mut out, text, max_bytes)
+        .ToolSpan(ts) => {
+            push_bytes_capped(mut out, ts.tool_name, max_bytes)
+            push_bytes_capped(mut out, " ", max_bytes)
+            push_bytes_capped(mut out, ts.canonical_args_json, max_bytes)
+            push_bytes_capped(mut out, " ", max_bytes)
+            if out.len() < max_bytes {
+                match ts.outcome {
+                    .Full { body, .. } => push_bytes_capped(mut out, body, max_bytes)
+                    .Crushed { body, .. } => push_bytes_capped(mut out, body, max_bytes)
+                    .Stub { hash, meta, status, .. } => {
+                        let rendered = meta.render(hash, status)
+                        push_bytes_capped(mut out, rendered, max_bytes)
+                    }
+                }
+            }
+        }
+        .Fold(f) => {
+            let rendered = f.render_text()
+            push_bytes_capped(mut out, rendered, max_bytes)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn DagNode.active_token_count(n: DagNode) -> u64 {
+    match n.kind {
+        .ToolSpan(ts) => ts.total_tokens()
+        .Fold(f) => f.token_count
+        _ => n.token_count
+    }
+}
+
+pub fn DagNode.is_full_tool_span(n: DagNode) -> bool {
+    match n.kind {
+        .ToolSpan(ts) => ts.is_full()
+        _ => false
+    }
+}
+
+/// Target LLM provider family for exact protocol adaptation (all 14 LATTICE providers).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ProviderKind {
+    Anthropic
+    OpenAiResponses
+    OpenAiChat
+    DeepSeekV32
+    PortalNative
+    LmCachePrefix
+    LmCacheBlend
+    BasinKVLocal
+    MiniMax
+    ZaiGlm
+    QwenDashScope
+    QwenHybridLinear
+    MFlashKv
+    Generic
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ReasoningEffort {
+    Low
+    High
+    Max
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ThinkingRetentionPolicy {
+    PreserveAll
+    ActiveTurnEpochOnly
+    SkiRentalAdaptive
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum RetrievalMode {
+    Full
+    Reindex
+    Reuse
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum FoldScale {
+    Granular
+    Deep
+}
+
+@derive(Eq, Show, std.Json)
+pub struct MediaAttachment {
+    pub hash: ArtifactHash
+    pub media_type: str
+    pub width: u32
+    pub height: u32
+    pub est_tokens: u64
+}
+
+/// Exact provider / serving-engine pricing and KV-cache physics across all 5 serving regimes.
+@derive(Copy, Show, std.Json)
+pub struct ProviderPricing {
+    pub prefill_per_mtok: f64
+    pub cache_write_per_mtok: f64
+    pub cache_read_per_mtok: f64
+    pub supports_prefix_cache: bool = true
+    pub supports_portal_visibility: bool = false
+    pub supports_cache_blend: bool = false
+    pub blend_recompute_ratio: f64 = 1.0
+    pub blend_min_tokens: u64 = 0
+    pub cache_block_tokens: u64 = 1
+    pub min_cache_prefix_tokens: u64 = 0
+    pub cache_ttl_secs: u64 = 300
+    pub requires_forced_thinking: bool = false
+    pub supports_defer_loading: bool = false
+    pub hybrid_recurrent_ratio: f64 = 0.0
+    pub interleaved_thinking_default: bool = false
+    pub supports_ssd_kv_tier: bool = false
+    pub hbm_hot_pool_tokens: u64 = 0
+    pub ssd_cache_read_per_mtok: f64 = 0.0
+}
+
+pub fn ProviderPricing.anthropic_sonnet() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 3.0
+        cache_write_per_mtok: 3.75
+        cache_read_per_mtok: 0.30
+        min_cache_prefix_tokens: 1024
+        supports_defer_loading: true
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.openai_codex() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 2.50
+        cache_write_per_mtok: 2.50
+        cache_read_per_mtok: 0.25
+        cache_block_tokens: 128
+        min_cache_prefix_tokens: 1024
+        cache_ttl_secs: 600
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.deepseek_v32() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.28
+        cache_write_per_mtok: 0.28
+        cache_read_per_mtok: 0.028
+        cache_block_tokens: 64
+        min_cache_prefix_tokens: 64
+        cache_ttl_secs: 3600
+    }
+}
+
+pub fn ProviderPricing.deepseek_v4_pro() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.66
+        cache_write_per_mtok: 0.66
+        cache_read_per_mtok: 0.022
+        cache_block_tokens: 64
+        min_cache_prefix_tokens: 64
+        cache_ttl_secs: 3600
+        supports_defer_loading: true
+    }
+}
+
+pub fn ProviderPricing.deepseek_v41_flash() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.15
+        cache_write_per_mtok: 0.15
+        cache_read_per_mtok: 0.003
+        cache_block_tokens: 64
+        min_cache_prefix_tokens: 64
+        cache_ttl_secs: 3600
+        supports_defer_loading: true
+    }
+}
+
+pub fn ProviderPricing.minimax_m4() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.80
+        cache_write_per_mtok: 0.80
+        cache_read_per_mtok: 0.05
+        cache_block_tokens: 16
+        min_cache_prefix_tokens: 64
+        cache_ttl_secs: 3600
+        supports_defer_loading: true
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.minimax_m3() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.30
+        cache_write_per_mtok: 0.30
+        cache_read_per_mtok: 0.06
+        cache_block_tokens: 128
+        min_cache_prefix_tokens: 128
+        cache_ttl_secs: 3600
+        supports_defer_loading: true
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.minimax_m31_flash() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.15
+        cache_write_per_mtok: 0.15
+        cache_read_per_mtok: 0.015
+        cache_block_tokens: 128
+        min_cache_prefix_tokens: 128
+        cache_ttl_secs: 3600
+        supports_defer_loading: true
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.zai_glm_47() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.60
+        cache_write_per_mtok: 0.60
+        cache_read_per_mtok: 0.11
+        cache_block_tokens: 64
+        min_cache_prefix_tokens: 64
+        cache_ttl_secs: 3600
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.zai_glm_5() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 1.00
+        cache_write_per_mtok: 1.00
+        cache_read_per_mtok: 0.20
+        cache_block_tokens: 64
+        min_cache_prefix_tokens: 64
+        cache_ttl_secs: 3600
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.zai_glm_54() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 1.40
+        cache_write_per_mtok: 1.40
+        cache_read_per_mtok: 0.26
+        cache_block_tokens: 64
+        min_cache_prefix_tokens: 64
+        cache_ttl_secs: 3600
+        requires_forced_thinking: true
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.qwen_dashscope() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.50
+        cache_write_per_mtok: 0.625
+        cache_read_per_mtok: 0.05
+        cache_block_tokens: 64
+        min_cache_prefix_tokens: 1024
+        cache_ttl_secs: 300
+        supports_defer_loading: true
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.qwen_hybrid_linear() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.25
+        cache_write_per_mtok: 0.25
+        cache_read_per_mtok: 0.05
+        cache_block_tokens: 64
+        min_cache_prefix_tokens: 256
+        cache_ttl_secs: 3600
+        supports_defer_loading: true
+        hybrid_recurrent_ratio: 0.75
+        interleaved_thinking_default: true
+    }
+}
+
+pub fn ProviderPricing.uncached_api() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 2.0
+        cache_write_per_mtok: 2.0
+        cache_read_per_mtok: 2.0
+        supports_prefix_cache: false
+        cache_ttl_secs: 0
+    }
+}
+
+pub fn ProviderPricing.portal_sglang() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 1.0
+        cache_write_per_mtok: 1.0
+        cache_read_per_mtok: 0.05
+        supports_portal_visibility: true
+        blend_recompute_ratio: 0.0
+        cache_block_tokens: 16
+        min_cache_prefix_tokens: 16
+        cache_ttl_secs: 3600
+    }
+}
+
+pub fn ProviderPricing.lmcache_prefix() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 1.0
+        cache_write_per_mtok: 1.0
+        cache_read_per_mtok: 0.08
+        cache_block_tokens: 256
+        min_cache_prefix_tokens: 256
+        cache_ttl_secs: 3600
+    }
+}
+
+pub fn ProviderPricing.lmcache_blend() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 1.0
+        cache_write_per_mtok: 1.0
+        cache_read_per_mtok: 0.08
+        supports_cache_blend: true
+        blend_recompute_ratio: 0.15
+        blend_min_tokens: 256
+        cache_block_tokens: 256
+        min_cache_prefix_tokens: 256
+        cache_ttl_secs: 3600
+    }
+}
+
+pub fn ProviderPricing.basinkv_local() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.40
+        cache_write_per_mtok: 0.40
+        cache_read_per_mtok: 0.032
+        cache_block_tokens: 16
+        min_cache_prefix_tokens: 64
+        cache_ttl_secs: 7200
+    }
+}
+
+pub fn ProviderPricing.mflashkv_ssd() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.80
+        cache_write_per_mtok: 0.80
+        cache_read_per_mtok: 0.05
+        cache_block_tokens: 16
+        min_cache_prefix_tokens: 64
+        cache_ttl_secs: 7200
+        supports_defer_loading: true
+        interleaved_thinking_default: true
+        supports_ssd_kv_tier: true
+        hbm_hot_pool_tokens: 8_192
+        ssd_cache_read_per_mtok: 0.14
+    }
+}
+
+pub fn ProviderPricing.c_prefill(p: ProviderPricing) -> f64 {
+    p.prefill_per_mtok / 1_000_000.0
+}
+
+pub fn ProviderPricing.c_write(p: ProviderPricing) -> f64 {
+    p.cache_write_per_mtok / 1_000_000.0
+}
+
+pub fn ProviderPricing.c_cache(p: ProviderPricing) -> f64 {
+    if p.supports_prefix_cache {
+        p.cache_read_per_mtok / 1_000_000.0
+    } else {
+        p.c_prefill()
+    }
+}
+
+pub fn ProviderPricing.c_ssd_cache(p: ProviderPricing) -> f64 {
+    if p.supports_ssd_kv_tier && p.ssd_cache_read_per_mtok > 0.0 {
+        p.ssd_cache_read_per_mtok / 1_000_000.0
+    } else {
+        p.c_cache()
+    }
+}
+
+pub fn ProviderPricing.turn_input_cost(p: ProviderPricing, shared_toks: u64, uncached_toks: u64) -> f64 {
+    if !p.supports_prefix_cache {
+        return (shared_toks + uncached_toks).to_f64() * p.c_prefill()
+    }
+    if p.supports_ssd_kv_tier && p.hbm_hot_pool_tokens > 0 {
+        let hbm_shared = std.num.min(shared_toks, p.hbm_hot_pool_tokens)
+        let ssd_shared = shared_toks.saturating_sub(hbm_shared)
+        hbm_shared.to_f64() * p.c_cache()
+            + ssd_shared.to_f64() * p.c_ssd_cache()
+            + uncached_toks.to_f64() * p.c_write()
+    } else {
+        shared_toks.to_f64() * p.c_cache() + uncached_toks.to_f64() * p.c_write()
+    }
+}
+
+pub fn ProviderPricing.discount_ratio(p: ProviderPricing) -> f64 {
+    if !p.supports_prefix_cache || p.prefill_per_mtok <= 0.0 {
+        1.0
+    } else {
+        std.f64.clamp(p.cache_read_per_mtok / p.prefill_per_mtok, 0.001, 1.0)
+    }
+}
+
+/// Complete capability specification for the active primary model (all 19 presets).
+@derive(Show, std.Json)
+pub struct ModelSpec {
+    pub model_id: str
+    pub provider: ProviderKind
+    pub nominal_window: u64
+    pub max_output_tokens: u64
+    pub effective_window: u64
+    pub pricing: ProviderPricing
+}
+
+pub fn ModelSpec.anthropic_200k() -> ModelSpec {
+    ModelSpec {
+        model_id: "claude-sonnet-4", provider: .Anthropic,
+        nominal_window: 200_000, max_output_tokens: 16_384, effective_window: 32_768,
+        pricing: ProviderPricing.anthropic_sonnet()
+    }
+}
+
+pub fn ModelSpec.openai_200k() -> ModelSpec {
+    ModelSpec {
+        model_id: "gpt-5-codex", provider: .OpenAiResponses,
+        nominal_window: 200_000, max_output_tokens: 16_384, effective_window: 32_768,
+        pricing: ProviderPricing.openai_codex()
+    }
+}
+
+pub fn ModelSpec.deepseek_128k() -> ModelSpec {
+    ModelSpec {
+        model_id: "deepseek-v3.2", provider: .DeepSeekV32,
+        nominal_window: 128_000, max_output_tokens: 8_192, effective_window: 24_576,
+        pricing: ProviderPricing.deepseek_v32()
+    }
+}
+
+pub fn ModelSpec.tight_32k_uncached() -> ModelSpec {
+    ModelSpec {
+        model_id: "local-32k", provider: .Generic,
+        nominal_window: 32_768, max_output_tokens: 4_096, effective_window: 12_288,
+        pricing: ProviderPricing.uncached_api()
+    }
+}
+
+pub fn ModelSpec.portal_128k() -> ModelSpec {
+    ModelSpec {
+        model_id: "sglang-portal-128k", provider: .PortalNative,
+        nominal_window: 128_000, max_output_tokens: 8_192, effective_window: 24_576,
+        pricing: ProviderPricing.portal_sglang()
+    }
+}
+
+pub fn ModelSpec.lmcache_prefix_128k() -> ModelSpec {
+    ModelSpec {
+        model_id: "vllm-lmcache-prefix-128k", provider: .LmCachePrefix,
+        nominal_window: 128_000, max_output_tokens: 8_192, effective_window: 24_576,
+        pricing: ProviderPricing.lmcache_prefix()
+    }
+}
+
+pub fn ModelSpec.lmcache_blend_128k() -> ModelSpec {
+    ModelSpec {
+        model_id: "vllm-lmcache-blend-128k", provider: .LmCacheBlend,
+        nominal_window: 128_000, max_output_tokens: 8_192, effective_window: 24_576,
+        pricing: ProviderPricing.lmcache_blend()
+    }
+}
+
+pub fn ModelSpec.basinkv_256k() -> ModelSpec {
+    ModelSpec {
+        model_id: "basinkv-local-256k", provider: .BasinKVLocal,
+        nominal_window: 256_000, max_output_tokens: 8_192, effective_window: 32_768,
+        pricing: ProviderPricing.basinkv_local()
+    }
+}
+
+pub fn ModelSpec.deepseek_v4_pro() -> ModelSpec {
+    ModelSpec {
+        model_id: "deepseek-v4-pro", provider: .DeepSeekV32,
+        nominal_window: 1_000_000, max_output_tokens: 32_768, effective_window: 48_000,
+        pricing: ProviderPricing.deepseek_v4_pro()
+    }
+}
+
+pub fn ModelSpec.deepseek_v41_flash() -> ModelSpec {
+    ModelSpec {
+        model_id: "deepseek-v4.1-flash", provider: .DeepSeekV32,
+        nominal_window: 1_000_000, max_output_tokens: 32_768, effective_window: 32_768,
+        pricing: ProviderPricing.deepseek_v41_flash()
+    }
+}
+
+pub fn ModelSpec.minimax_m4() -> ModelSpec {
+    ModelSpec {
+        model_id: "minimax-m4", provider: .MiniMax,
+        nominal_window: 1_000_000, max_output_tokens: 32_768, effective_window: 40_000,
+        pricing: ProviderPricing.minimax_m4()
+    }
+}
+
+pub fn ModelSpec.minimax_m3() -> ModelSpec {
+    ModelSpec {
+        model_id: "minimax-m3", provider: .MiniMax,
+        nominal_window: 1_000_000, max_output_tokens: 16_384, effective_window: 36_000,
+        pricing: ProviderPricing.minimax_m3()
+    }
+}
+
+pub fn ModelSpec.minimax_m31_flash() -> ModelSpec {
+    ModelSpec {
+        model_id: "minimax-m3.1-flash", provider: .MiniMax,
+        nominal_window: 1_000_000, max_output_tokens: 16_384, effective_window: 36_000,
+        pricing: ProviderPricing.minimax_m31_flash()
+    }
+}
+
+pub fn ModelSpec.glm_47_200k() -> ModelSpec {
+    ModelSpec {
+        model_id: "glm-4.7", provider: .ZaiGlm,
+        nominal_window: 200_000, max_output_tokens: 16_384, effective_window: 32_768,
+        pricing: ProviderPricing.zai_glm_47()
+    }
+}
+
+pub fn ModelSpec.glm_5_200k() -> ModelSpec {
+    ModelSpec {
+        model_id: "glm-5", provider: .ZaiGlm,
+        nominal_window: 200_000, max_output_tokens: 16_384, effective_window: 32_768,
+        pricing: ProviderPricing.zai_glm_5()
+    }
+}
+
+pub fn ModelSpec.glm_54_1m() -> ModelSpec {
+    ModelSpec {
+        model_id: "glm-5.4", provider: .ZaiGlm,
+        nominal_window: 1_000_000, max_output_tokens: 32_768, effective_window: 36_000,
+        pricing: ProviderPricing.zai_glm_54()
+    }
+}
+
+pub fn ModelSpec.qwen_dashscope_256k() -> ModelSpec {
+    ModelSpec {
+        model_id: "qwen3.5-plus", provider: .QwenDashScope,
+        nominal_window: 262_144, max_output_tokens: 16_384, effective_window: 32_768,
+        pricing: ProviderPricing.qwen_dashscope()
+    }
+}
+
+pub fn ModelSpec.qwen_hybrid_linear_256k() -> ModelSpec {
+    ModelSpec {
+        model_id: "qwen3.6-35b-a3b", provider: .QwenHybridLinear,
+        nominal_window: 262_144, max_output_tokens: 16_384, effective_window: 32_768,
+        pricing: ProviderPricing.qwen_hybrid_linear()
+    }
+}
+
+pub fn ModelSpec.mflashkv_1m() -> ModelSpec {
+    ModelSpec {
+        model_id: "minimax-m4-mflashkv", provider: .MFlashKv,
+        nominal_window: 1_000_000, max_output_tokens: 32_768, effective_window: 40_000,
+        pricing: ProviderPricing.mflashkv_ssd()
+    }
+}
+
+pub fn ModelSpec.usable_window(m: ModelSpec) -> u64 {
+    let base = m.nominal_window.saturating_sub(m.max_output_tokens)
+    let safety = std.num.max(base / 50, 256)
+    std.num.max(base.saturating_sub(safety), 1024)
+}
+
+pub fn ModelSpec.from_preset(name: str) -> ModelSpec {
+    let key = std.text.ascii_lower_str(name.trim())
+    match key {
+        "openai" | "openai-200k" | "openai-128k" | "gpt-4o" | "gpt-4.1" => ModelSpec.openai_200k()
+        "deepseek" | "deepseek-128k" | "deepseek-v3" | "deepseek-v3.2" => ModelSpec.deepseek_128k()
+        "deepseek-v4" | "deepseek-v4-pro" => ModelSpec.deepseek_v4_pro()
+        "deepseek-flash" | "deepseek-v4.1-flash" | "deepseek-v41-flash" => ModelSpec.deepseek_v41_flash()
+        "minimax" | "minimax-m4" => ModelSpec.minimax_m4()
+        "mflashkv" | "mflashkv-1m" | "minimax-m4-mflashkv" => ModelSpec.mflashkv_1m()
+        "minimax-m3" => ModelSpec.minimax_m3()
+        "minimax-m3.1-flash" | "minimax-m31-flash" => ModelSpec.minimax_m31_flash()
+        "glm" | "glm-5" | "glm-5-200k" => ModelSpec.glm_5_200k()
+        "glm-4.7" | "glm-47" => ModelSpec.glm_47_200k()
+        "glm-5.4" | "glm-54" | "glm-5.4-1m" => ModelSpec.glm_54_1m()
+        "qwen" | "qwen-dashscope" | "qwen3.5" | "qwen3.5-plus" => ModelSpec.qwen_dashscope_256k()
+        "qwen-hybrid" | "qwen-hybrid-linear" | "qwen3-next" | "qwen3.6" => ModelSpec.qwen_hybrid_linear_256k()
+        "basinkv" | "basinkv-256k" => ModelSpec.basinkv_256k()
+        "local" | "local-32k" | "tight-32k" | "ollama" | "vllm-32k" => ModelSpec.tight_32k_uncached()
+        "lmcache-prefix" | "vllm-lmcache" => ModelSpec.lmcache_prefix_128k()
+        "lmcache-blend" | "cacheblend" => ModelSpec.lmcache_blend_128k()
+        "portal" | "portal-128k" => ModelSpec.portal_128k()
+        _ => ModelSpec.anthropic_200k()
+    }
+}
+
+/// Authoritative provider token usage returned after an API call.
+@derive(Copy, Eq, Show, Default, std.Json)
+pub struct ApiUsageReport {
+    pub input_tokens: u64 = 0
+    pub cache_read_tokens: u64 = 0
+    pub cache_creation_tokens: u64 = 0
+    pub output_tokens: u64 = 0
+}
+
+/// Input event stream fed by any host agent harness into `Engine`.
+@derive(Show, std.Json)
+pub enum TurnEvent {
+    UserMessage {
+        text: str
+        constraints: Vec<str>
+        pin: bool
+    }
+    AssistantMessage {
+        text: str
+        reasoning: Option<ReasoningBlock>
+        is_hypothesis: bool
+    }
+    ToolExecution {
+        call_id: str
+        tool_name: str
+        args_json: str
+        raw_output: str
+        effects: Vec<ToolEffect>
+        is_error: bool
+        error_signature: Option<str>
+        reasoning: Option<ReasoningBlock>
+    }
+    ExternalFileMutation {
+        key: ResourceKey
+        new_content: str
+    }
+    ModelSwitch {
+        new_spec: ModelSpec
+    }
+    SystemPromptRefresh {
+        new_system_prompt: str
+    }
+    RegisterContract {
+        scope_path: str
+        markdown: str
+    }
+    PinNode {
+        node_id: NodeId
+    }
+    UnpinNode {
+        node_id: NodeId
+    }
+    RecordDecision {
+        scenario: str
+        choice: str
+        rationale: str
+        premises: Vec<NodeId>
+        confidence: Option<f64>
+    }
+    ForgetSemantic {
+        query: str
+        reason: str
+        dry_run: bool
+    }
+    MediaFrame {
+        description: str
+        media_type: str
+        width: u32
+        height: u32
+        raw_payload: str
+    }
+}
+
+/// Capability-typed security descriptor for harness tools (default-deny for ReadOnly subagents).
+@derive(Copy, Eq, Hash, Show, Default, std.Json)
+pub struct ToolCapabilities {
+    pub reads_workspace: bool = false
+    pub writes_workspace: bool = false
+    pub exec_shell: bool = false
+    pub network_untrusted: bool = false
+    pub agent_control: bool = false
+}
+
+priv fn split_ascii_alnum_tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && !is_ascii_alnum(bytes[i]) {
+            i += 1
+        }
+        let start = i
+        while i < n && is_ascii_alnum(bytes[i]) {
+            i += 1
+        }
+        if i > start {
+            out.push(std.text.ascii_lower_str(s[start..i].clone()))
+        }
+    }
+    out
+}
+
+pub fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+pub fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn has_any_token(tokens: [str], targets: [str]) -> bool {
+    for t in tokens {
+        for cand in targets {
+            if t == cand { return true }
+        }
+    }
+    false
+}
+
+pub fn ToolCapabilities.classify(tool_name: str, effects: [ToolEffect]) -> ToolCapabilities {
+    let tokens = split_ascii_alnum_tokens(tool_name.trim())
+    let effect_read = false
+    let effect_write = false
+    for e in effects {
+        match e {
+            .Read { .. } => { effect_read = true }
+            .Write { .. } => { effect_write = true }
+            _ => {}
+        }
+    }
+    let agent_control = has_any_token(tokens, ["spawn", "kill", "stop", "abort", "subagent", "agent", "agents"])
+        && !has_any_token(tokens, ["agentsmd"])
+    let exec_shell = has_any_token(tokens, [
+        "command", "cmd", "exec", "shell", "bash", "sh", "zsh", "terminal", "run",
+        "deploy", "publish", "eval", "python", "node", "script"
+    ]) && !has_any_token(tokens, ["test", "tests", "check", "lint", "clippy", "verify"])
+    let is_test_runner = has_any_token(tokens, [
+        "test", "tests", "pytest", "jest", "vitest", "cargo", "forge", "blood", "verify", "check", "lint"
+    ])
+    let network_untrusted = has_any_token(tokens, [
+        "web", "url", "http", "https", "fetch", "scrape", "browser", "curl", "wget",
+        "external", "rss", "email", "mail", "slack", "discord", "jira", "github",
+        "tavily", "playwright", "untrusted", "search"
+    ]) && !has_any_token(tokens, [
+        "artifact", "session", "grep", "ripgrep", "rg", "glob", "file", "symbol", "repo", "codebase", "workspace"
+    ])
+    let writes_workspace = effect_write || has_any_token(tokens, [
+        "write", "edit", "patch", "apply", "delete", "remove", "rm", "mv",
+        "rename", "create", "mkdir", "touch", "format", "fmt", "commit", "push",
+        "merge", "checkout", "reset", "install", "update", "replace", "insert"
+    ])
+    let reads_workspace = effect_read || (
+        !writes_workspace && !exec_shell && !network_untrusted && !agent_control && (
+            has_any_token(tokens, [
+                "read", "view", "cat", "open", "get", "list", "ls", "find", "glob",
+                "grep", "rg", "ripgrep", "diff", "status", "log", "blame", "symbol",
+                "symbols", "outline", "inspect", "discover", "fetch", "repo", "map",
+                "stat", "head", "tail", "tree", "browse", "precedents", "bitemporal",
+                "profile", "dox", "okf", "validate", "attribution", "forecast"
+            ]) || is_test_runner
+        )
+    )
+    ToolCapabilities {
+        reads_workspace, writes_workspace, exec_shell, network_untrusted, agent_control
+    }
+}
+
+pub fn ToolCapabilities.is_readonly_safe(c: ToolCapabilities) -> bool {
+    c.reads_workspace && !c.writes_workspace && !c.exec_shell && !c.agent_control
+}
+
+pub fn ToolCapabilities.is_trusted_local_workspace(c: ToolCapabilities) -> bool {
+    (c.reads_workspace || c.writes_workspace) && !c.network_untrusted && !c.exec_shell
+}
+
+/// Confidentiality axis of the 2D FIDES/CaMeL Product IFC Security Lattice (`Public <= Internal <= Secret`).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ConfidentialityTier {
+    Public
+    Internal
+    Secret
+}
+
+pub fn ConfidentialityTier.join(a: ConfidentialityTier, b: ConfidentialityTier) -> ConfidentialityTier {
+    if a >= b { a } else { b }
+}
+
+pub fn ConfidentialityTier.as_str(c: ConfidentialityTier) -> str {
+    match c {
+        .Public => "public"
+        .Internal => "internal"
+        .Secret => "secret"
+    }
+}
+
+/// Canonical deterministic JSON serialization with recursively sorted object keys (Bug B3 fix).
+pub fn canonical_json_value(val: std.json.Value) -> str {
+    let w = std.json.Writer.new()
+    write_canonical_json(mut w, val)
+    std.json.Writer.finish(move w)
+}
+
+priv fn write_canonical_json(mut w: std.json.Writer, val: std.json.Value) {
+    match val {
+        .Null => w.null()
+        .Bool { value } => w.bool(value)
+        .Number { value } => {
+            let txt = std.text.show(value)
+            let _ = try { w.raw(txt)? } catch { std.json.Bad { .. } => w.null() }
+        }
+        .Str { value } => w.str(value)
+        .List { items } => {
+            w.array { mut w2 =>
+                for i in 0..items.len() {
+                    write_canonical_json(mut w2, items[i])
+                }
+            }
+        }
+        .Object { keys, values } => {
+            // Sort indices by key ascending (preserve last value if duplicate key).
+            let idxs: Vec<u64> = []
+            for i in 0..keys.len() {
+                idxs.push(i)
+            }
+            idxs.sort_by { a, b => keys[a].cmp(keys[b]) }
+            w.object { mut w2 =>
+                for i in idxs {
+                    w2.key(keys[i])
+                    write_canonical_json(mut w2, values[i])
+                }
+            }
+        }
+    }
+}
+
+/// Parses JSON text and returns its canonical recursively-key-sorted encoding (falls back to trimmed raw on non-JSON).
+pub fn canonical_json_str(raw: str) -> str {
+    try {
+        let v = std.json.Value.parse(raw)?
+        canonical_json_value(v)
+    } catch {
+        std.json.Bad { .. } => raw.trim()
+    }
+}
+
+/// Exact IEEE-754 1-ULP `next_down(x)` for zero-parameter BasinKV causal boundary co-fetch.
+pub fn next_down_f64(x: f64) -> f64 {
+    if std.f64.is_nan(x) || x == std.f64.NEG_INFINITY {
+        return x
+    }
+    if x == 0.0 {
+        return std.f64.from_bits(std.f64.SIGN | 1)
+    }
+    let bits = std.f64.to_bits(x)
+    if (bits & std.f64.SIGN) == 0 {
+        std.f64.from_bits(bits - 1)
+    } else {
+        std.f64.from_bits(bits + 1)
+    }
+}
+
+/// Total float comparator (NaN ordered last) for deterministic sorting.
+pub fn cmp_f64_asc(a: f64, b: f64) -> Ordering {
+    let an = std.f64.is_nan(a)
+    let bn = std.f64.is_nan(b)
+    if an && bn { return .Equal }
+    if an { return .Greater }
+    if bn { return .Less }
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+pub fn cmp_f64_desc(a: f64, b: f64) -> Ordering {
+    cmp_f64_asc(b, a)
+}
+
+test "types: ArtifactHash validation, ResourceKey covers, canonical JSON, next_down" {
+    let digest = std.crypto.sha256("hello bloodycontext")
+    let h = ArtifactHash.new(std.enc.hex_32(digest))
+    assert h.is_valid()
+    assert h.short().len() == 12
+    assert !ArtifactHash.new("../../etc/passwd").is_valid()
+    assert !ArtifactHash.new("ABCDEF").is_valid()
+
+    let whole = ResourceKey.file("src/auth.rs")
+    let sym = ResourceKey.file_symbol("src/auth.rs", "verify")
+    assert whole.covers(sym)
+    assert !sym.covers(whole)
+    assert sym.file_container() == .Some(whole)
+
+    let c1 = canonical_json_str(r#"{"b": 1, "a": {"z": true, "m": [3, 2]}}"#)
+    let c2 = canonical_json_str(r#"{"a":{"m":[3,2],"z":true},"b":1}"#)
+    assert c1 == c2
+
+    let nd = next_down_f64(1.0)
+    assert nd < 1.0 && nd > 0.999999999999999
+    assert ModelSpec.from_preset("mflashkv-1m").pricing.supports_ssd_kv_tier
+    assert ToolCapabilities.classify("read_file", []).is_readonly_safe()
+    assert !ToolCapabilities.classify("run_command", []).is_readonly_safe()
+}

@@ -1,0 +1,10 @@
+Workspace {
+    toolchain: "0.0.24"
+    members: [
+        "pkg/core",
+        "pkg/store",
+        "pkg/server",
+        "pkg/bench",
+        "pkg/cli",
+    ]
+}

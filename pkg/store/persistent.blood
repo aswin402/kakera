@@ -1,0 +1,297 @@
+namespace bloodycontext.store
+
+// PersistentEngine (Full Restart Rehydration — Bug #3 Fix!) + Disk-Path OKF §6.2 Symlink-Safe Loaders & DOX Walker.
+
+// ============================================================================
+// 1. Symlink-Safe OKF §6.2 Disk Loaders & DOX Directory Walker
+// ============================================================================
+
+priv fn has_parent_traversal(rel: str) -> bool {
+    let clean = rel.replace("\\", "/")
+    if clean.starts_with("/") || clean == ".." { return true }
+    for part in clean.split("/") {
+        if part == ".." { return true }
+    }
+    false
+}
+
+/// Safely loads an OKF v0.3 directory bundle using `lstat` + `read_regular_bounded_nofollow` (rejects symlinks & `..`!).
+pub fn load_okf_bundle_safe(
+    root_dir: str,
+    max_files: u64,
+    max_file_bytes: u64,
+) -> (Vec<bloodycontext.governance.OkfDocument>, bloodycontext.governance.OkfValidationReport) needs { std.sys.Fs } {
+    let entries: Vec<bloodycontext.governance.OkfFileEntry> = []
+    let queue: std.VecDeque<str> = std.VecDeque.new()
+    queue.push_back("")
+    let lim_files = std.num.max(max_files, 1)
+    let lim_bytes = std.num.max(max_file_bytes, 1_024)
+
+    while queue.pop_front() is .Some(rel_dir) {
+        if entries.len() >= lim_files { break }
+        let list = if rel_dir.is_empty() {
+            try { std.sys.Fs.list(root_dir)? } catch { std.sys.IoError { .. } => continue }
+        } else {
+            try { std.sys.Fs.list(std.path.join(root_dir, rel_dir))? } catch { std.sys.IoError { .. } => continue }
+        }
+        for de in list {
+            if entries.len() >= lim_files { break }
+            if de.name.starts_with(".") { continue }
+            let child_rel = if rel_dir.is_empty() { de.name.clone() } else { "$rel_dir/${de.name}" }
+            let child_full = std.path.join(root_dir, child_rel)
+            // OKF §6.2: strictly reject symlinks via lstat!
+            let st = try { std.sys.Fs.lstat(child_full)? } catch { std.sys.IoError { .. } => continue }
+            if st.kind == .Symlink { continue }
+            if st.kind == .Dir {
+                queue.push_back(move child_rel)
+            } else if st.kind == .File && (de.name.ends_with(".md") || de.name.ends_with(".markdown")) {
+                let raw_b = try { std.sys.Fs.read_regular_bounded_nofollow(child_full, lim_bytes)? } catch { std.sys.IoError { .. } => continue }
+                let text = try { raw_b.to_str()? } catch { std.Malformed { .. } => continue }
+                entries.push(bloodycontext.governance.OkfFileEntry {
+                    rel_path: move child_rel
+                    content: move text
+                })
+            }
+        }
+    }
+    bloodycontext.governance.validate_okf_bundle(entries)
+}
+
+/// Safely exports OKF documents to `root_dir` via `write_atomic`, blocking path traversal and symlinks!
+pub fn export_okf_bundle_safe(
+    root_dir: str,
+    docs: [bloodycontext.governance.OkfDocument],
+) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+    std.sys.Fs.make_dir_all(root_dir)?
+    let written: u64 = 0
+    for d in docs {
+        if has_parent_traversal(d.rel_path) {
+            fail bloodycontext.security_err("path traversal rejected in OKF export: ${d.rel_path}")
+        }
+        let target = std.path.join(root_dir, d.rel_path)
+        if std.sys.Fs.exists(target)? {
+            let st = std.sys.Fs.lstat(target)?
+            if st.kind == .Symlink {
+                fail bloodycontext.security_err("refusing to overwrite symlink in OKF export: $target")
+            }
+        }
+        if (try std.path.parent(target)).ok() is .Some(pdir) {
+            if !pdir.is_empty() { std.sys.Fs.make_dir_all(pdir)? }
+        }
+        let content = bloodycontext.governance.export_okf_document(d)
+        std.sys.Fs.write_atomic(target, content)?
+        written += 1
+    }
+    written
+}
+
+/// Walks `root_dir` safely (no symlink traversal) and registers all 6 DOX contract filenames (incl. `QWEN.md`!).
+pub fn load_dox_contracts_from_dir(
+    root_dir: str,
+    mut lattice: bloodycontext.governance.ContractLattice,
+    max_depth: u64,
+) -> u64 needs { std.sys.Fs } {
+    let total_rules: u64 = 0
+    let queue: std.VecDeque<(str, u64)> = std.VecDeque.new()
+    queue.push_back(("", 0))
+    while queue.pop_front() is .Some((rel_dir, depth)) {
+        if depth > max_depth { continue }
+        let list = if rel_dir.is_empty() {
+            try { std.sys.Fs.list(root_dir)? } catch { std.sys.IoError { .. } => continue }
+        } else {
+            try { std.sys.Fs.list(std.path.join(root_dir, rel_dir))? } catch { std.sys.IoError { .. } => continue }
+        }
+        for de in list {
+            if de.name == ".git" || de.name == "node_modules" || de.name == "target" || de.name == ".blood_db" {
+                continue
+            }
+            let child_rel = if rel_dir.is_empty() { de.name.clone() } else { "$rel_dir/${de.name}" }
+            let child_full = std.path.join(root_dir, child_rel)
+            let st = try { std.sys.Fs.lstat(child_full)? } catch { std.sys.IoError { .. } => continue }
+            if st.kind == .Symlink { continue }
+            if st.kind == .Dir {
+                queue.push_back((move child_rel, depth + 1))
+            } else if st.kind == .File && bloodycontext.governance.is_dox_filename(de.name) {
+                let raw_b = try { std.sys.Fs.read_regular_bounded_nofollow(child_full, 262_144)? } catch { std.sys.IoError { .. } => continue }
+                let text = try { raw_b.to_str()? } catch { std.Malformed { .. } => continue }
+                total_rules += lattice.register_file(child_rel, text)
+            }
+        }
+    }
+    total_rules
+}
+
+// ============================================================================
+// 2. PersistentEngine (Full Event-Sourced Persistence & Restart Rehydration)
+// ============================================================================
+
+@derive(Show, std.Json)
+pub struct PersistedContract {
+    pub path: str
+    pub markdown: str
+}
+
+@derive(Show, std.Json)
+pub struct EpistemicSnapshot {
+    pub system_prompt: str
+    pub namespace_id: str
+    pub contracts: Vec<PersistedContract>
+}
+
+pub struct PersistentEngine {
+    pub dir: str
+    pub engine: bloodycontext.engine.Engine
+    pub packfile: PackfileStore
+    pub wal: WalLedger
+    priv synced_event_cursor: u64
+    priv contracts_log: Vec<PersistedContract>
+}
+
+/// Opens a persistent engine directory, verifying every packfile artifact with SHA-256 and
+/// deterministically rehydrating ALL derived indexes from `trajectory.wal` + `epistemic_state.json`!
+pub fn PersistentEngine.open(
+    dir: str,
+    model: bloodycontext.ModelSpec,
+    config: bloodycontext.EngineConfig,
+) -> PersistentEngine needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let packfile = PackfileStore.open(dir)?
+    let wal = WalLedger.open(dir)?
+    let merkle = packfile.load_into_merkle()?
+    let events = wal.read_all()?
+    let event_count = events.len()
+
+    let eng = bloodycontext.engine.Engine.replay_from_events(model, config, events, merkle)?
+    let contracts_log: Vec<PersistedContract> = []
+    let ep_path = std.path.join(dir, "epistemic_state.json")
+    if std.sys.Fs.exists(ep_path)? {
+        let raw_b = std.sys.Fs.read(ep_path)?
+        let raw = std.text.from_utf8_lossy(raw_b.view_of())
+        if (try std.json.decode<EpistemicSnapshot>(raw)).ok() is .Some(snap) {
+            if !snap.system_prompt.is_empty() && eng.system_prompt.is_empty() {
+                eng.system_prompt = snap.system_prompt
+            }
+            if !snap.namespace_id.is_empty() {
+                eng.namespace_id = snap.namespace_id
+            }
+            for c in snap.contracts {
+                let _ = eng.gov.dox.register_file(c.path, c.markdown)
+                contracts_log.push(c.clone())
+            }
+        }
+    }
+
+    PersistentEngine {
+        dir: dir.clone()
+        engine: move eng
+        packfile: move packfile
+        wal: move wal
+        synced_event_cursor: event_count
+        contracts_log: move contracts_log
+    }
+}
+
+/// Flushes all unsynced Merkle artifacts to the 4 KiB packfile, appends new WAL events, and saves epistemic state.
+pub fn PersistentEngine.flush(mut pe: PersistentEngine) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // 1. Flush any new Merkle artifacts into 4 KiB page-aligned PackfileStore.
+    for h in pe.engine.ledger_c.merkle.list_hashes() {
+        if !pe.packfile.contains(h) {
+            if (try pe.engine.ledger_c.merkle.get(h)).ok() is .Some(body) {
+                let _ = pe.packfile.put(body)?
+            }
+        }
+    }
+    // 2. Append any new WAL events since last flush.
+    let all_ev = pe.engine.ledger_c.ledger.events_view()
+    if all_ev.len() > pe.synced_event_cursor {
+        let delta: Vec<bloodycontext.ledger.LedgerEvent> = []
+        for i in pe.synced_event_cursor..all_ev.len() {
+            delta.push(all_ev[i].clone())
+        }
+        let _ = pe.wal.append_events(delta)?
+        pe.synced_event_cursor = all_ev.len()
+    }
+    // 3. Persist epistemic metadata atomically.
+    let ep_path = std.path.join(pe.dir, "epistemic_state.json")
+    let snap = EpistemicSnapshot {
+        system_prompt: pe.engine.system_prompt.clone()
+        namespace_id: pe.engine.namespace_id.clone()
+        contracts: pe.contracts_log.clone()
+    }
+    std.sys.Fs.write_atomic(ep_path, std.json.encode(snap))?
+}
+
+pub fn PersistentEngine.ingest(
+    mut pe: PersistentEngine,
+    event: bloodycontext.TurnEvent,
+) -> bloodycontext.engine.IngestResult needs { std.sys.Fs } fails { std.sys.IoError } {
+    if event is .RegisterContract { scope_path, markdown } {
+        pe.contracts_log.push(PersistedContract { path: scope_path.clone(), markdown: markdown.clone() })
+    }
+    let res = pe.engine.ingest(event)
+    pe.flush()?
+    res
+}
+
+/// Executes GDPR semantic erasure across memory + zero-fills PackfileStore pages + rewrites WAL atomically!
+pub fn PersistentEngine.forget_semantic(
+    mut pe: PersistentEngine,
+    query: str,
+    reason: str,
+    dry_run: bool,
+) -> bloodycontext.governance.ErasureReceipt needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rec = pe.engine.forget_semantic(query, reason, dry_run)
+    if !dry_run {
+        for ah in rec.retracted_artifacts {
+            let _ = pe.packfile.purge(ah)?
+        }
+        // Rewrite WAL atomically from current redacted DAG state so zero erased payloads survive on disk!
+        let clean_events: Vec<bloodycontext.ledger.LedgerEvent> = []
+        for nid in pe.engine.ledger_c.ledger.all_node_ids() {
+            if pe.engine.ledger_c.ledger.get_cloned(nid) is .Some(n) {
+                clean_events.push(bloodycontext.ledger.LedgerEvent.NodeAppended { node: move n })
+            }
+        }
+        pe.wal.rewrite_atomic(clean_events)?
+        pe.synced_event_cursor = pe.engine.ledger_c.ledger.events_view().len()
+    }
+    rec
+}
+
+test "persistent: full restart rehydration (branches+DAG+Merkle+DOX), GDPR disk zero-fill & OKF safe loader" {
+    provide { std.sys.MemFs } {
+        let dir = "/data/session_01"
+        let pe = PersistentEngine.open(dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v1())?
+        pe.engine.set_system_prompt("You are a native Blood context engine.")
+        let _ = pe.ingest(.RegisterContract { scope_path: "pkg/QWEN.md", markdown: "- MUST run `blood test`\n" })?
+        let r1 = pe.ingest(.UserMessage { text: "Debug auth.rs JWT verification", constraints: [], pin: true })?
+        let r2 = pe.ingest(.UserMessage { text: "Contains sensitive token PIGEON_SECRET_77", constraints: [], pin: false })?
+        let _ = pe.engine.ledger_c.ledger.create_branch("alt", .Some(r1.node_id))?
+        let _ = pe.engine.ledger_c.ledger.switch_branch("alt")?
+        pe.flush()?
+
+        // Reopen from scratch -> MUST preserve active branch, DAG nodes, BM25 search, and DOX contracts!
+        let pe2 = PersistentEngine.open(dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v1())?
+        assert pe2.engine.ledger_c.ledger.active_branch() == "alt"
+        assert pe2.engine.ledger_c.ledger.len() >= 3
+        assert !pe2.engine.ledger_c.search.search_session("auth.rs", 5).is_empty()
+        assert !pe2.engine.gov.dox.active_rules_for_paths(["pkg/foo.blood"]).is_empty()
+
+        // GDPR forget erases from WAL + disk!
+        let rec = pe2.forget_semantic("PIGEON_SECRET_77", "user_erasure", false)?
+        assert rec.scrubbed_nodes.len() >= 1
+        let wal_raw = std.sys.Fs.read_text(pe2.wal.path)?
+        assert !wal_raw.contains("PIGEON_SECRET_77")
+        let _ = r2
+
+        // Safe OKF export + reload roundtrip
+        let doc = bloodycontext.governance.parse_okf_file(bloodycontext.governance.OkfFileEntry {
+            rel_path: "notes/arch.md"
+            content: "---\nid: arch\nkind: spec\ntrust: verified\n---\nArchitecture spec."
+        })
+        let n_wr = export_okf_bundle_safe("/data/okf_dir", [doc])?
+        assert n_wr == 1
+        let (loaded_docs, rep) = load_okf_bundle_safe("/data/okf_dir", 64, 65_536)
+        assert rep.ok && loaded_docs.len() == 1 && loaded_docs[0].frontmatter.id == "arch"
+    }
+}

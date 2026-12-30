@@ -1,0 +1,607 @@
+namespace bloodycontext.server
+
+// Native Streaming HTTP/1.1 Reverse Proxy over `std.sys.Net` (ZERO `curl` subprocesses, ZERO argv key leaks!):
+//   - Intercepts `/v1/messages`, `/v1/chat/completions`, `/v1/responses` (+ `/ns/<ns>/` prefix)
+//   - Live conversation prefix-diff DAG ingestion (Bug #6 Fix!) + optional `--full-materialize`
+//   - Live line-by-line SSE streaming with real-time SSE `usage` parsing calibrating `bytes_per_token_ema`!
+//   - Wire-level Reverse CAPTCHA quarantine + `lmcache.skip_save`, CVE-2025-46570 OS-CSPRNG HMAC `cache_salt`,
+//     GLM-5.4 forced-thinking HTTP-400 guard, DeepSeek stale thinking strip, MiniMax/MFlashKV `reasoning_split`
+//   - Local control routes (`/health`, `/bloodycontext/*` + `/lattice/*` aliases) with constant-time `--admin-token`
+
+pub struct ProxyConfig {
+    pub bind_ip: std.sys.Ipv4Addr
+    pub bind_port: u16
+    pub upstream_host: str
+    pub upstream_ip: std.sys.Ipv4Addr
+    pub upstream_port: u16
+    pub upstream_is_https: bool
+    pub model_preset: str
+    pub max_namespaces: u64
+    pub cache_salt_secret: str
+    pub admin_token: str
+    pub full_materialize: bool
+    pub max_body_bytes: u64
+}
+
+pub fn ProxyConfig.default() -> ProxyConfig {
+    ProxyConfig {
+        bind_ip: std.sys.Ipv4Addr { addr: 0x7f000001 } // 127.0.0.1 loopback default!
+        bind_port: 8787
+        upstream_host: "127.0.0.1"
+        upstream_ip: std.sys.Ipv4Addr { addr: 0x7f000001 }
+        upstream_port: 8000
+        upstream_is_https: false
+        model_preset: "anthropic-200k"
+        max_namespaces: 256
+        cache_salt_secret: ""
+        admin_token: ""
+        full_materialize: false
+        max_body_bytes: 16_777_216
+    }
+}
+
+/// Parses dotted-quad IPv4 (`127.0.0.1`) cleanly into `std.sys.Ipv4Addr` (falls back to loopback).
+pub fn parse_ipv4(s: str) -> std.sys.Ipv4Addr {
+    let parts = s.trim().split(".")
+    if parts.len() != 4 { return std.sys.Ipv4Addr { addr: 0x7f000001 } }
+    let a = (try std.num.parse_u64(parts[0])).ok() ?? 127
+    let b = (try std.num.parse_u64(parts[1])).ok() ?? 0
+    let c = (try std.num.parse_u64(parts[2])).ok() ?? 0
+    let d = (try std.num.parse_u64(parts[3])).ok() ?? 1
+    if a > 255 || b > 255 || c > 255 || d > 255 {
+        return std.sys.Ipv4Addr { addr: 0x7f000001 }
+    }
+    let raw: u32 = ((a << 24) | (b << 16) | (c << 8) | d).to_u32()
+    std.sys.Ipv4Addr { addr: raw }
+}
+
+/// Generates a 32-byte OS CSPRNG hex secret when `--cache-salt-secret` is omitted (CVE-2025-46570!).
+pub fn generate_ephemeral_salt_secret() -> str needs { std.sys.Random } {
+    let bytes = try { std.sys.Random.bytes(32)? } catch { std.os.Errno { .. } => [] }
+    if bytes.len() == 32 {
+        std.enc.hex_str(bytes.view_of())
+    } else {
+        "bloodycontext-fallback-ephemeral-salt"
+    }
+}
+
+pub struct ProxyNamespaceState {
+    pub engine: bloodycontext.engine.Engine
+    pub ingested_msg_count: u64
+    pub requests_proxied: u64
+}
+
+pub struct HttpProxy {
+    pub config: ProxyConfig
+    pub pool: bloodycontext.cache.PureLruPool<ProxyNamespaceState>
+    pub idempotency_cache: bloodycontext.cache.PureLruPool<str>
+    pub total_requests: u64
+    pub total_sse_usage_updates: u64
+}
+
+pub fn HttpProxy.new(config: ProxyConfig) -> HttpProxy {
+    let max_ns = std.num.max(config.max_namespaces, 1)
+    HttpProxy {
+        pool: bloodycontext.cache.PureLruPool.new(max_ns)
+        idempotency_cache: bloodycontext.cache.PureLruPool.new(1_024)
+        config: config.clone()
+        total_requests: 0
+        total_sse_usage_updates: 0
+    }
+}
+
+pub struct ParsedHttpRequest {
+    pub method: str
+    pub path: str
+    pub headers: std.OrderedMap<str, str>
+    pub body: str
+}
+
+pub struct HttpResponse {
+    pub status: u64
+    pub status_text: str
+    pub content_type: str
+    pub extra_headers: Vec<(str, str)>
+    pub body: str
+}
+
+pub fn HttpResponse.json(status: u64, body: str) -> HttpResponse {
+    let st = match status {
+        200 => "OK"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        413 => "Payload Too Large"
+        502 => "Bad Gateway"
+        _ => "Error"
+    }
+    HttpResponse {
+        status
+        status_text: st
+        content_type: "application/json"
+        extra_headers: []
+        body: body.clone()
+    }
+}
+
+pub fn HttpResponse.to_wire(r: HttpResponse) -> str {
+    let out = "HTTP/1.1 ${r.status} ${r.status_text}\r\nContent-Type: ${r.content_type}\r\nContent-Length: ${r.body.len()}\r\nConnection: close\r\n"
+    for (k, v) in r.extra_headers {
+        out.push("$k: $v\r\n")
+    }
+    out.push("\r\n")
+    out.push(r.body)
+    out
+}
+
+/// Parses an HTTP/1.1 request head + body safely.
+pub fn parse_http_request(raw: str) -> Option<ParsedHttpRequest> {
+    let sep = try { raw.find("\r\n\r\n")? } catch { std.NotFound { .. } => return .None }
+    let head = raw[0..sep].clone()
+    let body = if sep + 4 <= raw.len() { raw[sep + 4..raw.len()].clone() } else { "" }
+    let lines = head.split("\r\n")
+    if lines.is_empty() { return .None }
+    let req_parts = lines[0].trim().split(" ")
+    if req_parts.len() < 2 { return .None }
+    let method = req_parts[0].trim()
+    let path = req_parts[1].trim()
+    let headers: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for i in 1..lines.len() {
+        let ln = lines[i]
+        let colon = try { ln.find(":")? } catch { std.NotFound { .. } => continue }
+        let k = std.text.ascii_lower_str(ln[0..colon].trim())
+        let v = ln[colon + 1..ln.len()].trim()
+        headers.insert(move k, move v)
+    }
+    .Some(ParsedHttpRequest {
+        method: move method
+        path: move path
+        headers: move headers
+        body: move body
+    })
+}
+
+/// Extracts `(namespace, stripped_path)` from `/ns/<ns>/...` or `x-bloodycontext-namespace` / `x-lattice-namespace`.
+pub fn resolve_namespace_and_path(path: str, headers: std.OrderedMap<str, str>) -> (str, str) {
+    if path.starts_with("/ns/") {
+        let rest = path[4..path.len()].clone()
+        let slash = try { rest.find("/")? } catch { std.NotFound { .. } => rest.len() }
+        let ns = rest[0..slash].trim()
+        let rem = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
+        if !ns.is_empty() { return (move ns, move rem) }
+    }
+    if headers.get_view("x-bloodycontext-namespace") is .Some(v) {
+        let ns = v.to_owned().trim()
+        if !ns.is_empty() { return (move ns, path.clone()) }
+    }
+    if headers.get_view("x-lattice-namespace") is .Some(v) {
+        let ns = v.to_owned().trim()
+        if !ns.is_empty() { return (move ns, path.clone()) }
+    }
+    ("default", path.clone())
+}
+
+/// Constant-time Bearer token check for local admin control routes (`std.crypto.ct_eq`).
+pub fn check_admin_auth(admin_token: str, headers: std.OrderedMap<str, str>) -> bool {
+    if admin_token.is_empty() { return true }
+    let .Some(auth) = headers.get_view("authorization") else { return false }
+    let a = auth.to_owned().trim()
+    if !a.starts_with("Bearer ") { return false }
+    let provided = a[7..a.len()].trim()
+    let pb: [u8] = provided
+    let tb: [u8] = admin_token
+    if pb.len() != tb.len() { return false }
+    std.crypto.ct_eq(pb, tb)
+}
+
+/// Live SSE `data: {...}` parser extracting Anthropic/OpenAI `usage` reports from streaming chunks!
+pub fn parse_sse_usage_line(line: str) -> Option<bloodycontext.ApiUsageReport> {
+    let t = line.trim()
+    if !t.starts_with("data:") { return .None }
+    let payload = t[5..t.len()].trim()
+    if payload.is_empty() || payload == "[DONE]" { return .None }
+    let val = try { std.json.Value.parse(payload)? } catch { std.json.Bad { .. } => return .None }
+    // Look for top-level `usage` (OpenAI/Anthropic message_delta) or nested `message.usage` (Anthropic message_start).
+    let usage_opt: Option<std.json.Value> = match val.get_view("usage") {
+        .Some(u) if u.is_object() => .Some(u.to_owned())
+        _ => match val.get_view("message") {
+            .Some(m) => match m.get_view("usage") {
+                .Some(u2) if u2.is_object() => .Some(u2.to_owned())
+                _ => .None
+            }
+            .None => .None
+        }
+    }
+    let .Some(u) = usage_opt else { return .None }
+    let inp = json_get_u64(u, "input_tokens", json_get_u64(u, "prompt_tokens", 0))
+    let cread = json_get_u64(u, "cache_read_input_tokens", json_get_u64(u, "cached_tokens", 0))
+    let cwrite = json_get_u64(u, "cache_creation_input_tokens", 0)
+    let outp = json_get_u64(u, "output_tokens", json_get_u64(u, "completion_tokens", 0))
+    if inp == 0 && cread == 0 && outp == 0 { return .None }
+    .Some(bloodycontext.ApiUsageReport {
+        input_tokens: inp
+        cache_read_tokens: cread
+        cache_creation_tokens: cwrite
+        output_tokens: outp
+    })
+}
+
+priv fn take_or_create_ns_state(mut px: HttpProxy, ns: str) -> ProxyNamespaceState {
+    match px.pool.take_for_update(ns) {
+        .Some(st) => st
+        .None => {
+            let eng = bloodycontext.engine.Engine.new(
+                bloodycontext.ModelSpec.from_preset(px.config.model_preset),
+                bloodycontext.EngineConfig.default(),
+            )
+            eng.with_namespace(ns, px.config.cache_salt_secret)
+            ProxyNamespaceState { engine: move eng, ingested_msg_count: 0, requests_proxied: 0 }
+        }
+    }
+}
+
+pub struct TransformedLlmRequest {
+    pub body_json: str
+    pub cache_salt: str
+    pub quarantined: bool
+    pub messages_ingested: u64
+    pub tokens_saved: u64
+}
+
+/// Intercepts an LLM JSON request (`/v1/messages`, `/v1/chat/completions`, `/v1/responses`),
+/// diffs & ingests new messages into `DagLedger` (Bug #6 Fix!), quarantines injections,
+/// crushes bulky payloads, and applies frontier provider hygiene!
+pub fn HttpProxy.transform_llm_request(
+    mut px: HttpProxy,
+    ns: str,
+    raw_body: str,
+) -> TransformedLlmRequest needs { bloodycontext.adapters.PatternMatcher } {
+    let state = take_or_create_ns_state(mut px, ns)
+    state.requests_proxied += 1
+    let salt = bloodycontext.adapters.compute_tenant_cache_salt(px.config.cache_salt_secret, ns)
+    let parsed = try { std.json.Value.parse(raw_body)? } catch {
+        std.json.Bad { .. } => {
+            let _ = px.pool.put(ns, move state)
+            return TransformedLlmRequest {
+                body_json: raw_body.clone(), cache_salt: salt, quarantined: false,
+                messages_ingested: 0, tokens_saved: 0
+            }
+        }
+    }
+
+    let ingested_now: u64 = 0
+    let saved_now: u64 = 0
+    let any_quar = false
+
+    // Ingest system prompt if present on first turn.
+    if state.ingested_msg_count == 0 {
+        let sys = json_get_str(parsed, "system", "")
+        if !sys.is_empty() { state.engine.set_system_prompt(sys) }
+    }
+
+    // Extract & diff conversation messages into DagLedger + compress bulky tool payloads.
+    let new_msgs: Vec<std.json.Value> = []
+    if parsed.get_view("messages") is .Some(mv) {
+        if mv is .List { items } {
+            let total_m = items.len()
+            // Handle conversation rewind/reset cleanly if client sent fewer messages than previously seen.
+            if total_m < state.ingested_msg_count {
+                state.ingested_msg_count = 0
+            }
+            for i in 0..total_m {
+                let m = items[i].clone()
+                let role = json_get_str(m, "role", "user")
+                let content = json_get_str(m, "content", "")
+                let scan = bloodycontext.governance.scan_and_label_payload(content, bloodycontext.governance.IfcLabel.untrusted())
+                if scan.quarantined { any_quar = true }
+
+                if i >= state.ingested_msg_count && !content.is_empty() {
+                    let ev: bloodycontext.TurnEvent = match role {
+                        "system" => .SystemPromptRefresh { new_system_prompt: content.clone() }
+                        "assistant" => .AssistantMessage { text: content.clone(), reasoning: .None, is_hypothesis: false }
+                        "tool" => .ToolExecution {
+                            call_id: "proxy_${state.engine.turn_index}_$i"
+                            tool_name: json_get_str(m, "name", "tool")
+                            args_json: "{}"
+                            raw_output: content.clone()
+                            effects: []
+                            is_error: false
+                            error_signature: .None
+                            reasoning: .None
+                        }
+                        _ => .UserMessage { text: content.clone(), constraints: [], pin: false }
+                    }
+                    let _ = state.engine.ingest(ev)
+                    ingested_now += 1
+                }
+
+                // Rewrite bulky tool messages or quarantined content on the wire.
+                if (role == "tool" && content.len() > 600) || scan.quarantined {
+                    let final_txt = if scan.quarantined {
+                        scan.sanitized.clone()
+                    } else {
+                        let out = state.engine.execute_tool(.CompressPayload {
+                            payload: content.clone()
+                            tool_name: json_get_str(m, "name", "tool")
+                            query_hint: state.engine.last_query_hint.clone()
+                            ingest: false
+                        })
+                        saved_now += out.tokens_affected
+                        let pj = try { std.json.Value.parse(out.payload_json)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+                        json_get_str(pj, "compressed", content)
+                    }
+                    let w_m = std.json.Writer.new()
+                    w_m.object { mut wm =>
+                        wm.key("role"); wm.str(role)
+                        wm.key("content"); wm.str(final_txt)
+                    }
+                    let m_val = try { std.json.Value.parse(std.json.Writer.finish(move w_m))? } catch { std.json.Bad { .. } => m }
+                    new_msgs.push(move m_val)
+                } else {
+                    new_msgs.push(move m)
+                }
+            }
+            state.ingested_msg_count = total_m
+        }
+    }
+
+    // Re-encode request JSON with frontier provider hygiene (GLM-5.4, MiniMax/MFlashKV, LMCache skip_save, cache_salt).
+    let w = std.json.Writer.new()
+    w.object { mut wo =>
+        if parsed is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let k = keys[i]
+                if k == "messages" && !new_msgs.is_empty() {
+                    wo.key("messages")
+                    wo.array { mut wa =>
+                        for nm in new_msgs {
+                            let _ = try { wa.raw(nm.encode())? } catch { std.json.Bad { .. } => wa.null() }
+                        }
+                    }
+                } else if k == "thinking" && state.engine.model.pricing.requires_forced_thinking {
+                    // GLM-5.4 rejects `thinking: {"type": "disabled"}` with HTTP 400!
+                    wo.key("thinking")
+                    wo.object { mut wt => wt.key("type"); wt.str("enabled") }
+                } else {
+                    wo.key(k)
+                    let _ = try { wo.raw(values[i].encode())? } catch { std.json.Bad { .. } => wo.null() }
+                }
+            }
+        }
+        // Inject provider-safe KV hygiene flags.
+        if state.engine.model.provider == .MiniMax || state.engine.model.provider == .MFlashKv {
+            wo.key("reasoning_split"); wo.bool(true)
+        }
+        if any_quar && (state.engine.model.provider == .LmCachePrefix || state.engine.model.provider == .LmCacheBlend) {
+            wo.key("lmcache_skip_save"); wo.bool(true)
+        }
+        if state.engine.model.provider == .OpenAiChat || state.engine.model.provider == .OpenAiResponses {
+            wo.key("prompt_cache_key"); wo.str(salt)
+        }
+    }
+    let out_json = std.json.Writer.finish(move w)
+    let _ = px.pool.put(ns, move state)
+    TransformedLlmRequest {
+        body_json: move out_json
+        cache_salt: move salt
+        quarantined: any_quar
+        messages_ingested: ingested_now
+        tokens_saved: saved_now
+    }
+}
+
+/// Handles local `/health`, `/bloodycontext/*`, and `/lattice/*` control routes deterministically!
+pub fn HttpProxy.handle_control_route(
+    mut px: HttpProxy,
+    req: ParsedHttpRequest,
+) -> Option<HttpResponse> needs { bloodycontext.adapters.PatternMatcher } {
+    let (ns, path) = resolve_namespace_and_path(req.path, req.headers)
+    if path == "/health" {
+        return .Some(HttpResponse.json(200, "{\"ok\":true,\"service\":\"bloodycontext\",\"namespaces\":${px.pool.len}}"))
+    }
+    let is_ctrl = path.starts_with("/bloodycontext/") || path.starts_with("/lattice/")
+    if !is_ctrl { return .None }
+    if !check_admin_auth(px.config.admin_token, req.headers) {
+        return .Some(HttpResponse.json(401, r#"{"error":"unauthorized: missing or invalid admin bearer token"}"#))
+    }
+    let sub = if path.starts_with("/bloodycontext/") { path[15..path.len()].clone() } else { path[9..path.len()].clone() }
+    let state = take_or_create_ns_state(mut px, ns)
+    let resp: HttpResponse = if sub == "stats" {
+        HttpResponse.json(200, std.json.encode(state.engine.stats()))
+    } else if sub == "attribution" {
+        let out = state.engine.execute_tool(.ExplainAttribution { limit: 32 })
+        HttpResponse.json(200, out.payload_json)
+    } else if sub == "compact" {
+        let parsed = try { std.json.Value.parse(req.body)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+        let q = json_get_str(parsed, "query", "")
+        let out = state.engine.execute_tool(.CompactFocus { query_hint: q, target_tokens: .None })
+        HttpResponse.json(200, out.payload_json)
+    } else if sub == "forget" {
+        let parsed = try { std.json.Value.parse(req.body)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+        let q = json_get_str(parsed, "query", "")
+        let dry = json_get_bool(parsed, "dry_run", false)
+        let out = state.engine.execute_tool(.ForgetSemantic { query: q, reason: "http_admin_forget", dry_run: dry })
+        HttpResponse.json(200, out.payload_json)
+    } else if sub.starts_with("artifact/") {
+        let hash = sub[9..sub.len()].clone()
+        let out = state.engine.execute_tool(.FetchArtifact { hash, start_line: .None, end_line: .None })
+        HttpResponse.json(if out.ok { 200 } else { 404 }, out.payload_json)
+    } else {
+        HttpResponse.json(404, "{\"error\":\"unknown control route: $sub\"}")
+    }
+    let _ = px.pool.put(ns, move state)
+    .Some(move resp)
+}
+
+/// Streams a single client TCP connection: routes local control API or forwards transformed LLM traffic
+/// natively over `std.sys.Net` (streaming SSE chunks live + parsing SSE `usage` in real time!).
+priv fn handle_client_socket(
+    mut px: HttpProxy,
+    client_fd: std.os.Fd,
+) needs { std.sys.Net, bloodycontext.adapters.PatternMatcher } fails { std.sys.IoError } {
+    let raw_buf = std.bytes.Bytes.with_capacity(8_192)
+    let header_end: Option<u64> = .None
+    let expected_total: u64 = 0
+    loop {
+        let n = std.sys.Net.recv(client_fd, mut raw_buf)?
+        if n == 0 { break }
+        if raw_buf.len() > px.config.max_body_bytes {
+            let resp = HttpResponse.json(413, r#"{"error":"request payload exceeds max_body_bytes"}"#)
+            std.sys.Net.send(client_fd, resp.to_wire())?
+            return
+        }
+        if header_end is .None {
+            let s = raw_buf.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(raw_buf.view_of()) }
+            if (try s.find("\r\n\r\n")).ok() is .Some(pos) {
+                header_end = .Some(pos)
+                let cl: u64 = 0
+                let head_s = s[0..pos].clone()
+                for ln in head_s.split("\r\n") {
+                    let low = std.text.ascii_lower_str(ln)
+                    if low.starts_with("content-length:") {
+                        cl = (try std.num.parse_u64(low[15..low.len()].trim())).ok() ?? 0
+                    }
+                }
+                expected_total = pos + 4 + cl
+            }
+        }
+        if header_end is .Some(_) && raw_buf.len() >= expected_total { break }
+    }
+    let raw_req = raw_buf.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(raw_buf.view_of()) }
+    let .Some(req) = parse_http_request(raw_req) else {
+        std.sys.Net.send(client_fd, HttpResponse.json(400, r#"{"error":"malformed HTTP request"}"#).to_wire())?
+        return
+    }
+    px.total_requests += 1
+
+    // 1. Local control routes?
+    if px.handle_control_route(req) is .Some(ctrl_resp) {
+        std.sys.Net.send(client_fd, ctrl_resp.to_wire())?
+        return
+    }
+
+    // 2. Transform LLM request & forward natively over TCP (zero `curl`!).
+    let (ns, target_path) = resolve_namespace_and_path(req.path, req.headers)
+    let is_llm_post = req.method == "POST"
+        && (target_path.contains("/v1/messages") || target_path.contains("/v1/chat/completions") || target_path.contains("/v1/responses"))
+    let forward_body = if is_llm_post {
+        let tr = px.transform_llm_request(ns, req.body)
+        tr.body_json
+    } else {
+        req.body.clone()
+    }
+
+    if px.config.upstream_is_https {
+        let msg = HttpResponse.json(502, r#"{"error":"HTTPS upstream requires a local TLS sidecar; bloodycontext proxy streams native TCP HTTP/1.1 without shelling out to curl"}"#)
+        std.sys.Net.send(client_fd, msg.to_wire())?
+        return
+    }
+
+    let up_addr = std.sys.SocketAddr.V4 { ip: px.config.upstream_ip, port: px.config.upstream_port }
+    let up_fd = try { std.sys.Net.connect(up_addr, .None)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Net.send(client_fd, HttpResponse.json(502, r#"{"error":"failed to connect to upstream"}"#).to_wire())?
+            return
+        }
+    }
+    defer std.sys.Net.close_quiet(move up_fd)
+
+    let wire_req = "${req.method} $target_path HTTP/1.1\r\nHost: ${px.config.upstream_host}:${px.config.upstream_port}\r\nConnection: close\r\nContent-Length: ${forward_body.len()}\r\n"
+    for hk in req.headers.keys() {
+        if hk == "host" || hk == "content-length" || hk == "connection" || hk == "transfer-encoding" { continue }
+        if req.headers.get_view(hk) is .Some(hv) {
+            wire_req.push("$hk: ${hv.to_owned()}\r\n")
+        }
+    }
+    wire_req.push("\r\n")
+    wire_req.push(forward_body)
+    std.sys.Net.send(up_fd, wire_req)?
+
+    // Stream upstream response chunks directly back to client WHILE parsing live SSE `usage` chunks!
+    let chunk_buf = std.bytes.Bytes.with_capacity(8_192)
+    let sse_pending = ""
+    let last_usage: Option<bloodycontext.ApiUsageReport> = .None
+    loop {
+        chunk_buf.clear()
+        let rn = std.sys.Net.recv(up_fd, mut chunk_buf)?
+        if rn == 0 { break }
+        std.sys.Net.send(client_fd, chunk_buf.view_of())?
+        let txt = chunk_buf.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(chunk_buf.view_of()) }
+        sse_pending.push(txt)
+        while sse_pending.contains("\n") {
+            let nl = try { sse_pending.find("\n")? } catch { std.NotFound { .. } => break }
+            let ln = sse_pending[0..nl].clone()
+            sse_pending = if nl + 1 < sse_pending.len() { sse_pending[nl + 1..sse_pending.len()].clone() } else { "" }
+            if parse_sse_usage_line(ln) is .Some(u) {
+                last_usage = .Some(u)
+            }
+        }
+    }
+    if last_usage is .Some(u) {
+        let state = take_or_create_ns_state(mut px, ns)
+        state.engine.report_api_usage(u)
+        let _ = px.pool.put(ns, move state)
+        px.total_sse_usage_updates += 1
+    }
+}
+
+/// Starts the native TCP HTTP/1.1 streaming proxy listener (loopback default `127.0.0.1:8787`).
+pub fn HttpProxy.serve_http(
+    mut px: HttpProxy,
+) needs { std.sys.Net, std.sys.Stdio, std.sys.Random, bloodycontext.adapters.PatternMatcher } fails { std.sys.IoError } {
+    if px.config.cache_salt_secret.is_empty() {
+        px.config.cache_salt_secret = generate_ephemeral_salt_secret()
+    }
+    let addr = std.sys.SocketAddr.V4 { ip: px.config.bind_ip, port: px.config.bind_port }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.eprintln("bloodycontext proxy listening on port ${px.config.bind_port} -> ${px.config.upstream_host}:${px.config.upstream_port}")
+    loop {
+        let client_fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move client_fd)
+        try {
+            handle_client_socket(mut px, client_fd)?
+        } catch {
+            e => std.sys.Stdio.eprintln("proxy connection error: ${std.text.show(e)}")
+        }
+    }
+}
+
+test "proxy: prefix-diff DAG ingestion, SSE usage parsing, GLM-5.4 guard, admin bearer auth & control routes" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let cfg = ProxyConfig.default()
+        cfg.model_preset = "glm-5.4"
+        cfg.admin_token = "secret_admin_42"
+        cfg.cache_salt_secret = "unit_test_salt"
+        let px = HttpProxy.new(cfg)
+
+        // 1. Prefix-diff DAG ingestion + GLM-5.4 forced thinking guard!
+        let req_body = r#"{"model":"glm-5.4","thinking":{"type":"disabled"},"messages":[{"role":"user","content":"Check auth.rs"},{"role":"assistant","content":"Inspecting"}]}"#
+        let tr = px.transform_llm_request("tenant_a", req_body)
+        assert tr.messages_ingested == 2
+        assert tr.body_json.contains("\"type\":\"enabled\"") // GLM-5.4 HTTP-400 prevented!
+
+        // 2. Second request with 1 additional message ingests ONLY the 1 new turn!
+        let req_body2 = r#"{"model":"glm-5.4","messages":[{"role":"user","content":"Check auth.rs"},{"role":"assistant","content":"Inspecting"},{"role":"user","content":"Now run tests"}]}"#
+        let tr2 = px.transform_llm_request("tenant_a", req_body2)
+        assert tr2.messages_ingested == 1
+
+        // 3. Live SSE usage parser handles both Anthropic and OpenAI formats!
+        let u_anth = parse_sse_usage_line(r#"data: {"type":"message_start","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":800,"output_tokens":50}}}"#)
+        assert u_anth is .Some(ua) && ua.input_tokens == 1200 && ua.cache_read_tokens == 800
+        let u_oai = parse_sse_usage_line(r#"data: {"usage":{"prompt_tokens":950,"cached_tokens":600,"completion_tokens":40}}"#)
+        assert u_oai is .Some(uo) && uo.input_tokens == 950 && uo.cache_read_tokens == 600
+
+        // 4. Control routes reject unauthorized callers and serve live DAG stats when authorized!
+        let raw_unauth = "GET /ns/tenant_a/bloodycontext/stats HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        let .Some(p_un) = parse_http_request(raw_unauth) else { assert false; return }
+        let r_un = px.handle_control_route(p_un)
+        assert r_un is .Some(ru) && ru.status == 401
+
+        let raw_auth = "GET /ns/tenant_a/bloodycontext/stats HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret_admin_42\r\n\r\n"
+        let .Some(p_au) = parse_http_request(raw_auth) else { assert false; return }
+        let r_au = px.handle_control_route(p_au)
+        assert r_au is .Some(ra) && ra.status == 200 && ra.body.contains("\"total_nodes\":3")
+    }
+}

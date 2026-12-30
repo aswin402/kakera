@@ -1,0 +1,442 @@
+namespace bloodycontext.optimizer
+
+// Layer 4: Submodular Context Optimizer —
+//   - Typed `OptimizeRequest` -> `OptimizeResult` (zero telescoping arg lists!)
+//   - Unified Quartic Cognitive-Load Barrier: Phi(u) = 0.03*u^2 + 0.3125*u^4, Phi'(u) = 0.06*u + 1.25*u^3
+//   - Monotone CELF (`distort = 0.82`) with `PrefixDictNovelty` diminishing marginal returns
+//   - AdaGReS closed-form diversity/relevance beta*
+//   - Twilight sort-free Top-p nucleus driven by LIVE `1.0 - dtaci_alpha` (Bug #11 fix!)
+//   - CacheBlend r-costing, MFlashKV 2-tier HBM+SSD split, incumbent hysteresis, & full attribution
+
+pub struct CandidateItem {
+    pub node_id: u64
+    pub turn: u64
+    pub tokens: u64
+    pub is_pinned: bool
+    pub is_dead: bool
+    pub is_incumbent: bool
+    pub is_articulation_bridge: bool
+    pub is_kv_cached: bool
+    pub raw_text: str
+    pub signals: [f64; 6] // [bm25, graph_ppr, cache_prior, engram, ward_tree, lookahead]
+}
+
+pub struct OptimizeRequest {
+    pub candidates: Vec<CandidateItem>
+    pub signal_weights: [f64; 6]
+    pub sweet_spot_tokens: u64
+    pub hard_budget_tokens: u64
+    pub lambda_dual: f64
+    pub dtaci_alpha: f64
+    pub pricing: bloodycontext.ProviderPricing
+    pub use_quartic_barrier: bool
+    pub use_celf_novelty: bool
+    pub use_twilight_nucleus: bool
+    pub use_adagres_beta: bool
+    pub use_incumbent_hysteresis: bool
+}
+
+@derive(Show, std.Json)
+pub struct NodeAttribution {
+    pub node_id: u64
+    pub selected: bool
+    pub in_ssd_tier: bool
+    pub base_utility: f64
+    pub novelty_ratio: f64
+    pub effective_cost: f64
+    pub marginal_gain: f64
+    pub reason: str
+}
+
+pub struct EvictedRankEntry {
+    pub node_id: u64
+    pub signal_ranks: [f64; 6]
+    pub evicted_turn: u64
+}
+
+pub struct OptimizeResult {
+    pub selected_ids: Vec<u64>
+    pub evicted_ids: Vec<u64>
+    pub ssd_tier_ids: Vec<u64>
+    pub live_tokens: u64
+    pub ssd_tokens: u64
+    pub beta_star: f64
+    pub effective_target_p: f64
+    pub barrier_cost: f64
+    pub evicted_ranks: Vec<EvictedRankEntry>
+    pub attributions: Vec<NodeAttribution>
+}
+
+/// Unified quartic cognitive-load barrier `Phi(u) = 0.03*u^2 + 0.3125*u^4`.
+pub fn quartic_barrier(u: f64) -> f64 {
+    let x = std.f64.max(u, 0.0)
+    let x2 = x * x
+    0.03 * x2 + 0.3125 * x2 * x2
+}
+
+/// Exact marginal derivative `Phi'(u) = 0.06*u + 1.25*u^3` used for CELF stop criterion.
+pub fn quartic_barrier_deriv(u: f64) -> f64 {
+    let x = std.f64.max(u, 0.0)
+    0.06 * x + 1.25 * x * x * x
+}
+
+/// AdaGReS closed-form optimal diversity trade-off `beta*` from live candidate relevance/variance.
+pub fn compute_adagres_beta_star(utilities: [f64]) -> f64 {
+    if utilities.len() < 3 { return 0.35 }
+    let sum: f64 = 0.0
+    let max_u: f64 = 0.0
+    for u in utilities {
+        sum += u
+        if u > max_u { max_u = u }
+    }
+    let mean = sum / utilities.len().to_f64()
+    let var_sum: f64 = 0.0
+    for u in utilities {
+        let d = u - mean
+        var_sum += d * d
+    }
+    let std_u = std.f64.sqrt(var_sum / utilities.len().to_f64())
+    // High dispersion (crisp needle) -> lower diversity weight; flat utilities -> higher diversity weight!
+    let cv = std_u / std.f64.max(mean, 1e-6)
+    std.f64.clamp(0.55 / (1.0 + cv), 0.12, 0.68)
+}
+
+/// Sort-free O(N) Twilight Top-p nucleus threshold finding cutoff where retained utility mass >= target_p.
+pub fn twilight_nucleus_cutoff(utilities: [f64], target_p: f64) -> f64 {
+    if utilities.len() <= 4 { return 0.0 }
+    let p = std.f64.clamp(target_p, 0.50, 0.995)
+    let total: f64 = 0.0
+    let max_u: f64 = 0.0
+    for u in utilities {
+        if u > 0.0 {
+            total += u
+            if u > max_u { max_u = u }
+        }
+    }
+    if total <= 1e-12 || max_u <= 1e-12 { return 0.0 }
+    // 32-bin histogram sort-free quantile scan in strictly O(N).
+    let bins: [f64; 32] = [0.0; 32]
+    for u in utilities {
+        if u > 0.0 {
+            let b = std.num.min(std.f64.floor((u / max_u) * 31.0).to_u64(), 31)
+            bins[b] += u
+        }
+    }
+    let target_mass = total * p
+    let cum: f64 = 0.0
+    let b: u64 = 32
+    while b > 0 {
+        b -= 1
+        cum += bins[b]
+        if cum >= target_mass {
+            return (b.to_f64() / 32.0) * max_u
+        }
+    }
+    0.0
+}
+
+priv fn dot_signals(signals: [f64; 6], weights: [f64; 6]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..6 {
+        s += signals[i] * weights[i]
+    }
+    std.f64.clamp(s, 0.0, 2.0)
+}
+
+/// Runs the full monotone CELF + Quartic Barrier + AdaGReS + live-DtACI Twilight + CacheBlend/MFlashKV optimizer.
+pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResult {
+    let n = req.candidates.len()
+    let sweet = std.num.max(req.sweet_spot_tokens, 512)
+    let hard = std.num.max(req.hard_budget_tokens, sweet)
+    let hbm_cap = if req.pricing.supports_ssd_kv_tier && req.pricing.hbm_hot_pool_tokens > 0 {
+        std.num.min(req.pricing.hbm_hot_pool_tokens, hard)
+    } else {
+        hard
+    }
+
+    let selected_set: Set<u64> = Set.new()
+    let ssd_set: Set<u64> = Set.new()
+    let live_tokens: u64 = 0
+    let ssd_tokens: u64 = 0
+    let novelty = bloodycontext.info.PrefixDictNovelty.new(16_384, 2_048)
+
+    // Precompute base utilities & per-signal normalized ranks (for EXP3-IX / CompactionRL evicted-rank archive!).
+    let base_utils: Vec<f64> = Vec.with_capacity(n)
+    let sig_max: [f64; 6] = [1e-9; 6]
+    for c in req.candidates {
+        for si in 0..6 {
+            if c.signals[si] > sig_max[si] { sig_max[si] = c.signals[si] }
+        }
+        let u = dot_signals(c.signals, req.signal_weights)
+        let bridge_bonus = if c.is_articulation_bridge { 0.14 } else { 0.0 }
+        let hyst_bonus = if req.use_incumbent_hysteresis && c.is_incumbent && !c.is_dead { 0.08 } else { 0.0 }
+        base_utils.push(u + bridge_bonus + hyst_bonus)
+    }
+
+    let beta_star = if req.use_adagres_beta { compute_adagres_beta_star(base_utils) } else { 0.35 }
+    // Bug #11 fix: Twilight Top-p is driven by LIVE `1.0 - dtaci_alpha` from 4-arm Hedge DtACI!
+    let effective_target_p = std.f64.clamp(1.0 - req.dtaci_alpha, 0.55, 0.99)
+    let twilight_cut = if req.use_twilight_nucleus {
+        twilight_nucleus_cutoff(base_utils, effective_target_p)
+    } else {
+        0.0
+    }
+
+    let attributions: Vec<NodeAttribution> = Vec.with_capacity(n)
+    let attr_idx: Map<u64, u64> = Map.new()
+    for i in 0..n {
+        let c = req.candidates[i]
+        attr_idx.insert(c.node_id, i)
+        attributions.push(NodeAttribution {
+            node_id: c.node_id
+            selected: false
+            in_ssd_tier: false
+            base_utility: base_utils[i]
+            novelty_ratio: 1.0
+            effective_cost: 0.0
+            marginal_gain: 0.0
+            reason: "unselected"
+        })
+    }
+
+    // Fast-path check: only incur zstd PrefixDictNovelty work when candidate tokens actually compete for sweet_spot!
+    let total_non_dead_toks: u64 = 0
+    for c in req.candidates {
+        if !c.is_dead { total_non_dead_toks += c.tokens }
+    }
+    let use_zstd_novelty = req.use_celf_novelty && total_non_dead_toks > (sweet * 7) / 10
+
+    // Phase 1: Always admit pinned invariants first (respecting hard budget).
+    for i in 0..n {
+        let c = req.candidates[i]
+        if c.is_pinned && !c.is_dead {
+            if live_tokens + c.tokens <= hard || live_tokens == 0 {
+                let _ = selected_set.insert(c.node_id)
+                live_tokens += c.tokens
+                if use_zstd_novelty && !c.raw_text.is_empty() {
+                    novelty.add_selected(c.raw_text)
+                }
+                attributions[i] = NodeAttribution {
+                    node_id: c.node_id
+                    selected: true
+                    in_ssd_tier: false
+                    base_utility: base_utils[i]
+                    novelty_ratio: 1.0
+                    effective_cost: 0.0
+                    marginal_gain: base_utils[i]
+                    reason: "pinned_invariant"
+                }
+            }
+        }
+    }
+
+    // Phase 2: Build candidate pool (skipping dead nodes and items pruned below Twilight nucleus cutoff).
+    let pool: Vec<(u64, f64)> = [] // (cand_index, upper_bound_density)
+    let blend_r = if req.pricing.supports_cache_blend {
+        std.f64.clamp(req.pricing.blend_recompute_ratio, 0.08, 1.0)
+    } else {
+        1.0
+    }
+    for i in 0..n {
+        let c = req.candidates[i]
+        if selected_set.contains(c.node_id) { continue }
+        if c.is_dead {
+            attributions[i].reason = "ssa_dead"
+            continue
+        }
+        if base_utils[i] < twilight_cut && !c.is_articulation_bridge && !c.is_incumbent {
+            attributions[i].reason = "twilight_nucleus_pruned"
+            continue
+        }
+        let eff_toks = if c.is_kv_cached && req.pricing.supports_cache_blend {
+            std.f64.max(c.tokens.to_f64() * blend_r, 16.0)
+        } else {
+            std.f64.max(c.tokens.to_f64(), 16.0)
+        }
+        let ub = base_utils[i] / std.f64.pow(eff_toks / 256.0, 0.65)
+        pool.push((i, ub))
+    }
+
+    // Phase 3: Monotone CELF (`distort = 0.82`) greedy selection under quartic cognitive barrier.
+    let distort = 0.82
+    let picked_flags: Vec<bool> = Vec.filled(n, false)
+    let staleness: Vec<u64> = Vec.filled(n, 0)
+    let step: u64 = 1
+
+    while !pool.is_empty() && live_tokens < hard {
+        // Pick highest upper-bound entry in pool.
+        let best_pi: u64 = 0
+        for pi in 1..pool.len() {
+            if pool[pi].1 > pool[best_pi].1
+                || (pool[pi].1 == pool[best_pi].1 && req.candidates[pool[pi].0].node_id < req.candidates[pool[best_pi].0].node_id) {
+                best_pi = pi
+            }
+        }
+        let (ci, _) = pool.remove(best_pi) catch { std.NotFound { .. } => break }
+        if picked_flags[ci] { continue }
+        let c = req.candidates[ci]
+        if live_tokens + c.tokens > hard {
+            attributions[ci].reason = "exceeds_hard_budget"
+            continue
+        }
+
+        // Lazy CELF re-evaluation of marginal novelty via zstd PrefixDictNovelty when competing for sweet spot!
+        let nov_ratio = if use_zstd_novelty && !c.raw_text.is_empty() {
+            let (_, r) = novelty.marginal_novelty(c.node_id, c.raw_text, .None)
+            r
+        } else {
+            1.0
+        }
+        let submod_gain = base_utils[ci] * ((1.0 - beta_star) + beta_star * nov_ratio)
+        let u_ratio = (live_tokens + c.tokens).to_f64() / sweet.to_f64()
+        let barrier_m = if req.use_quartic_barrier {
+            quartic_barrier_deriv(u_ratio) * (c.tokens.to_f64() / sweet.to_f64())
+        } else {
+            0.05 * (c.tokens.to_f64() / sweet.to_f64())
+        }
+        let cache_scale = if c.is_kv_cached && req.pricing.supports_cache_blend { blend_r } else { 1.0 }
+        let eff_cost = req.lambda_dual * barrier_m * cache_scale
+        let net_gain = distort * submod_gain - eff_cost
+
+        // If stale (not evaluated at current `step`) and there are still better upper bounds, re-insert lazily!
+        if staleness[ci] < step && !pool.is_empty() {
+            let eff_toks = std.f64.max(c.tokens.to_f64() * cache_scale, 16.0)
+            let fresh_dens = net_gain / std.f64.pow(eff_toks / 256.0, 0.65)
+            let max_other: f64 = -1e18
+            for p in pool {
+                if p.1 > max_other { max_other = p.1 }
+            }
+            if fresh_dens < max_other && net_gain > 0.0 {
+                staleness[ci] = step
+                pool.push((ci, fresh_dens))
+                continue
+            }
+        }
+
+        if net_gain <= 0.0 && live_tokens >= (sweet * 3) / 4 {
+            attributions[ci] = NodeAttribution {
+                node_id: c.node_id
+                selected: false
+                in_ssd_tier: false
+                base_utility: base_utils[ci]
+                novelty_ratio: nov_ratio
+                effective_cost: eff_cost
+                marginal_gain: net_gain
+                reason: "barrier_cutoff"
+            }
+            continue
+        }
+
+        picked_flags[ci] = true
+        let in_ssd = req.pricing.supports_ssd_kv_tier && (live_tokens + c.tokens > hbm_cap)
+        let _ = selected_set.insert(c.node_id)
+        live_tokens += c.tokens
+        if in_ssd {
+            let _ = ssd_set.insert(c.node_id)
+            ssd_tokens += c.tokens
+        }
+        if use_zstd_novelty && !c.raw_text.is_empty() {
+            novelty.add_selected(c.raw_text)
+        }
+        attributions[ci] = NodeAttribution {
+            node_id: c.node_id
+            selected: true
+            in_ssd_tier: in_ssd
+            base_utility: base_utils[ci]
+            novelty_ratio: nov_ratio
+            effective_cost: eff_cost
+            marginal_gain: net_gain
+            reason: if in_ssd { "celf_selected_ssd_tier" } else { "celf_selected" }
+        }
+        step += 1
+    }
+
+    let selected_ids: Vec<u64> = []
+    let evicted_ids: Vec<u64> = []
+    let ssd_tier_ids: Vec<u64> = []
+    let evicted_ranks: Vec<EvictedRankEntry> = []
+    for i in 0..n {
+        let c = req.candidates[i]
+        if selected_set.contains(c.node_id) {
+            selected_ids.push(c.node_id)
+            if ssd_set.contains(c.node_id) { ssd_tier_ids.push(c.node_id) }
+        } else {
+            evicted_ids.push(c.node_id)
+            let ranks: [f64; 6] = [
+                c.signals[0] / sig_max[0],
+                c.signals[1] / sig_max[1],
+                c.signals[2] / sig_max[2],
+                c.signals[3] / sig_max[3],
+                c.signals[4] / sig_max[4],
+                c.signals[5] / sig_max[5],
+            ]
+            evicted_ranks.push(EvictedRankEntry {
+                node_id: c.node_id
+                signal_ranks: ranks
+                evicted_turn: current_turn
+            })
+        }
+    }
+    let final_u = live_tokens.to_f64() / sweet.to_f64()
+    OptimizeResult {
+        selected_ids: move selected_ids
+        evicted_ids: move evicted_ids
+        ssd_tier_ids: move ssd_tier_ids
+        live_tokens
+        ssd_tokens
+        beta_star
+        effective_target_p
+        barrier_cost: quartic_barrier(final_u)
+        evicted_ranks: move evicted_ranks
+        attributions: move attributions
+    }
+}
+
+test "optimizer: quartic barrier, CELF diminishing duplicate utility, live DtACI Twilight, MFlashKV SSD split" {
+    assert quartic_barrier(1.0) > 0.34 && quartic_barrier_deriv(1.0) > 1.30
+    let mflash = bloodycontext.ModelSpec.from_preset("mflashkv-1m").pricing
+    let cands: Vec<CandidateItem> = [
+        CandidateItem {
+            node_id: 1, turn: 1, tokens: 400, is_pinned: true, is_dead: false,
+            is_incumbent: true, is_articulation_bridge: false, is_kv_cached: true,
+            raw_text: "system prompt anchor contract rules",
+            signals: [0.9, 0.9, 0.9, 0.8, 0.8, 0.5]
+        },
+        CandidateItem {
+            node_id: 2, turn: 2, tokens: 600, is_pinned: false, is_dead: false,
+            is_incumbent: false, is_articulation_bridge: true, is_kv_cached: false,
+            raw_text: "ed25519 signature verification failed in auth.rs line 42",
+            signals: [0.95, 0.85, 0.7, 0.9, 0.8, 0.6]
+        },
+        CandidateItem {
+            node_id: 3, turn: 3, tokens: 600, is_pinned: false, is_dead: false,
+            is_incumbent: false, is_articulation_bridge: false, is_kv_cached: false,
+            raw_text: "ed25519 signature verification failed in auth.rs line 42",
+            signals: [0.40, 0.20, 0.2, 0.3, 0.2, 0.1]
+        },
+        CandidateItem {
+            node_id: 4, turn: 4, tokens: 600, is_pinned: false, is_dead: true,
+            is_incumbent: false, is_articulation_bridge: false, is_kv_cached: false,
+            raw_text: "stale superseded old version",
+            signals: [0.80, 0.80, 0.8, 0.8, 0.8, 0.8]
+        },
+    ]
+    let res = optimize_context(OptimizeRequest {
+        candidates: move cands
+        signal_weights: [0.25, 0.20, 0.20, 0.15, 0.12, 0.08]
+        sweet_spot_tokens: 1_200
+        hard_budget_tokens: 1_200
+        lambda_dual: 0.35
+        dtaci_alpha: 0.05
+        pricing: mflash
+        use_quartic_barrier: true
+        use_celf_novelty: true
+        use_twilight_nucleus: true
+        use_adagres_beta: true
+        use_incumbent_hysteresis: true
+    }, 5)
+    assert res.selected_ids.contains(1) && res.selected_ids.contains(2)
+    assert !res.selected_ids.contains(4) // SSA-dead never selected!
+    assert res.live_tokens <= 1_200
+    assert std.f64.abs(res.effective_target_p - 0.95) < 1e-6
+}
