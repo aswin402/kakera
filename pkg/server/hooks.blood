@@ -1,0 +1,322 @@
+namespace bloodycontext.server
+
+// Native `PostToolUse` Hook Engine & Universal Stdio MCP Wrapper Proxy (`JayPokale/Chisle` inspiration):
+//   - `process_post_tool_use_hook`: sub-millisecond native stdin/stdout hook for Claude Code, Gemini CLI,
+//     Copilot CLI, and Antigravity (`scrub ANSI + IFC scan + AutoClarityGuard + structural crush + Merkle hash`).
+//   - `compress_mcp_proxy_response` + `serve_mcp_proxy`: wraps ANY third-party stdio MCP server
+//     (`bloodycontext mcp-proxy -- <server-cmd> [args...]`), forwarding host requests verbatim while
+//     compressing oversized downstream `tools/call` responses on the fly (with edit/read/retrieve exemptions!).
+
+/// Tools exempted from automatic hook / MCP-proxy compression so exact file reads, diffs, and CCR retrieves
+/// NEVER suffer lossy elision or infinite compression loops!
+pub fn is_hook_exempt_tool(tool_name: str) -> bool {
+    let low = std.text.ascii_lower_str(tool_name.trim())
+    is_retrieve_bypass_tool(low)
+        || low == "read_slice" || low == "bloodycontext_read_slice"
+        || low == "patch_apply" || low == "bloodycontext_patch_apply"
+        || low == "grep_workspace" || low == "bloodycontext_grep_workspace"
+        || low == "edit_file" || low == "write_file" || low == "edit" || low == "write"
+        || low == "read_file" || low == "read"
+}
+
+/// Processes a single `PostToolUse` JSON hook payload from stdin and emits a compact JSON hook result.
+pub fn process_post_tool_use_hook(
+    raw_json: str,
+    model_preset: str,
+) -> str {
+    let parsed = try { std.json.Value.parse(raw_json.trim())? } catch {
+        std.json.Bad { .. } => return raw_json.clone()
+    }
+    let tname = json_get_str(parsed, "tool_name", json_get_str(parsed, "tool", "tool"))
+    let r1 = json_get_str(parsed, "tool_response", "")
+    let r2 = if !r1.is_empty() { r1 } else { json_get_str(parsed, "output", "") }
+    let raw_out = if !r2.is_empty() { r2 } else { json_get_str(parsed, "content", "") }
+    let q_hint = json_get_str(parsed, "query_hint", "")
+
+    let eng = bloodycontext.engine.Engine.new(
+        bloodycontext.ModelSpec.from_preset(model_preset),
+        bloodycontext.EngineConfig.default(),
+    )
+    let raw_toks = eng.sched.ingress.estimate_tokens(raw_out)
+    let exempt = is_hook_exempt_tool(tname)
+    let h = eng.ledger_c.merkle.put(raw_out)
+
+    let (scrubbed, ansi_stripped) = bloodycontext.transform.scrub_terminal_noise(raw_out)
+    let scan = bloodycontext.governance.scan_and_label_payload(scrubbed, bloodycontext.governance.IfcLabel.untrusted())
+    let has_clarity = bloodycontext.transform.has_auto_clarity_signal(scrubbed)
+
+    let final_body = if scan.quarantined {
+        scan.sanitized.clone()
+    } else if exempt || scrubbed.len() < 360 {
+        scrubbed.clone()
+    } else {
+        let qset: Set<str> = Set.new()
+        for qt in bloodycontext.info.tokenize_info_terms(q_hint) { let _ = qset.insert(qt.clone()) }
+        let ctx = bloodycontext.transform.CrushContext {
+            hash: h.clone()
+            tool_name: tname.clone()
+            query_terms: move qset
+            active_symbols: Set.new()
+            forward_ref_keys: Map.new()
+            bytes_per_token: eng.sched.controller.bytes_per_token_ema
+            target_tokens: std.num.clamp(eng.model.effective_window / 8, 256, 1_024)
+            fidelity_multiplier: 1.0
+            is_direct_resource_read: false
+            density_rho: .Some(bloodycontext.info.intrinsic_density(scrubbed))
+            enable_ansi_scrub: true
+            enable_auto_clarity: true
+        }
+        match bloodycontext.transform.route_and_crush(scrubbed, ctx) {
+            .Some(c) => c.body
+            .None => scrubbed.clone()
+        }
+    }
+    let out_toks = eng.sched.ingress.estimate_tokens(final_body)
+    let saved = raw_toks.saturating_sub(out_toks)
+    let w = std.json.Writer.new()
+    w.object { mut wo =>
+        wo.key("tool_name"); wo.str(tname)
+        wo.key("exempt"); wo.bool(exempt)
+        wo.key("quarantined"); wo.bool(scan.quarantined)
+        wo.key("auto_clarity_preserved"); wo.bool(has_clarity)
+        wo.key("ansi_bytes_stripped"); wo.u64(ansi_stripped)
+        wo.key("hash"); wo.str(h.hex)
+        wo.key("raw_tokens"); wo.u64(raw_toks)
+        wo.key("compressed_tokens"); wo.u64(out_toks)
+        wo.key("tokens_saved"); wo.u64(saved)
+        wo.key("output"); wo.str(final_body)
+    }
+    std.json.Writer.finish(move w)
+}
+
+/// Intercepts a downstream stdio MCP server JSON-RPC 2.0 response line, compressing oversized
+/// `result.content[*].text` blocks while preserving `AutoClarity` lines and lossless `MerkleStore` hashes!
+pub fn compress_mcp_proxy_response(
+    mut eng: bloodycontext.engine.Engine,
+    req_tool_name: str,
+    response_line: str,
+) -> (str, u64) {
+    let trimmed = response_line.trim()
+    if trimmed.is_empty() || is_hook_exempt_tool(req_tool_name) {
+        return (response_line.clone(), 0)
+    }
+    let val = try { std.json.Value.parse(trimmed)? } catch {
+        std.json.Bad { .. } => return (response_line.clone(), 0)
+    }
+    let .Some(res_v) = val.get_view("result") else { return (response_line.clone(), 0) }
+    let .Some(cont_v) = res_v.get_view("content") else { return (response_line.clone(), 0) }
+    let .List { items } = cont_v else { return (response_line.clone(), 0) }
+
+    let total_saved: u64 = 0
+    let changed = false
+    let new_items: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        let it = items[i].clone()
+        let typ = json_get_str(it, "type", "")
+        let txt = json_get_str(it, "text", "")
+        if typ == "text" && txt.len() > 480 {
+            let raw_t = eng.sched.ingress.estimate_tokens(txt)
+            let h = eng.ledger_c.merkle.put(txt)
+            let (scrubbed, ansi_b) = bloodycontext.transform.scrub_terminal_noise(txt)
+            let scan = bloodycontext.governance.scan_and_label_payload(scrubbed, bloodycontext.governance.IfcLabel.untrusted())
+            let compressed = if scan.quarantined {
+                scan.sanitized.clone()
+            } else {
+                let ctx = bloodycontext.transform.CrushContext {
+                    hash: h.clone()
+                    tool_name: req_tool_name.clone()
+                    query_terms: Set.new()
+                    active_symbols: Set.new()
+                    forward_ref_keys: Map.new()
+                    bytes_per_token: eng.sched.controller.bytes_per_token_ema
+                    target_tokens: 384
+                    fidelity_multiplier: 1.0
+                    is_direct_resource_read: false
+                    density_rho: .Some(bloodycontext.info.intrinsic_density(scrubbed))
+                    enable_ansi_scrub: true
+                    enable_auto_clarity: true
+                }
+                match bloodycontext.transform.route_and_crush(scrubbed, ctx) {
+                    .Some(c) => c.body
+                    .None => if ansi_b >= 48 { scrubbed.clone() } else { txt.clone() }
+                }
+            }
+            let comp_t = eng.sched.ingress.estimate_tokens(compressed)
+            if comp_t < raw_t || scan.quarantined {
+                let saved = raw_t.saturating_sub(comp_t)
+                total_saved += saved
+                changed = true
+                let wrapped = if compressed.contains(h.hex) || scan.quarantined {
+                    compressed
+                } else {
+                    "[artifact://${h.hex} | mcp_proxy saved=${saved}tok]\n$compressed"
+                }
+                let wi = std.json.Writer.new()
+                wi.object { mut wo =>
+                    wo.key("type"); wo.str("text")
+                    wo.key("text"); wo.str(wrapped)
+                }
+                let nv = try { std.json.Value.parse(std.json.Writer.finish(move wi))? } catch { std.json.Bad { .. } => it }
+                new_items.push(move nv)
+                continue
+            }
+        }
+        new_items.push(move it)
+    }
+
+    if !changed {
+        return (response_line.clone(), 0)
+    }
+    let w = std.json.Writer.new()
+    w.object { mut wo =>
+        if val is .Object { keys, values } {
+            for k_i in 0..keys.len() {
+                let k = keys[k_i]
+                if k == "result" {
+                    wo.key("result")
+                    wo.object { mut wr =>
+                        if values[k_i] is .Object { keys: rkeys, values: rvals } {
+                            for rk_i in 0..rkeys.len() {
+                                let rk = rkeys[rk_i]
+                                if rk == "content" {
+                                    wr.key("content")
+                                    wr.array { mut wa =>
+                                        for ni in new_items {
+                                            let _ = try { wa.raw(ni.encode())? } catch { std.json.Bad { .. } => wa.null() }
+                                        }
+                                    }
+                                } else {
+                                    wr.key(rk)
+                                    let _ = try { wr.raw(rvals[rk_i].encode())? } catch { std.json.Bad { .. } => wr.null() }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    wo.key(k)
+                    let _ = try { wo.raw(values[k_i].encode())? } catch { std.json.Bad { .. } => wo.null() }
+                }
+            }
+        }
+    }
+    (std.json.Writer.finish(move w), total_saved)
+}
+
+/// Runs a live transparent Stdio MCP Wrapper Proxy around ANY third-party stdio MCP server command!
+pub fn serve_mcp_proxy(
+    program: str,
+    child_args: Vec<str>,
+    model_preset: str,
+) needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in child_args { cmd.args.push(a.clone()) }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Inherit
+        own_group: false
+        reset_sigpipe: false
+    }
+    let child = std.sys.spawn_io(cmd, opts)?
+    errdefer { child.abort() }
+    let eng = bloodycontext.engine.Engine.new(
+        bloodycontext.ModelSpec.from_preset(model_preset),
+        bloodycontext.EngineConfig.default(),
+    )
+    let pending_tools: Map<str, str> = Map.new()
+    let in_buf = std.bytes.Bytes.with_capacity(8_192)
+    let out_buf = std.bytes.Bytes.with_capacity(8_192)
+    let in_rem = ""
+    let out_rem = ""
+
+    loop {
+        in_buf.clear()
+        let n = std.sys.Stdio.read_in(mut in_buf)?
+        if n == 0 { break }
+        let chunk = in_buf.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(in_buf.view_of()) }
+        in_rem.push(chunk)
+        while in_rem.contains("\n") {
+            let nl = try { in_rem.find("\n")? } catch { std.NotFound { .. } => break }
+            let req_line = in_rem[0..nl].clone()
+            in_rem = if nl + 1 < in_rem.len() { in_rem[nl + 1..in_rem.len()].clone() } else { "" }
+            // Track request id -> tool_name for `tools/call` exemption & compression routing!
+            let is_notif = false
+            if (try std.json.Value.parse(req_line.trim())).ok() is .Some(rv) {
+                let m = json_get_str(rv, "method", "")
+                if rv.get_view("id") is .None { is_notif = true }
+                if m == "tools/call" {
+                    if rv.get_view("id") is .Some(idv) {
+                        let id_k = idv.encode()
+                        let tname = match rv.get_view("params") {
+                            .Some(pv) => json_get_str(pv.to_owned(), "name", "mcp_tool")
+                            .None => "mcp_tool"
+                        }
+                        pending_tools.insert(move id_k, move tname)
+                    }
+                }
+            }
+            let fwd = "$req_line\n"
+            child.write_all(fwd)?
+            if is_notif { continue }
+            // Read downstream newline-framed JSON-RPC response and compress oversized tool outputs!
+            while !out_rem.contains("\n") {
+                out_buf.clear()
+                let rn = child.read_stdout_some(mut out_buf)?
+                if rn == 0 { break }
+                let rc = out_buf.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(out_buf.view_of()) }
+                out_rem.push(rc)
+            }
+            while out_rem.contains("\n") {
+                let onl = try { out_rem.find("\n")? } catch { std.NotFound { .. } => break }
+                let resp_line = out_rem[0..onl].clone()
+                out_rem = if onl + 1 < out_rem.len() { out_rem[onl + 1..out_rem.len()].clone() } else { "" }
+                let req_tool = "mcp_tool"
+                if (try std.json.Value.parse(resp_line.trim())).ok() is .Some(rsv) {
+                    if rsv.get_view("id") is .Some(idv) {
+                        let idk = idv.encode()
+                        if pending_tools.remove(idk) is .Some(tn) { req_tool = tn }
+                    }
+                }
+                let (final_resp, _) = compress_mcp_proxy_response(mut eng, req_tool, resp_line)
+                let wire_out = "$final_resp\n"
+                std.sys.Stdio.write_out(wire_out)?
+            }
+        }
+    }
+    child.close_stdin()
+    let _ = child.close_exit() catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodycontext mcp-proxy: child close_exit failed")
+            return
+        }
+    }
+}
+
+test "hooks: PostToolUse ANSI+AutoClarity hook, edit exemption & third-party MCP proxy compression" {
+    let log_raw = ""
+    for i in 0..50 {
+        if i == 25 {
+            log_raw.push("\\u001b[31mSECURITY_WARNING: DROP TABLE sessions detected\\u001b[0m\\n")
+        } else {
+            log_raw.push("\\u001b[32mINFO\\u001b[0m step_$i ok status=200\\n")
+        }
+    }
+    // 1. PostToolUse hook scrubs ANSI, crushes log, and preserves Auto-Clarity security line verbatim!
+    let hook_in = "{\"tool_name\":\"bash_run\",\"output\":\"$log_raw\"}"
+    let hook_out = process_post_tool_use_hook(hook_in, "slm-8k")
+    assert hook_out.contains("\"auto_clarity_preserved\":true") && hook_out.contains("SECURITY_WARNING: DROP TABLE sessions") && !hook_out.contains("\"tokens_saved\":0,")
+
+    // 2. Precision edit/read tools stay strictly exempt from lossy elision!
+    let ex_in = "{\"tool_name\":\"patch_apply\",\"output\":\"$log_raw\"}"
+    let ex_out = process_post_tool_use_hook(ex_in, "slm-8k")
+    assert ex_out.contains("\"exempt\":true")
+
+    // 3. Third-party stdio MCP proxy response compressor shrinks oversized tool results & preserves safety!
+    let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.default())
+    let resp_in = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"$log_raw\"}]}}"
+    let (resp_out, saved) = compress_mcp_proxy_response(mut eng, "github_ci_logs", resp_in)
+    assert saved > 80 && resp_out.contains("SECURITY_WARNING: DROP TABLE sessions") && resp_out.contains("LATTICE_LOG_DRAIN")
+    // Exempt tool passes through untouched!
+    let (_, saved_ex) = compress_mcp_proxy_response(mut eng, "read_slice", resp_in)
+    assert saved_ex == 0
+}

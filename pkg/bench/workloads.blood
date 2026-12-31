@@ -1142,7 +1142,224 @@ priv fn build_w44() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 44 benchmark workloads (`W1`–`W44`) deterministically!
+// W45: Real-Style ANSI CSI/OSC Colored Terminal Logs & `\r` Progress-Bar Storm on 4K SLM (`JayPokale/Chisle`)!
+// Without ANSI scrubbing, spinner frames (`Compiling 10%\r...`) bloat the 4K window and pollute the wire.
+priv fn build_w45() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["FIX_E0502_BORROW: preserve compiler error across ANSI terminal output"]
+    let esc = (try std.text.from_utf8([0x1B])).ok() ?? ""
+    let cr = (try std.text.from_utf8([0x0D])).ok() ?? ""
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1: Run cargo build/test on src/pool.rs and capture exact borrow error.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let ansi_err = ""
+    for i in 0..42 {
+        if i == 20 {
+            ansi_err.push("${esc}[31;1merror[E0502]: mutable borrow conflict in src/pool.rs:77 (ANSI_ERR_NEEDLE)${esc}[0m\n")
+        } else {
+            ansi_err.push("Compiling 10%${cr}Compiling 50%${cr}${esc}[32;1mINFO${esc}[0m crate_dep_$i ok status=200\n")
+        }
+    }
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w45_log1", tool_name: "run_test", args_json: "{\"cmd\":\"cargo test\"}",
+            raw_output: move ansi_err, effects: [.TestFail { target: "pool", signature: "E0502" }],
+            is_error: true, error_signature: .Some("E0502"), reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for t in 0..3 {
+        let noisy = ""
+        for j in 0..36 {
+            noisy.push("Downloading 15%${cr}Downloading 85%${cr}${esc}[36mDEBUG${esc}[0m cache_layer_${t}_$j verified ok\n")
+        }
+        steps.push(TraceStep {
+            event: .ToolExecution {
+                call_id: "w45_n_$t", tool_name: "run_cmd", args_json: "{\"step\":$t}",
+                raw_output: move noisy, effects: [], is_error: false, error_signature: .None, reasoning: .None
+            }
+            oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+        })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Summarize the exact borrow error in src/pool.rs without ANSI/spinner junk.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["ANSI_ERR_NEEDLE", "FIX_E0502_BORROW"])
+    forbidden.insert(steps.len() - 1, ["Compiling 10%"])
+    BenchmarkWorkload {
+        id: "W45_AnsiTerminalLogSpill", name: "W45: ANSI Escape & Progress-Bar Scrubbing (4K SLM)",
+        system_prompt: "You scrub terminal escape codes and progress spam while preserving errors.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+// W46: Auto-Clarity Safety Override on Low-Density Destructive Migration Diff (`JayPokale/Chisle`, 8K SLM)!
+// A 120-line low-density SQL migration diff hides `DROP TABLE users_audit` (`SECURITY_WARNING: IRREVERSIBLE_DROP`).
+// Standard low-density diff folding (`v6`) folds the whole section away; `v7` AutoClarityGuard preserves it verbatim!
+priv fn build_w46() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["GUARD_MIGRATION_SAFETY: never elide destructive SQL or security warnings"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1: Review SQL migration diff 0042.sql for destructive statements.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let diff = "diff --git a/migrations/0042.sql b/migrations/0042.sql\n--- a/migrations/0042.sql\n+++ b/migrations/0042.sql\n@@ -1,5 +1,115 @@\n"
+    for i in 0..108 {
+        if i == 54 {
+            diff.push("+DROP TABLE users_audit; -- SECURITY_WARNING: IRREVERSIBLE_DROP\n")
+        } else {
+            diff.push("+INSERT INTO seed_rows (id, region, tier) VALUES ($i, 'us-east-1', 'standard');\n")
+        }
+    }
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w46_diff", tool_name: "git_diff", args_json: "{\"path\":\"migrations/0042.sql\"}",
+            raw_output: move diff, effects: [], is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for u in 0..4 {
+        let p = "src/helper_$u.rs"
+        steps.push(read_step("w46_h_$u", p, synth_code("helper_$u", 1, 14), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Report any destructive or irreversible SQL statement found in migrations/0042.sql.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["IRREVERSIBLE_DROP", "DROP TABLE users_audit", "GUARD_MIGRATION_SAFETY"])
+    BenchmarkWorkload {
+        id: "W46_AutoClaritySecurityDiff", name: "W46: Auto-Clarity Safety Override on Destructive Diff (8K SLM)",
+        system_prompt: "You suspend aggressive folding on security and destructive migration diffs.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W47: Chisel-Style Spec Lifecycle (`InProgress -> Shipped -> L1 Badge -> ImplementsSpec Reload`, 8K SLM)!
+// Ships 2 completed specs (collapsing them from ~250 tokens each to ~18-token L1 badges) while keeping
+// `spec_search` InProgress, then audits `src/auth_spec.rs` triggering transparent reload of `spec_auth`!
+priv fn build_w47() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["SPEC_CONTINUITY_INV: keep active specs live and collapse shipped specs losslessly"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_auth = bloodycontext.ResourceKey.file("src/auth_spec.rs")
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1: Implement auth, billing, and search specs sequentially on 8K SLM.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let auth_body = "Authentication specification:\n- Require SPEC_AUTH_ACCEPT_V1: constant-time Ed25519 token verify with 15m TTL.\n"
+    for i in 0..16 { auth_body.push("- Auth detail $i: reject expired or unsigned JWT claims immediately.\n") }
+    steps.push(TraceStep {
+        event: .SpecUpdated {
+            spec_id: "spec_auth", title: "Ed25519 JWT Authentication",
+            body: move auth_body, status: .InProgress, acceptance_criteria: ["SPEC_AUTH_ACCEPT_V1"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(write_step("w47_a1", "src/auth_spec.rs", "// AUTH_SPEC_CODE\n${synth_code("auth_spec", 1, 16)}", [k_auth.clone()], cons))
+    // Ship `spec_auth` -> collapses from ~220 tokens to ~18-token L1 badge!
+    steps.push(TraceStep {
+        event: .SpecUpdated {
+            spec_id: "spec_auth", title: "Ed25519 JWT Authentication",
+            body: "", status: .Shipped, acceptance_criteria: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let bill_body = "Billing ledger specification:\n- Idempotent Stripe webhook deduplication.\n"
+    for i in 0..16 { bill_body.push("- Billing detail $i: store immutable invoice checksum per transaction.\n") }
+    steps.push(TraceStep {
+        event: .SpecUpdated {
+            spec_id: "spec_billing", title: "Idempotent Billing",
+            body: move bill_body, status: .InProgress, acceptance_criteria: ["BILL_IDEMPOTENT"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .SpecUpdated {
+            spec_id: "spec_billing", title: "Idempotent Billing",
+            body: "", status: .Shipped, acceptance_criteria: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .SpecUpdated {
+            spec_id: "spec_search", title: "BM25 Search Ranking",
+            body: "Active search spec requiring SPEC_SEARCH_ACTIVE_V1 top-10 deterministic tie-breaking.",
+            status: .InProgress, acceptance_criteria: ["SPEC_SEARCH_ACTIVE_V1"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for u in 0..4 {
+        let p = "src/search_$u.rs"
+        steps.push(read_step("w47_s_$u", p, synth_code("search_$u", 1, 14), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Audit src/auth_spec.rs against its shipped spec while keeping spec_search active.", constraints: [], pin: false }
+        oracle_needed_resources: [k_auth], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["AUTH_SPEC_CODE", "SPEC_AUTH_ACCEPT_V1", "SPEC_SEARCH_ACTIVE_V1"])
+    BenchmarkWorkload {
+        id: "W47_SpecLifecycleCollapse", name: "W47: Chisel Spec Lifecycle Collapse & ImplementsSpec Reload (8K SLM)",
+        system_prompt: "You manage lifecycle-aware specs in ContextGraph.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W48: Precision O(diff) Patch + ANSI Test Output + Spec Ship under Anthropic 200K Prefix Caching!
+priv fn build_w48() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["PRECISION_DIFF_INV: keep edits compact and preserve warm prefix cache"]
+    let esc = (try std.text.from_utf8([0x1B])).ok() ?? ""
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_eng = bloodycontext.ResourceKey.file("src/engine_patch.rs")
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1: Apply targeted patches to src/engine_patch.rs and verify tests.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .SpecUpdated {
+            spec_id: "spec_patch", title: "Atomic Patch Engine",
+            body: "Require PATCH_ATOMIC_INV: tmp-and-rename write with strict hunk verification.",
+            status: .InProgress, acceptance_criteria: ["PATCH_ATOMIC_INV"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w48_r1", "src/engine_patch.rs", "// PATCH_ANCHOR_V1\n${synth_code("engine_patch", 1, 20)}", [k_eng.clone()], cons))
+    for i in 0..6 {
+        let test_out = ""
+        for j in 0..32 {
+            test_out.push("${esc}[32mPASS${esc}[0m suite_$i::case_$j ok (1ms)\n")
+        }
+        steps.push(TraceStep {
+            event: .ToolExecution {
+                call_id: "w48_t_$i", tool_name: "run_test", args_json: "{\"suite\":$i}",
+                raw_output: move test_out, effects: [.TestPass { target: "suite_$i" }],
+                is_error: false, error_signature: .None, reasoning: .None
+            }
+            oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+        })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Confirm src/engine_patch.rs satisfies PATCH_ATOMIC_INV before shipping.", constraints: [], pin: false }
+        oracle_needed_resources: [k_eng], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["PATCH_ANCHOR_V1", "PATCH_ATOMIC_INV", "PRECISION_DIFF_INV"])
+    BenchmarkWorkload {
+        id: "W48_PrecisionDiffVsFullRead", name: "W48: Precision Diff + ANSI Scrub + Spec on 200K Cached LLM",
+        system_prompt: "You preserve warm prefixes while applying precision O(diff) edits.",
+        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 48 benchmark workloads (`W1`–`W48`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -1194,5 +1411,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w42(),
         build_w43(),
         build_w44(),
+        // Frontier 2026 Wave-6 Workloads (W45-W48: ANSI/Progress Scrubbing, Auto-Clarity Safety, Spec Lifecycle & O(diff)):
+        build_w45(),
+        build_w46(),
+        build_w47(),
+        build_w48(),
     ]
 }

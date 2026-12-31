@@ -416,6 +416,7 @@ pub enum ContextCategory {
     Error
     TestOutcome
     Milestone
+    Spec
 }
 
 pub fn ContextCategory.tag(c: ContextCategory) -> str {
@@ -431,6 +432,7 @@ pub fn ContextCategory.tag(c: ContextCategory) -> str {
         .Error => "ERROR"
         .TestOutcome => "TEST"
         .Milestone => "MILESTONE"
+        .Spec => "SPEC"
     }
 }
 
@@ -448,6 +450,8 @@ pub enum ContextBadge {
     CrossTurnBridge
     Quarantined
     Superseded
+    ActiveSpec
+    ShippedSpec
 }
 
 pub fn ContextBadge.tag(b: ContextBadge) -> str {
@@ -463,6 +467,38 @@ pub fn ContextBadge.tag(b: ContextBadge) -> str {
         .CrossTurnBridge => "BRIDGE"
         .Quarantined => "QUARANTINED"
         .Superseded => "SUPERSEDED"
+        .ActiveSpec => "ACTIVE_SPEC"
+        .ShippedSpec => "SHIPPED_SPEC"
+    }
+}
+
+/// Lifecycle state for Chisel-style Specification nodes (`draft -> ready -> in_progress -> shipped -> archived`).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum SpecStatus {
+    Draft
+    Ready
+    InProgress
+    Shipped
+    Archived
+}
+
+pub fn SpecStatus.tag(s: SpecStatus) -> str {
+    match s {
+        .Draft => "DRAFT"
+        .Ready => "READY"
+        .InProgress => "IN_PROGRESS"
+        .Shipped => "SHIPPED"
+        .Archived => "ARCHIVED"
+    }
+}
+
+pub fn SpecStatus.from_str(s: str) -> SpecStatus {
+    match std.text.ascii_lower_str(s.trim()).replace("-", "_") {
+        "draft" => .Draft
+        "ready" => .Ready
+        "shipped" | "done" | "completed" => .Shipped
+        "archived" | "archive" => .Archived
+        _ => .InProgress
     }
 }
 
@@ -481,6 +517,7 @@ pub enum GraphEdgeKind {
     CausalParent
     GovernsScope
     SharedHandoff
+    ImplementsSpec
 }
 
 pub fn GraphEdgeKind.tag(k: GraphEdgeKind) -> str {
@@ -497,6 +534,7 @@ pub fn GraphEdgeKind.tag(k: GraphEdgeKind) -> str {
         .CausalParent => "CAUSAL_PARENT"
         .GovernsScope => "GOVERNS_SCOPE"
         .SharedHandoff => "SHARED_HANDOFF"
+        .ImplementsSpec => "IMPLEMENTS_SPEC"
     }
 }
 
@@ -541,6 +579,15 @@ pub enum NodeKind {
         merkle_hash: ArtifactHash
         active: bool
         triggers: Vec<str>
+        token_count: u64
+    }
+    Spec {
+        spec_id: str
+        title: str
+        body: str
+        merkle_hash: ArtifactHash
+        status: SpecStatus
+        acceptance_criteria: Vec<str>
         token_count: u64
     }
 }
@@ -609,6 +656,9 @@ pub fn DagNode.render_badge_anchor(n: DagNode) -> str {
             let st = if active { "ACTIVE" } else { "UNLOADED" }
             out.push(" | skill=$skill_name($st) | ref=${merkle_hash.uri()}] $summary")
         }
+        .Spec { spec_id, title, merkle_hash, status, .. } => {
+            out.push(" | spec=$spec_id(${status.tag()}) | ref=${merkle_hash.uri()}] $title")
+        }
         .ToolSpan(ts) => {
             let h = ts.outcome.hash_view()
             out.push(" | tool=${ts.tool_name} | ref=${h.uri()}")
@@ -666,6 +716,14 @@ pub fn DagNode.searchable_text(n: DagNode) -> str {
                 "[SKILL_BADGE status=UNLOADED name=$skill_name ref=${merkle_hash.uri()}$trig] $summary"
             }
         }
+        .Spec { spec_id, title, body, merkle_hash, status, acceptance_criteria, .. } => {
+            if status == .InProgress || status == .Ready || status == .Draft {
+                let ac = if acceptance_criteria.is_empty() { "" } else { "\nACCEPTANCE: ${std.text.join(acceptance_criteria, "; ")}" }
+                "[SPEC_${status.tag()} id=$spec_id ref=${merkle_hash.uri()}] $title\n$body$ac"
+            } else {
+                "[SPEC_BADGE status=${status.tag()} id=$spec_id ref=${merkle_hash.uri()}] $title"
+            }
+        }
     }
 }
 
@@ -720,6 +778,15 @@ pub fn DagNode.searchable_prefix_bytes(n: DagNode, max_bytes: u64) -> Vec<u8> {
                 push_bytes_capped(mut out, instructions, max_bytes)
             }
         }
+        .Spec { spec_id, title, body, status, .. } => {
+            push_bytes_capped(mut out, spec_id, max_bytes)
+            push_bytes_capped(mut out, " ", max_bytes)
+            push_bytes_capped(mut out, title, max_bytes)
+            if (status == .InProgress || status == .Ready) && out.len() < max_bytes {
+                push_bytes_capped(mut out, "\n", max_bytes)
+                push_bytes_capped(mut out, body, max_bytes)
+            }
+        }
     }
     std.bytes.Bytes.into_vec(move out)
 }
@@ -729,6 +796,7 @@ pub fn DagNode.active_token_count(n: DagNode) -> u64 {
         .ToolSpan(ts) => ts.total_tokens()
         .Fold(f) => f.token_count
         .Skill { token_count, .. } => token_count
+        .Spec { token_count, .. } => token_count
         _ => n.token_count
     }
 }
@@ -737,6 +805,7 @@ pub fn DagNode.is_full_tool_span(n: DagNode) -> bool {
     match n.kind {
         .ToolSpan(ts) => ts.is_full()
         .Skill { active, .. } => active
+        .Spec { status, .. } => status == .InProgress || status == .Ready
         _ => false
     }
 }
@@ -1443,6 +1512,13 @@ pub enum TurnEvent {
     SkillUnloaded {
         skill_name: str
         reason: str
+    }
+    SpecUpdated {
+        spec_id: str
+        title: str
+        body: str
+        status: SpecStatus
+        acceptance_criteria: Vec<str>
     }
 }
 

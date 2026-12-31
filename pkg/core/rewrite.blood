@@ -30,6 +30,7 @@ pub fn node_resolution_rank(n: bloodycontext.DagNode) -> u64 {
         .ToolSpan(span) => span.outcome.resolution_rank()
         .Fold(_) => 0
         .Skill { active, .. } => if active { 2 } else { 0 }
+        .Spec { status, .. } => if status == .InProgress || status == .Ready || status == .Draft { 2 } else { 0 }
         _ => 2
     }
 }

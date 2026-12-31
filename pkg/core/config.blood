@@ -10,6 +10,8 @@ pub struct StorageFlags {
     pub density_log_budget: bool = true
     pub lexical_fsm_and_cdc: bool = true
     pub pure_lru_and_packfile: bool = true
+    pub ansi_terminal_scrub: bool = false
+    pub auto_clarity_safety: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -48,6 +50,7 @@ pub struct GraphFlags {
     pub hypermem_hypergraph: bool = false
     pub lastkv_cross_depth_feedback: bool = false
     pub unified_typed_context_graph: bool = false
+    pub spec_lifecycle: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -109,6 +112,22 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v7() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v6()
+    FeatureFlags {
+        storage: StorageFlags {
+            ansi_terminal_scrub: true
+            auto_clarity_safety: true
+            ..f.storage
+        }
+        graph: GraphFlags {
+            spec_lifecycle: true
+            ..f.graph
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v6() -> FeatureFlags {
@@ -321,7 +340,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v6()
+    EngineConfig.bloody_v7()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -346,6 +365,10 @@ pub fn EngineConfig.bloody_v5() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v6() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v6() }
+}
+
+pub fn EngineConfig.bloody_v7() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v7() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

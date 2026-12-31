@@ -97,4 +97,5 @@ pub enum ToolCall {
     LearnFromSession { scope_filter: Option<str>, max_rules: u64 }
     SharedContextPut { key: str, payload: str, owner_agent: str, summary: str }
     SharedContextGet { key: str, full: bool }
+    ManageSpec { action: str, spec_id: str, title: str, body: str, status: str, acceptance_criteria: Vec<str> }
 }

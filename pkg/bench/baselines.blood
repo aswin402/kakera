@@ -176,6 +176,18 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                     }
                 }
             }
+            .SpecUpdated { spec_id, title, body, status, acceptance_criteria } => {
+                let ac = if acceptance_criteria.is_empty() { "" } else { "\n${std.text.join(acceptance_criteria, "; ")}" }
+                let txt = "[SPEC_${status.tag()} $spec_id] $title\n$body$ac"
+                items.push(BaselineItem {
+                    id: next_id, is_tool: true, masked: false,
+                    tokens: est_b_tokens(txt),
+                    content_hash: bloodycontext.ledger.hash_str(txt).hex,
+                    rendered_text: move txt,
+                    resources: ["spec:$spec_id"], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
+                })
+                next_id += 1
+            }
             .ToolExecution { tool_name, args_json, raw_output, effects, .. } => {
                 if raw_output.is_empty() && (kind == .KeepAll || kind == .Fixed80Compaction) {
                     crashes += 1

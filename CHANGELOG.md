@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.0.6] - 2026-12-31
+
+Frontier Wave-6 release (**`BloodyContext v7`**, now `EngineConfig.default()`), synthesizing high-precision file tooling, lifecycle specs, terminal noise scrubbing, Auto-Clarity safety, and universal stdio MCP/hook interception from **[`ckanthony/Chisel`](https://github.com/ckanthony/Chisel)** and **[`JayPokale/Chisle`](https://github.com/JayPokale/Chisle)** — validated across an expanded **48-workload / 867-turn** arena (`32/32` release tests passing, `0` lint warnings).
+
+### Added
+- **Zero-Alloc Fast-Path ANSI/VT100 & `\r` Progress-Bar Scrubber** (`pkg/core/transform.blood`, `pkg/core/ingress.blood`):
+  - Added `scrub_terminal_noise` stripping CSI (`ESC [ ...`), OSC (`ESC ] ... BEL|ST`), 2-byte ESC codes, and collapsing `\r` progress-bar overwrites while storing exact raw bytes losslessly in `MerkleStore` (cutting `W45` cost `-26.7%` and tokens `-26.5%`).
+- **Auto-Clarity Safety Override** (`pkg/core/transform.blood`, `pkg/core/ingress.blood`):
+  - Added `is_auto_clarity_line_lower` / `has_auto_clarity_signal` pinning destructive/security/irreversible lines (`DROP TABLE`, `rm -rf`, `SECURITY_WARNING`, `AUTH_BYPASS`, `CVE-`, `IRREVERSIBLE`) verbatim across `compress_log`, `compress_diff`, and emergency ingress spill (`W46` Recall `90.5% → 100.0%`).
+- **Chisel-Style Lifecycle-Aware Spec Nodes (`NodeKind.Spec`, `SpecStatus`, `ImplementsSpec`)** (`pkg/core/types.blood`, `pkg/core/engine.blood`, `pkg/core/tools.blood`):
+  - Added `manage_spec` (`create` / `update` / `ship` / `archive` / `list`) + `ActiveSpec` / `ShippedSpec` badges (13 badges, 12 categories, 13 typed edge kinds total): `InProgress` specs stay live at `L3Full`, `Shipped` specs auto-collapse to ~18-token `L1BadgeAnchor`s backed in `MerkleStore` (cutting `W47` cost `-43.2%` and tokens `-43.3%`) and auto-reload across `ImplementsSpec` edges when returning to an implemented file.
+- **Confined Symlink-Safe `O(diff)` & `O(match)` Workspace Engine** (`pkg/store/workspace_tools.blood`, `pkg/server/mcp.blood`):
+  - Added `WorkspaceJail` checking every intermediate and leaf path component via `lstat` (blocking `..` and symlink escapes), `read_regular_bounded_nofollow`, `write_atomic`, and `--workspace-root` / `--read-only` locks.
+  - Added `read_slice` (line range or exact symbol-body extraction), `grep_workspace`, and `patch_apply` (atomic multi-hunk unified-diff applier auto-wired into SSA `.Write` and DOX `record_file_mutation`), bringing the MCP surface to **51 tools** with full JSON Schemas.
+- **Universal Stdio MCP Wrapper Proxy, Native `PostToolUse` Hook & Bundled `SKILL.md`** (`pkg/server/hooks.blood`, `pkg/cli/main.blood`, `skills/bloodycontext/SKILL.md`):
+  - Added `bloodycontext mcp-proxy [--model M] -- <server-cmd> [args...]` wrapping ANY third-party stdio MCP server via `std.sys.spawn_io` + linear `IoChild`, compressing oversized `tools/call` responses on the fly while exempting edit/read/retrieve tools (`is_hook_exempt_tool`).
+  - Added sub-millisecond `bloodycontext hook post-tool-use [--model M]` and shipped `skills/bloodycontext/SKILL.md`.
+- **48-Workload Arena (`W45`–`W48`) & Wave-6 Research Report** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/06_chisel_chisle_v7_2026.md`):
+  - Added `W45_AnsiTerminalLogSpill`, `W46_AutoClaritySecurityDiff`, `W47_SpecLifecycleCollapse`, and `W48_PrecisionDiffVsFullRead`.
+
+### Benchmarks (`BloodyContext v7` vs `v6` / Baselines on 48 Workloads, 867 Turns, Native `--release`)
+- **Goldilocks Score:** **`94.5`** (`93.9` Cost-Adjusted **`Goldi$`** — highest of all 17 strategies) and the **ONLY strategy achieving `100.0%` Recall, `100.0%` Inv%, lowest Cost (`$1.2640`), lowest Rot (`0.01`), and `0` Crashes** (vs `8` on `KeepAll`, `7` on `ObsMask`, `5` on `HeadroomCrush`).
+- **Key Per-Workload Wins (`v7` vs `v6`, Zero Regressions on `W1`–`W44`):** `W45_AnsiTerminalLogSpill` (`+4.8` Goldi, `-26.7%` cost, `-26.5%` tokens), `W46_AutoClaritySecurityDiff` (`+2.8` Goldi, `90.5% → 100.0%` Recall), `W47_SpecLifecycleCollapse` (`+0.9` Goldi, `98.6% → 100.0%` Recall, `-43.2%` cost, `-43.3%` tokens).
+- **Paired Exact McNemar (867 turns):** vs `B3:ObsMask(M=10)` → **`wins=72, losses=0, p=0.000000`**; vs `B6:HeadroomCrush` → **`wins=18, losses=0, p=0.000008`**.
+- **Controlled Ablations (20 layers):** All 20 layers proven strictly positive.
+
+---
+
 ## [v0.0.5] - 2026-12-31
 
 Frontier Wave-5 release (**`BloodyContext v6`**, now `EngineConfig.default()`), synthesizing compiler-enforced ideas from **[`agent0ai/dox`](https://github.com/agent0ai/dox)** and **[`headroomlabs-ai/headroom`](https://github.com/headroomlabs-ai/headroom)** into our zero-LLM deterministic Blood engine, 47-tool MCP server, and streaming proxy — validated across an expanded **44-workload / 832-turn** arena (`30/30` release tests passing, `0` lint errors).

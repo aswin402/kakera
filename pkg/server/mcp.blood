@@ -10,6 +10,8 @@ pub struct McpConfig {
     pub model_preset: str
     pub max_namespaces: u64
     pub cache_salt_secret: str
+    pub workspace_root: str
+    pub read_only: bool
 }
 
 pub fn McpConfig.default() -> McpConfig {
@@ -18,6 +20,8 @@ pub fn McpConfig.default() -> McpConfig {
         model_preset: "anthropic-200k"
         max_namespaces: 256
         cache_salt_secret: ""
+        workspace_root: "."
+        read_only: false
     }
 }
 
@@ -35,7 +39,7 @@ pub fn McpServer.new(config: McpConfig) -> McpServer {
     }
 }
 
-/// Complete catalog of all 47 MCP tools (suffixes appended to `config.tool_prefix`).
+/// Complete catalog of all 51 MCP tools (suffixes appended to `config.tool_prefix`).
 pub fn mcp_tool_specs() -> Vec<(str, str)> {
     [
         ("fetch_artifact", "Losslessly fetch full or line-ranged artifact content by 64-hex SHA-256 hash"),
@@ -82,6 +86,10 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("learn_from_session", "Zero-LLM deterministic failure & correction miner outputting Merkle-cited rules ready for AGENTS.md"),
         ("shared_context_put", "Compress & store a cross-agent payload in MerkleStore returning a compact ~20-token SharedContext handle"),
         ("shared_context_get", "Retrieve a cross-agent SharedContext handle or hydrate its lossless full payload from MerkleStore"),
+        ("manage_spec", "Create, transition (draft/ready/in_progress/shipped/archived), or list lifecycle-aware Spec nodes"),
+        ("read_slice", "O(match) symlink-safe confined file read returning only target line range or exact symbol body"),
+        ("grep_workspace", "O(match) symlink-safe confined workspace search returning exact path:line hits"),
+        ("patch_apply", "O(diff) atomic symlink-safe unified-diff patcher with SSA & DOX drift wiring (honors --read-only)"),
         ("load_okf_dir", "Symlink-safe OKF §6.2 directory loader and validator"),
         ("export_okf_dir", "Symlink-safe atomic OKF directory exporter"),
         ("load_dox_dir", "Symlink-safe directory walker registering all 6 DOX contract files incl. QWEN.md"),
@@ -397,6 +405,8 @@ priv fn dispatch_mcp_tool(
                 "bridge" | "crossturnbridge" => .CrossTurnBridge
                 "quarantined" => .Quarantined
                 "superseded" => .Superseded
+                "activespec" => .ActiveSpec
+                "shippedspec" => .ShippedSpec
                 _ => .Turn1Anchor
             }
             eng.execute_tool(.QueryByBadge { badge, limit: json_get_u64(args, "limit", 32) })
@@ -434,6 +444,72 @@ priv fn dispatch_mcp_tool(
             key: json_get_str(args, "key", "")
             full: json_get_bool(args, "full", false)
         })
+        "manage_spec" => eng.execute_tool(.ManageSpec {
+            action: json_get_str(args, "action", "list")
+            spec_id: json_get_str(args, "spec_id", "")
+            title: json_get_str(args, "title", "")
+            body: json_get_str(args, "body", "")
+            status: json_get_str(args, "status", "")
+            acceptance_criteria: json_get_str_list(args, "acceptance_criteria")
+        })
+        "read_slice" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let rel = json_get_str(args, "path", "")
+            let sl: Option<u64> = match args.get_view("start_line") { .Some(v) => v.as_u64(), .None => .None }
+            let el: Option<u64> = match args.get_view("end_line") { .Some(v) => v.as_u64(), .None => .None }
+            let sym_s = json_get_str(args, "symbol_name", "")
+            let sym_opt: Option<str> = if sym_s.is_empty() { .None } else { .Some(sym_s) }
+            try {
+                let res = jail.read_slice(rel, sl, el, sym_opt)?
+                let h = bloodycontext.ArtifactHash.new(res.content_hash)
+                let _ = eng.ingest(.ToolExecution {
+                    call_id: "slice_${eng.turn_index}"
+                    tool_name: "read_slice"
+                    args_json: "{\"path\":\"${res.rel_path}\",\"start_line\":${res.start_line},\"end_line\":${res.end_line}}"
+                    raw_output: res.content.clone()
+                    effects: [.Read { key: bloodycontext.ResourceKey.file(res.rel_path), content_hash: move h }]
+                    is_error: false, error_signature: .None, reasoning: .None
+                })
+                let toks = eng.sched.ingress.estimate_tokens(res.content)
+                bloodycontext.tools.ToolOutput.ok_json("read_slice", "${res.rel_path} L${res.start_line}..L${res.end_line}/${res.total_lines}", std.json.encode(res), toks)
+            } catch {
+                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("read_slice", "I/O error reading slice")
+                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("read_slice", msg)
+                e => bloodycontext.tools.ToolOutput.err("read_slice", std.text.show(e))
+            }
+        }
+        "grep_workspace" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let pat = json_get_str(args, "pattern", json_get_str(args, "query", ""))
+            let lim = json_get_u64(args, "max_hits", 30)
+            let rep = jail.grep_workspace(pat, lim)
+            bloodycontext.tools.ToolOutput.ok_json("grep_workspace", "${rep.hits.len()} hits in ${rep.files_scanned} files", std.json.encode(rep), rep.hits.len())
+        }
+        "patch_apply" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let rel = json_get_str(args, "path", "")
+            let diff = json_get_str(args, "unified_diff", json_get_str(args, "diff", ""))
+            let dry = json_get_bool(args, "dry_run", false)
+            try {
+                let res = jail.patch_apply(rel, diff, dry)?
+                if !dry {
+                    let h = bloodycontext.ArtifactHash.new(res.content_hash)
+                    let _ = eng.ingest(.ToolExecution {
+                        call_id: "patch_${eng.turn_index}"
+                        tool_name: "patch_apply"
+                        args_json: "{\"path\":\"${res.rel_path}\"}"
+                        raw_output: diff.clone()
+                        effects: [.Write { key: bloodycontext.ResourceKey.file(res.rel_path), content_hash: move h }]
+                        is_error: false, error_signature: .None, reasoning: .None
+                    })
+                }
+                bloodycontext.tools.ToolOutput.ok_json("patch_apply", "patched ${res.rel_path} (+${res.lines_added}/-${res.lines_removed})", std.json.encode(res), res.lines_added + res.lines_removed)
+            } catch {
+                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("patch_apply", "I/O error applying patch")
+                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("patch_apply", msg)
+                e => bloodycontext.tools.ToolOutput.err("patch_apply", std.text.show(e))
+            }
+        }
         "load_okf_dir" => {
             let dir = json_get_str(args, "dir", ".")
             let (_, rep) = bloodycontext.store.load_okf_bundle_safe(dir, 256, 262_144)
@@ -714,6 +790,33 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_prop(mut wp, "full", "boolean", "If true, hydrate full lossless payload from MerkleStore; false returns compact handle")
                 reqs.push("key")
             }
+            "manage_spec" => {
+                write_schema_prop(mut wp, "action", "string", "Action: create | update | ship | archive | list")
+                write_schema_prop(mut wp, "spec_id", "string", "Unique specification identifier")
+                write_schema_prop(mut wp, "title", "string", "Short spec title")
+                write_schema_prop(mut wp, "body", "string", "Specification requirements body")
+                write_schema_prop(mut wp, "status", "string", "Lifecycle status: draft | ready | in_progress | shipped | archived")
+                write_schema_array_prop(mut wp, "acceptance_criteria", "string", "Verifiable acceptance criteria")
+                reqs.push("action")
+            }
+            "read_slice" => {
+                write_schema_prop(mut wp, "path", "string", "Workspace-relative file path (symlink-safe)")
+                write_schema_prop(mut wp, "start_line", "integer", "1-indexed start line")
+                write_schema_prop(mut wp, "end_line", "integer", "1-indexed inclusive end line")
+                write_schema_prop(mut wp, "symbol_name", "string", "Optional function/struct/class name to slice exact body")
+                reqs.push("path")
+            }
+            "grep_workspace" => {
+                write_schema_prop(mut wp, "pattern", "string", "Case-insensitive search pattern")
+                write_schema_prop(mut wp, "max_hits", "integer", "Maximum matches to return (default: 30)")
+                reqs.push("pattern")
+            }
+            "patch_apply" => {
+                write_schema_prop(mut wp, "path", "string", "Workspace-relative file path to patch atomically")
+                write_schema_prop(mut wp, "unified_diff", "string", "Unified diff patch containing @@ -old,cnt +new,cnt @@ hunks")
+                write_schema_prop(mut wp, "dry_run", "boolean", "If true, validate patch without writing disk")
+                reqs.push("path"); reqs.push("unified_diff")
+            }
             "load_okf_dir" | "load_dox_dir" => {
                 write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
                 reqs.push("dir")
@@ -776,7 +879,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.0.5")
+                        ws.key("version"); ws.str("0.0.6")
                     }
                 }
             }
@@ -885,14 +988,14 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 47 tools, multi-tenant namespace isolation, ContextGraph skills, DOX drift, Learn & SharedContext" {
+test "mcp: 51 tools, multi-tenant namespace isolation, ContextGraph skills, Specs, DOX drift, Learn, SharedContext & workspace tools" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
         let srv = McpServer.new(McpConfig.default())
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
         assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        assert list_r is .Some(s) && s.contains("bloodycontext_check_dox_drift") && s.contains("bloodycontext_learn_from_session") && s.contains("bloodycontext_shared_context_put") && s.contains("\"required\":[\"action\"]") && mcp_tool_specs().len() == 47
+        assert list_r is .Some(s) && s.contains("bloodycontext_manage_spec") && s.contains("bloodycontext_patch_apply") && s.contains("bloodycontext_read_slice") && s.contains("bloodycontext_grep_workspace") && mcp_tool_specs().len() == 51
 
         // Ingest real turn into namespace "alpha" using alias `text` (not only `content`), verify namespace "beta" is cleanly isolated!
         let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation","pin":true}}}"#)

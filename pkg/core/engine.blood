@@ -145,8 +145,10 @@ pub struct Engine {
     pub active_paths: Vec<str>
     pub active_goal_node: Option<bloodycontext.NodeId>
     pub active_skill_nodes: std.OrderedMap<str, bloodycontext.NodeId>
+    pub active_spec_nodes: std.OrderedMap<str, bloodycontext.NodeId>
     pub shared_context: std.OrderedMap<str, bloodycontext.governance.SharedContextEntry>
     priv skill_unloaded_epoch: Map<u64, u64>
+    priv spec_shipped_epoch: Map<u64, u64>
     priv cached_bridges: Set<u64>
     priv graph_dirty: bool
     priv materialized_order: Vec<u64>
@@ -218,8 +220,10 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
         active_paths: []
         active_goal_node: .None
         active_skill_nodes: std.OrderedMap.new()
+        active_spec_nodes: std.OrderedMap.new()
         shared_context: std.OrderedMap.new()
         skill_unloaded_epoch: Map.new()
+        spec_shipped_epoch: Map.new()
         cached_bridges: Set.new()
         graph_dirty: false
         materialized_order: []
@@ -324,6 +328,7 @@ priv fn index_dag_node(mut e: Engine, node: bloodycontext.DagNode) {
             }
             .Fold(f) => f.summary_line.clone()
             .Skill { skill_name, summary, .. } => "$skill_name: ${bounded_prefix_str(summary, 56)}"
+            .Spec { spec_id, title, .. } => "$spec_id: ${bounded_prefix_str(title, 56)}"
         }
         e.index.graph.register_typed_node(nid.raw, node.category, node.badges, lbl, node.turn_index, node.user_turn_epoch)
     }
@@ -554,6 +559,149 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             return IngestResult {
                 node_id: ret_id, turn_index: turn, token_count: 0,
                 was_crushed: true, was_spilled: true, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .SpecUpdated { spec_id, title, body, status, acceptance_criteria } => {
+            let clean_id = bloodycontext.sanitize_utf8(spec_id.trim())
+            let clean_title = bloodycontext.sanitize_utf8(title.trim())
+            let clean_body = bloodycontext.sanitize_utf8(body)
+            let ac_txt = if acceptance_criteria.is_empty() { "" } else { "\nACCEPTANCE: ${std.text.join(acceptance_criteria, "; ")}" }
+            let full_txt = "[SPEC_${status.tag()} id=$clean_id] $clean_title\n$clean_body$ac_txt"
+            let mh = if !clean_body.is_empty() || !acceptance_criteria.is_empty() {
+                e.ledger_c.merkle.put(full_txt)
+            } else {
+                bloodycontext.ArtifactHash.new("")
+            }
+            let collapse_done = e.config.flags.graph.spec_lifecycle && (status == .Shipped || status == .Archived)
+            let existing_id: Option<bloodycontext.NodeId> = match e.active_spec_nodes.get_cloned(clean_id) {
+                .Some(id) => .Some(id)
+                .None => {
+                    let found: Option<bloodycontext.NodeId> = .None
+                    for n in e.ledger_c.ledger.active_nodes() {
+                        if n.kind is .Spec { spec_id: sid, .. } {
+                            if sid == clean_id { found = .Some(n.id); break }
+                        }
+                    }
+                    found
+                }
+            }
+            if existing_id is .Some(eid) {
+                if e.ledger_c.ledger.get_cloned(eid) is .Some(sn) {
+                    if sn.kind is .Spec { spec_id: old_id, title: old_title, body: old_body, merkle_hash: old_h, acceptance_criteria: old_ac, .. } {
+                        let use_title = if clean_title.is_empty() { old_title.clone() } else { clean_title.clone() }
+                        let use_body = if clean_body.is_empty() { old_body.clone() } else { clean_body.clone() }
+                        let use_ac = if acceptance_criteria.is_empty() { old_ac.clone() } else { acceptance_criteria.clone() }
+                        let use_h = if mh.is_valid() { mh.clone() } else { old_h.clone() }
+                        if collapse_done {
+                            let badge_txt = "[SPEC_BADGE status=${status.tag()} id=$old_id ref=${use_h.uri()}] $use_title"
+                            let btoks = std.num.max(e.sched.ingress.estimate_tokens(badge_txt), 14)
+                            sn.kind = .Spec {
+                                spec_id: old_id.clone(), title: use_title, body: "",
+                                merkle_hash: use_h, status, acceptance_criteria: [], token_count: btoks
+                            }
+                            sn.token_count = btoks
+                            sn.pinned_override = false
+                            sn.marked_dead = status == .Archived
+                            sn.remove_badge(.ActiveSpec)
+                            sn.add_badge(.ShippedSpec)
+                            sn.add_badge(.Distilled)
+                            sn.resolution = if status == .Archived { .L0Archived } else { .L1BadgeAnchor }
+                            let _ = e.ledger_c.ledger.update_node(move sn)
+                            e.sched.tito.invalidate(eid.raw)
+                            let _ = e.active_spec_nodes.remove(old_id)
+                            e.spec_shipped_epoch.insert(eid.raw, e.user_turn_epoch)
+                            e.index.graph.remove_badge(eid.raw, .ActiveSpec)
+                            e.index.graph.add_badge(eid.raw, .ShippedSpec)
+                            e.index.graph.add_badge(eid.raw, .Distilled)
+                            return IngestResult {
+                                node_id: eid, turn_index: turn, token_count: btoks,
+                                was_crushed: true, was_spilled: true, quarantined: false, phase_shifted: false,
+                                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+                            }
+                        } else {
+                            let ac_s = if use_ac.is_empty() { "" } else { "\nACCEPTANCE: ${std.text.join(use_ac, "; ")}" }
+                            let ft = "[SPEC_${status.tag()} id=$old_id ref=${use_h.uri()}] $use_title\n$use_body$ac_s"
+                            let toks = std.num.max(e.sched.ingress.estimate_tokens(ft), 16)
+                            sn.kind = .Spec {
+                                spec_id: old_id.clone(), title: use_title, body: use_body,
+                                merkle_hash: use_h, status, acceptance_criteria: use_ac, token_count: toks
+                            }
+                            sn.token_count = toks
+                            sn.marked_dead = false
+                            sn.resolution = .L3Full
+                            if status == .InProgress || status == .Ready {
+                                sn.add_badge(.ActiveSpec)
+                                e.active_spec_nodes.insert(old_id.clone(), eid)
+                            }
+                            let _ = e.ledger_c.ledger.update_node(move sn)
+                            e.sched.tito.invalidate(eid.raw)
+                            return IngestResult {
+                                node_id: eid, turn_index: turn, token_count: toks,
+                                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+                            }
+                        }
+                    }
+                }
+            }
+            let use_h_new = if mh.is_valid() { mh } else { e.ledger_c.merkle.put(full_txt) }
+            let eff_body = if collapse_done { "" } else { clean_body.clone() }
+            let eff_ac: Vec<str> = if collapse_done { [] } else { acceptance_criteria.clone() }
+            let toks = if collapse_done {
+                std.num.max(e.sched.ingress.estimate_tokens("[SPEC_BADGE status=${status.tag()} id=$clean_id] $clean_title"), 14)
+            } else {
+                std.num.max(e.sched.ingress.estimate_tokens(full_txt), 16)
+            }
+            let syms = bloodycontext.transform.extract_code_identifiers("$clean_id $clean_title $clean_body")
+            let sp_badges: Vec<bloodycontext.ContextBadge> = if collapse_done {
+                [.ShippedSpec, .Distilled]
+            } else {
+                [.ActiveSpec]
+            }
+            let node = bloodycontext.DagNode {
+                id: bloodycontext.NodeId.new(0)
+                parent_id: e.ledger_c.ledger.head()
+                branch_id: e.ledger_c.ledger.active_branch()
+                turn_index: turn
+                user_turn_epoch: e.user_turn_epoch
+                kind: .Spec {
+                    spec_id: clean_id.clone(), title: clean_title.clone(), body: move eff_body,
+                    merkle_hash: move use_h_new, status, acceptance_criteria: move eff_ac, token_count: toks
+                }
+                token_count: toks
+                raw_bytes: full_txt.len()
+                density_rho: fast_density(mut e, full_txt)
+                causal_parents: []
+                pinned_override: status == .InProgress && e.config.flags.graph.spec_lifecycle
+                stability_zone: .Zone2Volatile
+                extracted_symbols: move syms
+                referenced_resources: []
+                marked_dead: status == .Archived && e.config.flags.graph.spec_lifecycle
+                category: .Spec
+                badges: move sp_badges
+                resolution: if collapse_done { if status == .Archived { .L0Archived } else { .L1BadgeAnchor } } else { .L3Full }
+            }
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let _ = e.gov.trust.register_node(nid, full_txt, bloodycontext.governance.IfcLabel.verified_tool())
+            let _ = e.live_set.insert(nid.raw)
+            if !collapse_done {
+                e.active_spec_nodes.insert(clean_id.clone(), nid)
+            } else {
+                e.spec_shipped_epoch.insert(nid.raw, e.user_turn_epoch)
+            }
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
+                index_dag_node(mut e, stored)
+            }
+            if e.config.flags.graph.unified_typed_context_graph {
+                if e.active_goal_node is .Some(gid) {
+                    e.index.graph.add_typed_edge(gid.raw, nid.raw, .GoalRequires, 1.25, turn)
+                    e.graph_dirty = true
+                }
+            }
+            return IngestResult {
+                node_id: nid, turn_index: turn, token_count: toks,
+                was_crushed: collapse_done, was_spilled: collapse_done, quarantined: false, phase_shifted: false,
                 fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
             }
         }
@@ -987,6 +1135,12 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                         e.graph_dirty = true
                     }
                 }
+                for sp_k in e.active_spec_nodes.keys() {
+                    if e.active_spec_nodes.get_cloned(sp_k) is .Some(sp_id) {
+                        e.index.graph.add_typed_edge(nid.raw, sp_id.raw, .ImplementsSpec, 1.25, turn)
+                        e.graph_dirty = true
+                    }
+                }
             }
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: total_t,
@@ -1006,15 +1160,17 @@ priv fn node_role(n: bloodycontext.DagNode) -> str {
         .ToolSpan(_) => "tool"
         .Fold(_) => "assistant"
         .Skill { .. } => "system"
+        .Spec { .. } => "system"
     }
 }
 
-/// Computes continuous badge priority boost for Unified ContextGraph nodes (`v5`).
+/// Computes continuous badge priority boost for Unified ContextGraph nodes (`v5`/`v7`).
 priv fn compute_badge_priority(n: bloodycontext.DagNode) -> f64 {
     let p: f64 = match n.category {
         .Goal => 0.14
         .Constraint => 0.22
         .Skill => 0.10
+        .Spec => 0.12
         .Decision => 0.16
         .Error => 0.18
         _ => 0.0
@@ -1024,6 +1180,7 @@ priv fn compute_badge_priority(n: bloodycontext.DagNode) -> f64 {
             .Turn1Anchor => { p += 0.20 }
             .Pinned => { p += 0.15 }
             .ActiveSkill => { p += 0.22 }
+            .ActiveSpec => { p += 0.22 }
             .ActiveError => { p += 0.16 }
             .Verified => { p += 0.06 }
             .CrossTurnBridge => { p += 0.08 }
@@ -1276,6 +1433,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 }
                 .Skill { active: false, .. } => { has_unloaded_skills = true }
                 .Skill { active: true, .. } if n.has_badge(.UnloadedSkill) => { has_unloaded_skills = true }
+                .Spec { status: .Shipped, .. } => { has_unloaded_skills = true }
                 _ => {}
             }
         }
@@ -1284,7 +1442,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     let has_reloadable_skills = false
     if has_unloaded_skills {
         for n in active_nodes {
-            if n.has_badge(.UnloadedSkill) && e.user_turn_epoch > (e.skill_unloaded_epoch.lookup(n.id.raw) ?? 0) {
+            if (n.has_badge(.UnloadedSkill) && e.user_turn_epoch > (e.skill_unloaded_epoch.lookup(n.id.raw) ?? 0))
+                || (n.has_badge(.ShippedSpec) && e.user_turn_epoch > (e.spec_shipped_epoch.lookup(n.id.raw) ?? 0)) {
                 has_reloadable_skills = true
                 break
             }
@@ -1490,6 +1649,11 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                         let _ = skill_reload_ids.insert(te.from)
                     }
                 }
+                if te.kind == .ImplementsSpec && matched_node_ids.contains(te.from) {
+                    if e.user_turn_epoch > (e.spec_shipped_epoch.lookup(te.to) ?? 0) {
+                        let _ = skill_reload_ids.insert(te.to)
+                    }
+                }
             }
         }
         // LastKV Cross-Depth Co-Episode Peer Pull: pull peer resource stubs from any activated historical episode
@@ -1547,12 +1711,24 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                                 let eff_inst = distill_skill_instructions(raw_inst, sk_qterms, bpt)
                                 reloaded_skill_z3.push("[SKILL_RELOADED name=$skill_name ref=${merkle_hash.uri()}] $summary\n$eff_inst\n")
                             }
+                        } else if sn.kind is .Spec { spec_id, title, merkle_hash, status: .Shipped, .. } {
+                            if (try e.ledger_c.merkle.get(merkle_hash)).ok() is .Some(raw_sp) {
+                                let eff_sp = distill_skill_instructions(raw_sp, sk_qterms, bpt)
+                                reloaded_skill_z3.push("[SPEC_RELOADED id=$spec_id ref=${merkle_hash.uri()}] $title\n$eff_sp\n")
+                            }
                         }
                     }
                 } else {
                     if reload_skill_node(mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(sid), sk_qterms, bpt) {
                         e.sched.tito.invalidate(sid)
                         unfolded_any = true
+                    } else if e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(sid)) is .Some(sn) {
+                        if sn.kind is .Spec { spec_id, title, merkle_hash, status: .Shipped, .. } {
+                            if (try e.ledger_c.merkle.get(merkle_hash)).ok() is .Some(raw_sp) {
+                                let eff_sp = distill_skill_instructions(raw_sp, sk_qterms, bpt)
+                                reloaded_skill_z3.push("[SPEC_RELOADED id=$spec_id ref=${merkle_hash.uri()}] $title\n$eff_sp\n")
+                            }
+                        }
                     }
                     let _ = demand_paged_ids.insert(sid)
                 }
@@ -1627,7 +1803,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         let badge_elig = if e.config.flags.opt.unified_mckp_resolution && !n.marked_dead {
             n.has_badge(.Turn1Anchor) || n.has_badge(.Pinned) || n.has_badge(.UnloadedSkill)
                 || n.has_badge(.ActiveSkill) || n.category == .Constraint
-                || n.category == .Decision || n.category == .Skill
+                || n.category == .Decision || n.category == .Skill || n.category == .Spec
                 || (!n.referenced_resources.is_empty() && (s_bm >= 0.35 || hard_budget <= 8_192))
         } else { false }
         cands.push(bloodycontext.optimizer.CandidateItem {
@@ -2157,6 +2333,17 @@ pub fn Engine.forget_semantic(
                                     skill_name: "[ERASED]", summary: "[ERASED]", instructions: "[ERASED]",
                                     merkle_hash: bloodycontext.ArtifactHash.new(""), active: false,
                                     triggers: [], token_count: 2
+                                }
+                            }
+                            .Spec { spec_id, merkle_hash, .. } => {
+                                if merkle_hash.is_valid() && !retracted_arts.contains(merkle_hash) {
+                                    retracted_arts.push(merkle_hash.clone())
+                                }
+                                let _ = e.active_spec_nodes.remove(spec_id)
+                                .Spec {
+                                    spec_id: "[ERASED]", title: "[ERASED]", body: "[ERASED]",
+                                    merkle_hash: bloodycontext.ArtifactHash.new(""), status: .Archived,
+                                    acceptance_criteria: [], token_count: 2
                                 }
                             }
                         }
@@ -2720,6 +2907,37 @@ pub fn Engine.execute_tool(
                 }
             }
         }
+        .ManageSpec { action, spec_id, title, body, status, acceptance_criteria } => {
+            let act = std.text.ascii_lower_str(action.trim())
+            if act == "list" {
+                let active_sp = e.index.graph.query_by_badge(.ActiveSpec, 64)
+                let shipped_sp = e.index.graph.query_by_badge(.ShippedSpec, 64)
+                let w = std.json.Writer.new()
+                w.object { mut w2 =>
+                    w2.key("active_specs"); w2.u64(active_sp.len())
+                    w2.key("shipped_specs"); w2.u64(shipped_sp.len())
+                }
+                bloodycontext.tools.ToolOutput.ok_json("manage_spec", "active=${active_sp.len()} shipped=${shipped_sp.len()}", std.json.Writer.finish(move w), 0)
+            } else {
+                let st: bloodycontext.SpecStatus = if !status.trim().is_empty() {
+                    bloodycontext.SpecStatus.from_str(status)
+                } else if act == "ship" {
+                    .Shipped
+                } else if act == "archive" {
+                    .Archived
+                } else {
+                    .InProgress
+                }
+                let ir = e.ingest(.SpecUpdated {
+                    spec_id: spec_id.clone()
+                    title: title.clone()
+                    body: body.clone()
+                    status: st
+                    acceptance_criteria: acceptance_criteria.clone()
+                })
+                bloodycontext.tools.ToolOutput.ok_json("manage_spec", "spec $spec_id -> ${st.tag()} (${ir.node_id.label()})", std.json.encode(ir), ir.token_count)
+            }
+        }
     }
 }
 
@@ -3159,9 +3377,9 @@ test "engine: Unified ContextGraph v5 (4K SLM zero-crash, SkillGuides auto-reloa
     }
 }
 
-test "engine: BloodyContext v6 (DOX monotonic drift, zero-LLM LearnFromSession & SharedContext handles)" {
+test "engine: BloodyContext v6/v7 (DOX monotonic drift, zero-LLM LearnFromSession, SharedContext & Spec lifecycle)" {
     provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v6())
+        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v7())
         eng.set_system_prompt("BloodyContext v6 DOX + Learn + SharedContext test.")
         let _ = eng.ingest(.RegisterContract {
             scope_path: "AGENTS.md"
@@ -3211,5 +3429,21 @@ test "engine: BloodyContext v6 (DOX monotonic drift, zero-LLM LearnFromSession &
         assert sg_h.ok && sg_h.payload_json.contains("SHARED_CTX")
         let sg_f = eng.execute_tool(.SharedContextGet { key: "audit_report_1", full: true })
         assert sg_f.ok && sg_f.payload_json.contains("line_39: detailed audit telemetry")
+
+        // v7: Spec lifecycle (`InProgress -> Shipped -> L1 Badge -> ImplementsSpec reload`)!
+        let sp_c = eng.execute_tool(.ManageSpec {
+            action: "create", spec_id: "spec_sig", title: "Signature Spec",
+            body: "Require SPEC_SIG_CONST_TIME constant-time compare.",
+            status: "in_progress", acceptance_criteria: ["SPEC_SIG_CONST_TIME"]
+        })
+        assert sp_c.ok
+        let sp_s = eng.execute_tool(.ManageSpec {
+            action: "ship", spec_id: "spec_sig", title: "", body: "", status: "shipped", acceptance_criteria: []
+        })
+        assert sp_s.ok
+        let sp_l = eng.execute_tool(.ManageSpec {
+            action: "list", spec_id: "", title: "", body: "", status: "", acceptance_criteria: []
+        })
+        assert sp_l.ok && sp_l.payload_json.contains("\"shipped_specs\":1")
     }
 }
