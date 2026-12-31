@@ -10,7 +10,7 @@
 
 set -eu
 
-VERSION="${BLOODYCONTEXT_VERSION:-0.1.1}"
+VERSION="${BLOODYCONTEXT_VERSION:-0.1.2}"
 BLOOD_VERSION="${BLOOD_VERSION:-0.0.24}"
 REPO_URL="${BLOODYCONTEXT_REPO_URL:-https://github.com/aswin402/bloodycontext.git}"
 RELEASE_BASE="${BLOODYCONTEXT_RELEASE_BASE:-https://github.com/aswin402/bloodycontext/releases}"
@@ -45,7 +45,7 @@ die() {
 
 usage() {
     cat <<'EOF'
-BloodyContext Installer & Setup (v0.1.1)
+BloodyContext Installer & Setup (v0.1.2)
 
 USAGE:
   ./install.sh [OPTIONS]
@@ -624,8 +624,11 @@ EOF
 
 Quick Commands:
   bloodycontext --version                                # Verify installed version
-  bloodycontext doctor                                   # Live 66-tool MCP health check
-  bloodycontext bench                                    # Run 74-workload benchmark arena
+  bloodycontext doctor                                   # Live 70-tool MCP health check
+  bloodycontext bench                                    # Run 78-workload benchmark arena
+  bloodycontext explore --query "auth verification"      # One-shot grouped source + call paths
+  git diff | bloodycontext diff-impact                   # Zero-LLM diff blast radius & risk
+  bloodycontext tour --format mermaid                    # Layer-ordered tour & Mermaid graph
   bloodycontext proxy --port 8787 --upstream 127.0.0.1:8000
   bloodycontext wrap -- <your-coding-agent>              # Run any CLI agent via proxy
   bloodycontext consolidate --dir <wal_dir>              # Sleep-consolidate into memory_bank.json

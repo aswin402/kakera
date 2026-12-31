@@ -64,6 +64,7 @@ pub struct GraphFlags {
     pub indexed_project_graph: bool = false
     pub basinkv_dual_sphere: bool = false
     pub graphrag_drift_claims: bool = false
+    pub codegraph_explore_and_diff: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -127,6 +128,17 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v13() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v12()
+    FeatureFlags {
+        graph: GraphFlags {
+            codegraph_explore_and_diff: true
+            ..f.graph
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v12() -> FeatureFlags {
@@ -429,7 +441,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v12()
+    EngineConfig.bloody_v13()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -478,6 +490,10 @@ pub fn EngineConfig.bloody_v11() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v12() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v12() }
+}
+
+pub fn EngineConfig.bloody_v13() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v13() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

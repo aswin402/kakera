@@ -1,6 +1,6 @@
 Package {
     name: "bloodycontext.server"
-    version: "0.1.1"
+    version: "0.1.2"
     caps: [.Fs, .Net, .Stdio, .Clock, .Random, .Process, .Scheduler]
     deps: [
         Dep { name: "bloodycontext", source: .Path { path: "../core" }, caps: [] }

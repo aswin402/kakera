@@ -110,4 +110,5 @@ pub enum ToolCall {
     SyncCodeRipple { target_path: str, symbol: Option<str>, caller_paths: Vec<str>, test_paths: Vec<str> }
     DriftSearch { query: str, max_communities: u64, max_depth: u64, budget_nodes: u64 }
     QueryClaims { subject: Option<str>, status: Option<str>, limit: u64 }
+    AuditGraphHealth
 }

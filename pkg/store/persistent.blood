@@ -357,7 +357,7 @@ pub fn consolidate_wal_into_memory_bank(
     bank_path: str,
     session_id: str,
 ) -> bloodycontext.governance.ConsolidationReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
-    let pe = PersistentEngine.open(wal_dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v12())?
+    let pe = PersistentEngine.open(wal_dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v13())?
     let existing = load_memory_bank_file(bank_path)
     for sl in existing.scope_links {
         let dup = for cur in pe.engine.gov.memory_bank.scope_links {

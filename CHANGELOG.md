@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.1.2] - 2026-12-31
+
+Frontier Wave-12 release (**`BloodyContext v13`**, now `EngineConfig.default()`), integrating six zero-LLM static CodeGraph, diff-impact, guided-tour, graph-integrity, and progressive MCP schema-diet breakthroughs inspired by **[`colbymchenry/codegraph`](https://github.com/colbymchenry/codegraph)** and **[`KnowifyLab/Understand-Anything`](https://github.com/KnowifyLab/Understand-Anything)** natively in pure Blood `0.0.24` — verified across **78 workloads / 1,326 turns**, **36 controlled ablation layers**, **70 MCP tools (56 pure SDK tools)**, and **`44/44` `--release` tests (`0` lint warnings)**.
+
+### Added
+- **Progressive MCP Tool Profiles (`--tool-profile full|core|minimal` + `--tools` / `BLOODYCONTEXT_MCP_TOOLS`)** (`pkg/server/mcp.blood`, `pkg/cli/main.blood`):
+  - Eliminates the Turn-1 MCP schema tax on 4K/8K edge SLMs: `minimal` advertises 8 high-leverage super-tools (**`-86.1%`** `tools/list` schema payload: `38,360 B -> 5,331 B`), `core` advertises 18 essential tools (**`-69.9%`**: `11,551 B`), and `full` advertises all **70 tools** (default-compatible). Unadvertised tools remain 100% callable via `tools/call` and discoverable via `discover_tools`.
+- **Multi-Layer Multi-Type Static `CodeGraphCache`** (`pkg/store/codegraph.blood`):
+  - Extended `CodeGraphCache` beyond source code with typed node kinds (`CodeNodeKind.{Source, Config, Schema, Test, Docs}`) covering `Dockerfile`, `.yaml`/`.yml`, `.toml`, `.sql`, `.proto`, `.graphql`, `package.blood`, `workspace.blood`, `.env.example`, and DOX files, deterministic **Architectural Layers** (`Entry/CLI`, `API/Server`, `Core/Domain`, `Storage/Data`, `Config/Infra`, `Tests`, `Docs`), dynamic-dispatch `implements`/`extends` edges, HTTP route/endpoint extraction, and SQL/env-var/manifest config linking.
+- **One-Shot Token-Budgeted `explore_code` + CLI `bloodycontext explore`** (`pkg/store/codegraph.blood`, `pkg/server/mcp.blood`, `pkg/cli/main.blood`):
+  - Single-call codebase exploration returning verbatim symbol source **grouped cleanly by file**, explicit bidirectional `calls`/`implements`/`configures`/`endpoint` paths, and blast-radius / covering-test summary strictly packed within `max_tokens`, auto-fusing `CodeRipple` edges into `ContextGraph`.
+- **Zero-LLM `diff_impact` + CLI `bloodycontext diff-impact` + `TurnEvent.DiffImpactSynced`** (`pkg/store/codegraph.blood`, `pkg/core/types.blood`, `pkg/core/engine.blood`, `pkg/server/mcp.blood`, `pkg/cli/main.blood`):
+  - Parses unified diffs (supports `git diff | bloodycontext diff-impact`), intersects changed hunk lines with cached `symbol_spans`, traces 1–3 hop blast radius across code, infra/config, and tests, flags cross-layer crossings & untested modified files with a deterministic risk tier (`low | medium | high | critical`), and fuses compact `[DIFF_IMPACT]` capsules into `ContextGraph` + `MemoryBank`.
+- **Zero-LLM Topological `guided_tour` + CLI `bloodycontext tour [--format text|json|mermaid]`** (`pkg/store/codegraph.blood`, `pkg/server/mcp.blood`, `pkg/cli/main.blood`):
+  - Generates layer-ordered, fan-in-ranked onboarding walkthroughs packed within `max_tokens` plus zero-dependency Mermaid `flowchart LR` architecture diagrams.
+- **Deterministic Graph Integrity Auditor (`audit_graph_health`) & MCP `ingest_turn` Claim Minting** (`pkg/core/graph.blood`, `pkg/core/tools.blood`, `pkg/store/codegraph.blood`, `pkg/server/mcp.blood`, `pkg/server/setup.blood`):
+  - Added `ContextGraph.audit_health` (dangling edges, self-loops, orphaned facts/claims) + `CodeGraphCache.audit_codegraph` (6 typed edge counts, layer counts, circular layer deps, cache freshness) exposed as **`bloodycontext_audit_graph_health`** (**70 MCP tools total**, `doctor` checks `>= 70`).
+  - Added optional `test_pass_target`, `test_fail_target`, and `error_signature` fields to MCP `bloodycontext_ingest_turn` so MCP callers can mint `Confirmed` / `Refuted` Verification Claims directly.
+- **Wave-12 Benchmarks (`W75`–`W78`), 36-Layer Ablations & Research Report** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/12_codegraph_understand_anything_v13_2026.md`):
+  - **`BloodyContext(v13)`** is the ONLY strategy out of 23 achieving **`100.0%` Recall & `100.0%` Inv%** across 78 workloads (`1,326` turns): **`92.4`** Goldi (`91.8` Goldi$), **`0.0%`** Fault%, **`0.03`** Rot, **`$2.1303`** Cost (`-64.0%` vs `ObsMask`, `-62.6%` vs `KeepAll`, `-58.4%` vs `HeadroomCrush`, `-36.3%` vs `LATTICE v0.0.10`), **`1,513`** MeanTok, **`0`** Crashes, **`2.45 ms`** p95, paired exact McNemar **`181–0` vs `ObsMask`** & **`131–0` vs `HeadroomCrush`** (`p = 0.000000`), and **4/4 strict wins on `W75`–`W78`** with zero regressions on `W1`–`W74`.
+
+---
+
 ## [v0.1.1] - 2026-12-31
 
 Frontier Wave-11 release (**`BloodyContext v12`**, now `EngineConfig.default()`), fusing seven zero-LLM mathematical and algorithmic breakthroughs from **[`zellige-ai/basinkv`](https://github.com/zellige-ai/basinkv)** (BasinKV / OasisKV 2026) and **[`microsoft/graphrag`](https://github.com/microsoft/graphrag)** (Hierarchical Leiden Dynamic Community Selection, DRIFT Search, LazyGraphRAG, and Verification Claims) natively into pure `caps: []` Blood `0.0.24` — verified across **74 workloads / 1,258 turns**, **35 controlled ablation layers**, **66 MCP tools (55 pure SDK tools)**, and **`42/42` `--release` tests (`0` lint warnings)**.

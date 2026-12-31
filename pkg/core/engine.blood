@@ -1195,6 +1195,106 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 fault_detected: false, ssa_kills: links_wired, loop_verdict: .Healthy
             }
         }
+        .DiffImpactSynced { modified_paths, impacted_paths, test_paths, risk_level, summary } => {
+            if !e.config.flags.graph.codegraph_explore_and_diff {
+                let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+                return IngestResult {
+                    node_id: head, turn_index: turn, token_count: 0,
+                    was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                    fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+                }
+            }
+            // 1. Fuse modified -> impacted/config/test CodeRipple edges across ContextGraph & MemoryBank!
+            let links_wired: u64 = 0
+            let mod_lows: Vec<str> = []
+            for mp in modified_paths {
+                let ml = std.text.ascii_lower_str(mp.trim().replace("\\", "/"))
+                if !ml.is_empty() { mod_lows.push(move ml) }
+            }
+            let imp_lows: Vec<str> = []
+            for ip in impacted_paths {
+                let il = std.text.ascii_lower_str(ip.trim().replace("\\", "/"))
+                if !il.is_empty() { imp_lows.push(move il) }
+            }
+            let tst_lows: Vec<str> = []
+            for tp in test_paths {
+                let tl = std.text.ascii_lower_str(tp.trim().replace("\\", "/"))
+                if !tl.is_empty() { tst_lows.push(move tl) }
+            }
+            let m_nodes: Vec<u64> = []
+            let i_nodes: Vec<u64> = []
+            let t_nodes: Vec<u64> = []
+            let active_n = e.ledger_c.ledger.active_nodes()
+            for n in active_n {
+                if n.marked_dead { continue }
+                let hay = std.text.ascii_lower_str(n.searchable_text())
+                for ml in mod_lows { if hay.contains(ml) { m_nodes.push(n.id.raw); break } }
+                for il in imp_lows { if hay.contains(il) { i_nodes.push(n.id.raw); break } }
+                for tl in tst_lows { if hay.contains(tl) { t_nodes.push(n.id.raw); break } }
+            }
+            for mn in m_nodes {
+                for inid in i_nodes {
+                    if mn != inid {
+                        e.index.graph.add_typed_edge(mn, inid, .CodeRipple, 1.45, turn)
+                        links_wired += 1
+                    }
+                }
+                for tnid in t_nodes {
+                    if mn != tnid {
+                        e.index.graph.add_typed_edge(mn, tnid, .CodeRipple, 1.30, turn)
+                        links_wired += 1
+                    }
+                }
+            }
+            if e.config.flags.governance.episodic_memory_bank {
+                for mp in modified_paths {
+                    links_wired += e.gov.memory_bank.link_code_ripple(mp, impacted_paths, test_paths, std.num.max(e.user_turn_epoch, 1))
+                }
+            }
+            // 2. Append one compact Observation capsule recording diff-impact risk & blast radius (zero full file dump!)
+            let risk_up = std.text.ascii_upper_str(if risk_level.trim().is_empty() { "MEDIUM" } else { risk_level.trim() })
+            let mod_s = std.text.join(modified_paths, ", ")
+            let imp_s = std.text.join(impacted_paths, ", ")
+            let tst_s = std.text.join(test_paths, ", ")
+            let obs_txt = "[DIFF_IMPACT risk=$risk_up modified=$mod_s impacted=$imp_s tests=$tst_s] $summary"
+            let toks = std.num.max(e.sched.ingress.estimate_tokens(obs_txt), 16)
+            let syms = bloodycontext.transform.extract_code_identifiers(obs_txt)
+            let rkeys: Vec<bloodycontext.ResourceKey> = []
+            for mp in modified_paths { rkeys.push(bloodycontext.ResourceKey.file(mp.clone())) }
+            let node = bloodycontext.DagNode {
+                id: bloodycontext.NodeId.new(0)
+                parent_id: e.ledger_c.ledger.head()
+                branch_id: e.ledger_c.ledger.active_branch()
+                turn_index: turn
+                user_turn_epoch: e.user_turn_epoch
+                kind: .Assistant { text: obs_txt.clone(), reasoning: .None, is_hypothesis: false }
+                token_count: toks
+                raw_bytes: obs_txt.len()
+                density_rho: 0.90
+                causal_parents: []
+                pinned_override: false
+                stability_zone: .Zone2Volatile
+                extracted_symbols: move syms
+                referenced_resources: move rkeys
+                marked_dead: false
+                category: .Observation
+                badges: [.Verified]
+                resolution: .L3Full
+            }
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let _ = e.live_set.insert(nid.raw)
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
+                index_dag_node(mut e, stored)
+                for mn in m_nodes { e.index.graph.add_typed_edge(mn, nid.raw, .CodeRipple, 1.35, turn) }
+                for inid in i_nodes { e.index.graph.add_typed_edge(nid.raw, inid, .CodeRipple, 1.35, turn) }
+            }
+            e.graph_dirty = true
+            return IngestResult {
+                node_id: nid, turn_index: turn, token_count: toks,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: links_wired, loop_verdict: .Healthy
+            }
+        }
         .ForgetSemantic { query, reason, dry_run } => {
             let _ = e.forget_semantic(query, reason, dry_run)
             let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
@@ -4166,6 +4266,18 @@ pub fn Engine.execute_tool(
                 std.json.encode(cls), cls.len()
             )
         }
+        .AuditGraphHealth => {
+            let live_ids: Set<u64> = Set.new()
+            for n in e.ledger_c.ledger.active_nodes() {
+                let _ = live_ids.insert(n.id.raw)
+            }
+            let rep = e.index.graph.audit_health(live_ids)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "audit_graph_health",
+                "healthy=${rep.healthy} nodes=${rep.total_nodes} active_edges=${rep.active_typed_edges} dangling=${rep.dangling_edges}",
+                std.json.encode(rep), rep.active_typed_edges
+            )
+        }
     }
 }
 
@@ -4942,5 +5054,29 @@ test "engine v12: BasinKV Dual-Subspace WardTree + Rewind d_ring_lo, GraphRAG DR
 
         let dr_out = eng.execute_tool(.DriftSearch { query: "How do clock skew and connection pool interact?", max_communities: 4, max_depth: 2, budget_nodes: 16 })
         assert dr_out.ok && dr_out.payload_json.contains("relevance_tests_used")
+    }
+}
+
+test "engine v13: DiffImpactSynced non-code infra ripple + AuditGraphHealth" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v13())
+        eng.set_system_prompt("BloodyContext v13 CodeGraph Explore & Diff Impact")
+        let _ = eng.ingest(.UserMessage { text: "Audit diff blast radius on src/auth.rs", constraints: ["Preserve zero-trust"], pin: true })
+        let _ = eng.ingest(.ToolExecution {
+            call_id: "r_cfg", tool_name: "read_file", args_json: "{\"path\":\"deploy/compose.yaml\"}",
+            raw_output: "services:\n  gateway:\n    environment:\n      - AUTH_JWT_ISSUER=prod_v13\n",
+            effects: [.Read { key: bloodycontext.ResourceKey.file("deploy/compose.yaml"), content_hash: bloodycontext.ledger.hash_str("compose") }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        let di = eng.ingest(.DiffImpactSynced {
+            modified_paths: ["src/auth.rs"]
+            impacted_paths: ["src/gateway.rs", "deploy/compose.yaml"]
+            test_paths: ["tests/auth_test.rs"]
+            risk_level: "high"
+            summary: "Modified VerifyJwtToken crossing Core -> Server -> Infra layers"
+        })
+        assert di.node_id.raw > 0
+        let ah = eng.execute_tool(.AuditGraphHealth)
+        assert ah.ok && ah.payload_json.contains("\"healthy\":true")
     }
 }

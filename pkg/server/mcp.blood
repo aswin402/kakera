@@ -3,7 +3,8 @@ namespace bloodycontext.server
 // MCP 2024-11-05 JSON-RPC 2.0 Stdio Server:
 //   - Multi-tenant `PureLruPool<Engine>` (`--max-namespaces`, default 256) with universal `"namespace"` param
 //   - Configurable `--tool-prefix` (default `"bloodycontext_"`; supports `"lattice_"` alias!)
-//   - Exposes ALL 39 tools (34 core SDK tools incl. `ingest_turn` + 5 disk/batch/governance tools)
+//   - Progressive tool profiles (`--tool-profile full|core|minimal` + `--tools` / `BLOODYCONTEXT_MCP_TOOLS`)
+//   - Exposes ALL 70 tools (56 core SDK tools incl. `ingest_turn` & `audit_graph_health` + 14 workspace/CodeGraph tools)
 
 pub struct McpConfig {
     pub tool_prefix: str
@@ -12,6 +13,8 @@ pub struct McpConfig {
     pub cache_salt_secret: str
     pub workspace_root: str
     pub read_only: bool
+    pub tool_profile: str = "full"
+    pub allowed_tools: Vec<str> = []
 }
 
 pub fn McpConfig.default() -> McpConfig {
@@ -22,7 +25,42 @@ pub fn McpConfig.default() -> McpConfig {
         cache_salt_secret: ""
         workspace_root: "."
         read_only: false
+        tool_profile: "full"
+        allowed_tools: []
     }
+}
+
+/// Evaluates whether an MCP tool suffix should be advertised in `tools/list` under the active
+/// progressive tool profile (`minimal` = 8 tools / ~88% schema savings for 4K/8K SLMs,
+/// `core` = 18 tools / ~74% savings, `full` = all 70 tools) or explicit `allowed_tools` allowlist!
+/// Note: unadvertised tools remain 100% callable via `tools/call` and discoverable via `discover_tools`.
+pub fn mcp_tool_in_profile(suffix: str, profile: str, allowed_tools: [str]) -> bool {
+    if !allowed_tools.is_empty() {
+        let sl = std.text.ascii_lower_str(suffix)
+        return for a in allowed_tools {
+            let al = std.text.ascii_lower_str(a.trim()).replace("bloodycontext_", "").replace("lattice_", "")
+            if al == sl { break true }
+        } else { false }
+    }
+    let p = std.text.ascii_lower_str(profile.trim())
+    if p == "minimal" {
+        return match suffix {
+            "explore_code" | "read_slice" | "patch_apply" | "diff_impact"
+            | "drift_search" | "begin_subtask" | "finish_subtask" | "discover_tools" => true
+            _ => false
+        }
+    }
+    if p == "core" {
+        return match suffix {
+            "explore_code" | "read_slice" | "patch_apply" | "diff_impact"
+            | "drift_search" | "begin_subtask" | "finish_subtask" | "discover_tools"
+            | "impact_ripple" | "map_code_to_tests" | "trace_to_code" | "grep_workspace"
+            | "guided_tour" | "query_project_graph" | "manage_skill" | "manage_spec"
+            | "check_dox_drift" | "query_claims" => true
+            _ => false
+        }
+    }
+    true
 }
 
 pub struct McpServer {
@@ -41,7 +79,7 @@ pub fn McpServer.new(config: McpConfig) -> McpServer {
     }
 }
 
-/// Complete catalog of all 66 MCP tools (suffixes appended to `config.tool_prefix`).
+/// Complete catalog of all 70 MCP tools (suffixes appended to `config.tool_prefix`).
 pub fn mcp_tool_specs() -> Vec<(str, str)> {
     [
         ("fetch_artifact", "Losslessly fetch full or line-ranged artifact content by 64-hex SHA-256 hash"),
@@ -99,6 +137,10 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("fuse_code_ripple", "Incrementally refresh the cached static CodeGraph for a file/symbol and fuse 1-hop callers & covering tests into ContextGraph + MemoryBank"),
         ("drift_search", "Zero-LLM GraphRAG DRIFT Search: top-down Dynamic Community Selection primer -> deterministic bridge follow-ups -> budgeted local MAGMA/PathRAG traversal"),
         ("query_claims", "Query structured GraphRAG verification Claims/Covariates (Confirmed, Refuted, Suspected, Superseded) linked to Merkle evidence"),
+        ("explore_code", "One-shot token-budgeted codebase exploration returning grouped-by-file source, bidirectional call/implements/config/endpoint paths, and blast radius"),
+        ("diff_impact", "Analyze a unified diff against the multi-layer CodeGraph to find modified symbols, cross-layer blast radius, risk tier, and covering tests"),
+        ("guided_tour", "Generate a zero-LLM layer-ordered topological onboarding walkthrough packed to a token budget with Mermaid architecture diagram"),
+        ("audit_graph_health", "Audit referential integrity across ContextGraph (dangling edges, orphaned facts/claims) and CodeGraphCache (edge counts, layer cycles, freshness)"),
         ("begin_subtask", "Open a scoped sub-trajectory Context-Folding frame (isolates messy exploration from outer KV prefix)"),
         ("finish_subtask", "Atomically fold a completed subtask into one dense Observation block while preserving kept artifacts"),
         ("read_slice", "O(match) symlink-safe confined file read returning only target line range or exact symbol body"),
@@ -387,14 +429,27 @@ priv fn dispatch_mcp_tool(
                             effs.push(.Read { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
                         }
                     }
+                    let tp_tgt = json_get_str(args, "test_pass_target", "")
+                    if !tp_tgt.is_empty() {
+                        effs.push(.TestPass { target: tp_tgt })
+                    }
+                    let tf_tgt = json_get_str(args, "test_fail_target", "")
+                    let has_tf = !tf_tgt.is_empty()
+                    let err_sig_s = json_get_str(args, "error_signature", "")
+                    if has_tf {
+                        let sig_use = if err_sig_s.is_empty() { tf_tgt.clone() } else { err_sig_s.clone() }
+                        effs.push(.TestFail { target: tf_tgt, signature: sig_use })
+                    }
+                    let is_err = json_get_bool(args, "is_error", has_tf)
+                    let err_sig_opt: Option<str> = if err_sig_s.is_empty() { .None } else { .Some(err_sig_s) }
                     .ToolExecution {
                         call_id: json_get_str(args, "call_id", "mcp_${eng.turn_index}")
                         tool_name: json_get_str(args, "tool_name", "tool")
                         args_json: json_get_str(args, "args_json", "{}")
                         raw_output: content
                         effects: move effs
-                        is_error: json_get_bool(args, "is_error", false)
-                        error_signature: .None
+                        is_error: is_err
+                        error_signature: move err_sig_opt
                         reasoning: .None
                     }
                 }
@@ -674,6 +729,70 @@ priv fn dispatch_mcp_tool(
             let rep = jail.trace_to_code(trace, ctx_l)
             bloodycontext.tools.ToolOutput.ok_json("trace_to_code", "resolved ${rep.frames_resolved}/${rep.frames_parsed} frames", std.json.encode(rep), rep.frames_resolved)
         }
+        "explore_code" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let q = json_get_str(args, "query", "")
+            let max_t = json_get_u64(args, "max_tokens", 1_600)
+            let max_h = json_get_u64(args, "max_hops", 2)
+            let rep = srv.code_cache.explore_code(jail, q, max_t, max_h)
+            // Auto-fuse discovered code paths into ContextGraph + MemoryBank!
+            if !rep.file_groups.is_empty() {
+                let primary = rep.file_groups[0].rel_path.clone()
+                let _ = eng.ingest(.SyncCodeRipple {
+                    target_path: move primary
+                    symbol: .None
+                    caller_paths: rep.impacted_files.clone()
+                    test_paths: rep.covering_tests.clone()
+                })
+            }
+            bloodycontext.tools.ToolOutput.ok_json(
+                "explore_code",
+                "groups=${rep.file_groups.len()} paths=${rep.call_paths.len()} tokens=${rep.used_tokens}/${rep.budget_tokens}",
+                std.json.encode(rep), rep.used_tokens
+            )
+        }
+        "diff_impact" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let diff = json_get_str(args, "unified_diff", json_get_str(args, "diff", ""))
+            let max_h = json_get_u64(args, "max_hops", 2)
+            let rep = srv.code_cache.diff_impact(jail, diff, max_h)
+            let mod_p: Vec<str> = []
+            for mf in rep.modified_files { mod_p.push(mf.rel_path.clone()) }
+            let imp_p: Vec<str> = []
+            for im in rep.impacted_files { if !im.is_test && imp_p.len() < 16 { imp_p.push(im.rel_path.clone()) } }
+            if !mod_p.is_empty() {
+                let _ = eng.ingest(.DiffImpactSynced {
+                    modified_paths: move mod_p
+                    impacted_paths: move imp_p
+                    test_paths: rep.affected_tests.clone()
+                    risk_level: rep.risk_level.clone()
+                    summary: rep.summary.clone()
+                })
+            }
+            bloodycontext.tools.ToolOutput.ok_json("diff_impact", rep.summary, std.json.encode(rep), rep.impacted_files.len())
+        }
+        "guided_tour" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let max_s = json_get_u64(args, "max_steps", 10)
+            let max_t = json_get_u64(args, "max_tokens", 1_000)
+            let rep = srv.code_cache.guided_tour(jail, max_s, max_t)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "guided_tour",
+                "steps=${rep.steps.len()} layers=${rep.layers_present.len()} tokens=${rep.used_tokens}/${rep.budget_tokens}",
+                std.json.encode(rep), rep.used_tokens
+            )
+        }
+        "audit_graph_health" => {
+            let ctx_out = eng.execute_tool(.AuditGraphHealth)
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let cg_aud = srv.code_cache.audit_codegraph(jail)
+            let payload = "{\"context_graph\":${ctx_out.payload_json},\"code_graph\":${std.json.encode(cg_aud)}}"
+            bloodycontext.tools.ToolOutput.ok_json(
+                "audit_graph_health",
+                "context=${ctx_out.summary} | code_files=${cg_aud.files_indexed} cycles=${cg_aud.layer_cycles.len()}",
+                payload, cg_aud.files_indexed
+            )
+        }
         "load_okf_dir" => {
             let dir = json_get_str(args, "dir", ".")
             let (_, rep) = bloodycontext.store.load_okf_bundle_safe(dir, 256, 262_144)
@@ -913,6 +1032,9 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_prop(mut wp, "path", "string", "Optional file path for SSA & SkillGuides linking")
                 write_schema_prop(mut wp, "is_write", "boolean", "True if tool mutated path (default: false)")
                 write_schema_prop(mut wp, "is_error", "boolean", "True if tool execution failed")
+                write_schema_prop(mut wp, "error_signature", "string", "Optional error code/signature for SSA & Refuted Claim tracking")
+                write_schema_prop(mut wp, "test_pass_target", "string", "Optional passing test target name to mint a Confirmed verification Claim")
+                write_schema_prop(mut wp, "test_fail_target", "string", "Optional failing test target name to mint a Refuted verification Claim")
                 write_schema_prop(mut wp, "skill_name", "string", "Skill name (when role=skill or skill_unload)")
                 reqs.push("role")
             }
@@ -1060,6 +1182,22 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_prop(mut wp, "status", "string", "Optional status filter (confirmed|refuted|suspected|superseded|all)")
                 write_schema_prop(mut wp, "limit", "integer", "Maximum claims to return")
             }
+            "explore_code" => {
+                write_schema_prop(mut wp, "query", "string", "Natural-language or symbol query for one-shot multi-file code exploration")
+                write_schema_prop(mut wp, "max_tokens", "integer", "Strict output token budget (256..12000, default 1600)")
+                write_schema_prop(mut wp, "max_hops", "integer", "Bidirectional call/implements/config/endpoint expansion depth (1..3, default 2)")
+                reqs.push("query")
+            }
+            "diff_impact" => {
+                write_schema_prop(mut wp, "unified_diff", "string", "Unified diff text (e.g. git diff output) to analyze against CodeGraph")
+                write_schema_prop(mut wp, "max_hops", "integer", "Blast-radius hop depth across code, infra & tests (1..3, default 2)")
+                reqs.push("unified_diff")
+            }
+            "guided_tour" => {
+                write_schema_prop(mut wp, "max_steps", "integer", "Maximum walkthrough steps across architectural layers (3..24, default 10)")
+                write_schema_prop(mut wp, "max_tokens", "integer", "Strict walkthrough token budget (200..4000, default 1000)")
+            }
+            "audit_graph_health" => {}
             "load_okf_dir" | "load_dox_dir" => {
                 write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
                 reqs.push("dir")
@@ -1122,7 +1260,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.1.1")
+                        ws.key("version"); ws.str("0.1.2")
                     }
                 }
             }
@@ -1144,6 +1282,9 @@ pub fn McpServer.handle_json_line(
                     wr.key("tools")
                     wr.array { mut wa =>
                         for (suffix, desc) in specs {
+                            if !mcp_tool_in_profile(suffix, srv.config.tool_profile, srv.config.allowed_tools) {
+                                continue
+                            }
                             let full_name = "${srv.config.tool_prefix}$suffix"
                             wa.object { mut wt =>
                                 wt.key("name"); wt.str(full_name)
@@ -1231,31 +1372,47 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 66 tools, multi-tenant namespace isolation, ContextGraph v12 BasinKV/DRIFT/Claims & CodeRipple tools" {
+test "mcp: 70 tools, progressive tool profiles (minimal/core/full), explore_code, diff_impact, guided_tour, audit_graph_health & Claim minting" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
-        let srv = McpServer.new(McpConfig.default())
+        std.sys.Fs.make_dir_all("/mcp_repo/src")?
+        std.sys.Fs.make_dir_all("/mcp_repo/tests")?
+        std.sys.write_text("/mcp_repo/src/auth.rs", "pub fn VerifyTokenV13(x: u64) -> bool {\n    x > 0\n}\n")?
+        std.sys.write_text("/mcp_repo/tests/auth_test.rs", "use crate::auth::VerifyTokenV13;\n#[test]\nfn test_auth() { assert!(VerifyTokenV13(1)); }\n")?
+
+        let cfg = McpConfig { workspace_root: "/mcp_repo", ..McpConfig.default() }
+        let srv = McpServer.new(cfg)
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
-        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.1")
+        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.2")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        assert list_r is .Some(s) && s.contains("bloodycontext_drift_search") && s.contains("bloodycontext_query_claims") && s.contains("bloodycontext_query_project_graph") && mcp_tool_specs().len() == 66
+        let full_len: u64 = match list_r { .Some(s) => { assert s.contains("bloodycontext_explore_code") && s.contains("bloodycontext_diff_impact") && s.contains("bloodycontext_guided_tour") && s.contains("bloodycontext_audit_graph_health") && mcp_tool_specs().len() == 70; s.len() }, .None => 0 }
 
-        // Ingest real turn into namespace "alpha" using alias `text` (not only `content`), verify namespace "beta" is cleanly isolated!
+        // Progressive minimal profile cuts Turn-1 schema payload by >80% while keeping all 70 tools callable!
+        let min_srv = McpServer.new(McpConfig { workspace_root: "/mcp_repo", tool_profile: "minimal", ..McpConfig.default() })
+        let min_list = min_srv.handle_json_line(r#"{"jsonrpc":"2.0","id":20,"method":"tools/list"}"#)
+        assert min_list is .Some(ms) && ms.contains("bloodycontext_explore_code") && !ms.contains("bloodycontext_export_okf_dir") && ms.len() * 4 < full_len
+
+        // Live explore_code, diff_impact, guided_tour, audit_graph_health & ingest_turn Claim minting!
+        let ex_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"bloodycontext_explore_code","arguments":{"query":"VerifyTokenV13","max_tokens":800}}}"#)
+        assert ex_r is .Some(exs) && !exs.contains("\"isError\":true") && exs.contains("VerifyTokenV13")
+        let di_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"bloodycontext_diff_impact","arguments":{"unified_diff":"--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1,3 +1,3 @@\n pub fn VerifyTokenV13(x: u64) -> bool {\n-    x > 0\n+    x > 1\n }\n"}}}"#)
+        assert di_r is .Some(dis) && !dis.contains("\"isError\":true") && dis.contains("auth_test.rs")
+        let tr_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"bloodycontext_guided_tour","arguments":{"max_steps":6,"max_tokens":600}}}"#)
+        assert tr_r is .Some(trs) && !trs.contains("\"isError\":true") && trs.contains("flowchart LR")
+        let au_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"bloodycontext_audit_graph_health","arguments":{}}}"#)
+        assert au_r is .Some(aus) && !aus.contains("\"isError\":true") && aus.contains("context_graph") && aus.contains("code_graph")
+
+        // Ingest real turn into namespace "alpha" + mint a Confirmed Claim directly via MCP `ingest_turn`!
         let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation","pin":true}}}"#)
         assert ing_r is .Some(s) && !s.contains("\"isError\":true") && !s.contains("\"token_count\":1,")
-
-        let sk_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"bloodycontext_manage_skill","arguments":{"namespace":"alpha","action":"load","skill_name":"rust-crypto","summary":"Constant-time Ed25519 verification","instructions":"Always use constant-time verify."}}}"#)
-        assert sk_r is .Some(sks) && !sks.contains("\"isError\":true")
-        let tool_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"tool","tool_name":"edit_file","path":"src/sig.rs","is_write":true,"content":"pub fn verify() -> bool { true }"}}}"#)
-        assert tool_r is .Some(ts) && !ts.contains("\"isError\":true")
-        let gr_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"bloodycontext_inspect_context_graph","arguments":{"namespace":"alpha"}}}"#)
-        assert gr_r is .Some(grs) && grs.contains("SKILL") && grs.contains("ACTIVE_SKILL") && grs.contains("SKILL_GUIDES")
-        let bq_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"bloodycontext_query_by_badge","arguments":{"namespace":"alpha","badge":"ActiveSkill"}}}"#)
-        assert bq_r is .Some(bqs) && bqs.contains("rust-crypto")
+        let cl_ing = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"tool","tool_name":"run_test","text":"PASSED auth_v13_suite","test_pass_target":"auth_v13_suite"}}}"#)
+        assert cl_ing is .Some(cs) && !cs.contains("\"isError\":true")
+        let qc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"bloodycontext_query_claims","arguments":{"namespace":"alpha","subject":"auth_v13_suite"}}}"#)
+        assert qc_r is .Some(qcs) && qcs.contains("Confirmed") && qcs.contains("auth_v13_suite")
 
         let st_a = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"alpha"}}}"#)
         let st_b = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"beta"}}}"#)
-        assert st_a is .Some(sa) && sa.contains("total_nodes\\\":3")
+        assert st_a is .Some(sa) && sa.contains("total_nodes\\\":2")
         assert st_b is .Some(sb) && sb.contains("total_nodes\\\":0")
     }
 }

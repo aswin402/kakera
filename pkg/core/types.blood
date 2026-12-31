@@ -1576,6 +1576,13 @@ pub enum TurnEvent {
         caller_paths: Vec<str>
         test_paths: Vec<str>
     }
+    DiffImpactSynced {
+        modified_paths: Vec<str>
+        impacted_paths: Vec<str>
+        test_paths: Vec<str>
+        risk_level: str
+        summary: str
+    }
 }
 
 /// Capability-typed security descriptor for harness tools (default-deny for ReadOnly subagents).

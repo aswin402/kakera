@@ -1,10 +1,172 @@
 namespace bloodycontext.store
 
-// Workspace-Wide Static Codebase Call/Import Graph & Ripple-Impact Retrieval (`Agent Retrieval Bench 2026`):
-//   - `impact_ripple(path, symbol, max_hops)` (`edit2ripple`): multi-hop reverse caller/importer impact map
+// Workspace-Wide Multi-Layer Static CodeGraph, One-Shot Explore, Diff Impact & Guided Tour (`v13`):
+//   - `impact_ripple(path, symbol, max_hops)` (`edit2ripple`): multi-hop reverse caller/importer/implements/infra impact map
 //   - `map_code_to_tests(path, max_results)` (`code2test`): exact covering test files & inline test detection
 //   - `trace_to_code(stacktrace, context_lines)` (`trace2code`): multi-language panic/traceback frame slicer
+//   - `explore_code(query, max_tokens, max_hops)` (`colbymchenry/codegraph`): single-call grouped-by-file source + call paths + blast radius
+//   - `diff_impact(unified_diff, max_hops)` (`Understand-Anything`): unified diff -> modified symbols, layer crossings, risk score & tests
+//   - `guided_tour(max_steps, max_tokens)` (`Understand-Anything`): zero-LLM layer-ordered onboarding walkthrough + Mermaid export
+//   - `audit_codegraph()` (`graph-reviewer`): referential integrity, edge counts, layer cycles & cache freshness
 // 100% confined to `WorkspaceJail` (`lstat` symlink blocking, zero external deps, zero LLM calls!).
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum CodeNodeKind {
+    Source
+    Config
+    Schema
+    Test
+    Docs
+}
+
+pub fn CodeNodeKind.tag(k: CodeNodeKind) -> str {
+    match k {
+        .Source => "source"
+        .Config => "config"
+        .Schema => "schema"
+        .Test => "test"
+        .Docs => "docs"
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ArchLayer {
+    Entry
+    ServerApi
+    CoreDomain
+    StorageData
+    ConfigInfra
+    Tests
+    Docs
+}
+
+pub fn ArchLayer.tag(l: ArchLayer) -> str {
+    match l {
+        .Entry => "Entry/CLI"
+        .ServerApi => "API/Server"
+        .CoreDomain => "Core/Domain"
+        .StorageData => "Storage/Data"
+        .ConfigInfra => "Config/Infra"
+        .Tests => "Tests"
+        .Docs => "Docs"
+    }
+}
+
+pub fn ArchLayer.rank(l: ArchLayer) -> u64 {
+    match l {
+        .Entry => 0
+        .ServerApi => 1
+        .CoreDomain => 2
+        .StorageData => 3
+        .ConfigInfra => 4
+        .Tests => 5
+        .Docs => 6
+    }
+}
+
+@derive(Show, std.Json)
+pub struct ExploreSnippet {
+    pub symbol: str
+    pub start_line: u64
+    pub end_line: u64
+    pub code: str
+}
+
+@derive(Show, std.Json)
+pub struct ExploreFileGroup {
+    pub rel_path: str
+    pub node_kind: str
+    pub layer: str
+    pub relevance_score: f64
+    pub snippets: Vec<ExploreSnippet>
+}
+
+@derive(Show, std.Json)
+pub struct ExploreCallPath {
+    pub from_file: str
+    pub from_symbol: str
+    pub edge_kind: str
+    pub to_file: str
+    pub to_symbol: str
+}
+
+@derive(Show, std.Json)
+pub struct ExploreCodeReport {
+    pub query: str
+    pub files_indexed: u64
+    pub cache_hits: u64
+    pub files_reparsed: u64
+    pub budget_tokens: u64
+    pub used_tokens: u64
+    pub file_groups: Vec<ExploreFileGroup>
+    pub call_paths: Vec<ExploreCallPath>
+    pub impacted_files: Vec<str>
+    pub covering_tests: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct ModifiedDiffFile {
+    pub rel_path: str
+    pub layer: str
+    pub node_kind: str
+    pub touched_symbols: Vec<str>
+    pub changed_lines: u64
+}
+
+@derive(Show, std.Json)
+pub struct DiffImpactReport {
+    pub files_indexed: u64
+    pub cache_hits: u64
+    pub files_reparsed: u64
+    pub modified_files: Vec<ModifiedDiffFile>
+    pub impacted_files: Vec<ImpactedFile>
+    pub affected_tests: Vec<str>
+    pub layer_crossings: Vec<str>
+    pub untested_modified: Vec<str>
+    pub risk_level: str
+    pub risk_score: f64
+    pub summary: str
+}
+
+@derive(Show, std.Json)
+pub struct TourStep {
+    pub order: u64
+    pub layer: str
+    pub rel_path: str
+    pub node_kind: str
+    pub fan_in: u64
+    pub key_symbols: Vec<str>
+    pub depends_on: Vec<str>
+    pub covering_tests: Vec<str>
+    pub explanation: str
+}
+
+@derive(Show, std.Json)
+pub struct GuidedTourReport {
+    pub files_indexed: u64
+    pub budget_tokens: u64
+    pub used_tokens: u64
+    pub layers_present: Vec<str>
+    pub steps: Vec<TourStep>
+    pub mermaid_diagram: str
+}
+
+@derive(Show, std.Json)
+pub struct CodeGraphAuditReport {
+    pub files_indexed: u64
+    pub cache_hits: u64
+    pub files_reparsed: u64
+    pub total_symbols: u64
+    pub call_edges: u64
+    pub import_edges: u64
+    pub implements_edges: u64
+    pub config_edges: u64
+    pub endpoint_edges: u64
+    pub test_edges: u64
+    pub layer_counts: Vec<str>
+    pub layer_cycles: Vec<str>
+    pub healthy: bool
+}
 
 @derive(Show, std.Json)
 pub struct CallerSite {
@@ -70,11 +232,17 @@ pub struct TraceToCodeReport {
 priv struct IndexedSourceFile {
     pub rel_path: str
     pub stem: str
+    pub node_kind: CodeNodeKind
+    pub layer: ArchLayer
     pub is_test: bool
     pub has_inline_tests: bool
+    pub symbol_spans: Vec<bloodycontext.transform.SymbolSpan>
     pub defined_symbols: Vec<str>
     pub referenced_idents: Set<str>
     pub import_hints: Vec<str>
+    pub implements_targets: Vec<str>
+    pub endpoints: Vec<str>
+    pub config_keys: Vec<str>
     pub content: str
 }
 
@@ -104,8 +272,191 @@ pub fn CodeGraphCache.new(root_dir: str) -> CodeGraphCache {
     }
 }
 
+priv fn classify_node_kind(rel_path: str, has_inline_tests: bool) -> CodeNodeKind {
+    let norm = std.text.ascii_lower_str(rel_path.replace("\\", "/"))
+    let parts = norm.split("/")
+    let base = if parts.is_empty() { norm.clone() } else { parts[parts.len() - 1].clone() }
+    if is_test_path(rel_path) || (has_inline_tests && norm.contains("test")) { return .Test }
+    if base.ends_with(".sql") || base.ends_with(".proto") || base.ends_with(".graphql") || base.ends_with(".gql") {
+        return .Schema
+    }
+    if base == "dockerfile" || base.starts_with("dockerfile.")
+        || base == "package.blood" || base == "workspace.blood"
+        || base.ends_with(".toml") || base.ends_with(".yaml") || base.ends_with(".yml")
+        || base.ends_with(".json") || base.ends_with(".env.example") {
+        return .Config
+    }
+    if base.ends_with(".md") { return .Docs }
+    .Source
+}
+
+priv fn classify_arch_layer(rel_path: str, kind: CodeNodeKind) -> ArchLayer {
+    match kind {
+        .Test => return .Tests
+        .Config | .Schema => return .ConfigInfra
+        .Docs => return .Docs
+        .Source => {}
+    }
+    let low = std.text.ascii_lower_str(rel_path.replace("\\", "/"))
+    if low.contains("/cli/") || low.ends_with("/main.blood") || low.ends_with("/main.rs")
+        || low.ends_with("/main.go") || low.ends_with("/main.py") || low.ends_with("/index.ts")
+        || low.ends_with("/app.ts") || low.contains("bin/") || low.contains("cmd/") {
+        return .Entry
+    }
+    if low.contains("/server/") || low.contains("/api/") || low.contains("/routes/")
+        || low.contains("/http/") || low.contains("/mcp") || low.contains("/proxy")
+        || low.contains("/gateway") || low.contains("/handler") || low.contains("/controller") {
+        return .ServerApi
+    }
+    if low.contains("/store/") || low.contains("/db/") || low.contains("/storage/")
+        || low.contains("/repo/") || low.contains("/wal") || low.contains("/packfile")
+        || low.contains("/sql") || low.contains("/cache") || low.contains("/migration") {
+        return .StorageData
+    }
+    if low.contains("/deploy/") || low.contains("/infra/") || low.contains("/k8s/")
+        || low.contains("/docker/") || low.contains("/scripts/") {
+        return .ConfigInfra
+    }
+    .CoreDomain
+}
+
+priv fn extract_implements_targets(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for raw_ln in text.lines() {
+        let t = raw_ln.trim()
+        // Rust/Blood: `impl TraitName for TypeName`
+        if t.starts_with("impl ") && t.contains(" for ") {
+            if (try t.find(" for ")).ok() is .Some(fi) {
+                let trait_part = t[5..fi].trim()
+                let t_toks = bloodycontext.transform.extract_code_identifiers(trait_part)
+                if !t_toks.is_empty() {
+                    let tn = t_toks[t_toks.len() - 1].clone()
+                    if tn.len() >= 3 && seen.insert(tn.clone()) && out.len() < 24 { out.push(move tn) }
+                }
+            }
+        }
+        // TS/JS/Java/Kotlin: `implements X` or `extends Y`
+        for kw in [" implements ", " extends "] {
+            if (try t.find(kw)).ok() is .Some(ki) {
+                let rest = t[(ki + kw.len())..t.len()].trim()
+                let r_toks = bloodycontext.transform.extract_code_identifiers(rest)
+                let lim = std.num.min(r_toks.len(), 3)
+                for i in 0..lim {
+                    let id = r_toks[i].clone()
+                    if id.len() >= 3 && seen.insert(id.clone()) && out.len() < 24 { out.push(move id) }
+                }
+            }
+        }
+        // Python: `class Foo(BaseA, BaseB):`
+        if t.starts_with("class ") && t.contains("(") && t.contains(")") {
+            if (try t.find("(")).ok() is .Some(lp) && (try t.find(")")).ok() is .Some(rp) {
+                if rp > lp + 1 {
+                    let inner = t[(lp + 1)..rp]
+                    for b in bloodycontext.transform.extract_code_identifiers(inner) {
+                        if b.len() >= 3 && b != "object" && b != "ABC" && seen.insert(b.clone()) && out.len() < 24 {
+                            out.push(b.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn extract_endpoints(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for raw_ln in text.lines() {
+        let t = raw_ln.trim()
+        if !(t.contains("/v1/") || t.contains("/api/") || t.contains("/health") || t.contains("/bloodycontext/")
+            || t.contains(".get(") || t.contains(".post(") || t.contains(".put(") || t.contains(".delete(")
+            || t.contains("@app.") || t.contains("router.")) {
+            continue
+        }
+        let bytes: [u8] = t
+        let n = bytes.len()
+        let i: u64 = 0
+        while i < n {
+            if bytes[i] == '"' || bytes[i] == '\'' {
+                let q = bytes[i]
+                let st = i + 1
+                let j = st
+                while j < n && bytes[j] != q { j += 1 }
+                if j > st + 1 && bytes[st] == '/' {
+                    let cand = t[st..j].clone()
+                    if cand.len() <= 64 && !cand.contains(" ") && !cand.contains("..") {
+                        if seen.insert(cand.clone()) && out.len() < 24 { out.push(move cand) }
+                    }
+                }
+                i = j + 1
+            } else {
+                i += 1
+            }
+        }
+    }
+    out
+}
+
+priv fn extract_config_keys(kind: CodeNodeKind, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for raw_ln in text.lines() {
+        let t = raw_ln.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("//") { continue }
+        // SQL `CREATE TABLE <name>`
+        let low = std.text.ascii_lower_str(t)
+        if low.starts_with("create table ") {
+            let toks = bloodycontext.transform.extract_code_identifiers(t[13..t.len()])
+            for tk in toks {
+                let tl = std.text.ascii_lower_str(tk)
+                if tl != "if" && tl != "not" && tl != "exists" && tk.len() >= 3 {
+                    if seen.insert(tk.clone()) && out.len() < 32 { out.push(tk.clone()) }
+                    break
+                }
+            }
+        }
+        // Env vars & UPPER_SNAKE config symbols (`DATABASE_URL`, `AUTH_JWT_ISSUER`, `BLOODYCONTEXT_BIN`)
+        for id in bloodycontext.transform.extract_code_identifiers(t) {
+            if id.len() >= 5 && id.contains("_") && id.byte(0) >= 65 && id.byte(0) <= 90 {
+                let uppers: u64 = 0
+                let all_up = for bi in 0..id.len() {
+                    let b = id.byte(bi)
+                    if b >= 65 && b <= 90 { uppers += 1 }
+                    else if !((b >= 48 && b <= 57) || b == 95) { break false }
+                } else { true }
+                if all_up && uppers >= 2 && seen.insert(id.clone()) && out.len() < 32 {
+                    out.push(id.clone())
+                }
+            }
+        }
+        // Config/Manifest file key references (YAML/TOML/package.blood `name:`/`entry:`/`path:`)
+        if kind == .Config {
+            if (try t.find(":")).ok() is .Some(ci) {
+                let lhs = t[0..ci].trim()
+                if lhs.len() >= 3 && lhs.len() <= 32 && !lhs.contains(" ") {
+                    let clean_k = lhs.replace("-", "").replace("\"", "").replace("'", "")
+                    if clean_k.len() >= 3 && clean_k != "version" && clean_k != "caps" && clean_k != "deps"
+                        && seen.insert(clean_k.clone()) && out.len() < 32 {
+                        out.push(move clean_k)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 priv fn parse_source_file(rel_path: str, text: str) -> IndexedSourceFile {
-    let spans = bloodycontext.transform.extract_symbol_spans(text)
+    let has_inl = detect_inline_tests(text)
+    let kind = classify_node_kind(rel_path, has_inl)
+    let layer = classify_arch_layer(rel_path, kind)
+    let spans = if kind == .Source || kind == .Test {
+        bloodycontext.transform.extract_symbol_spans(text)
+    } else {
+        []
+    }
     let defs: Vec<str> = []
     let def_seen: Set<str> = Set.new()
     for sp in spans {
@@ -114,23 +465,38 @@ priv fn parse_source_file(rel_path: str, text: str) -> IndexedSourceFile {
             defs.push(move sname)
         }
     }
+    let cfg_keys = extract_config_keys(kind, text)
+    if kind == .Config || kind == .Schema {
+        for ck in cfg_keys {
+            if ck.len() >= 4 && def_seen.insert(ck.clone()) {
+                defs.push(ck.clone())
+            }
+        }
+    }
     let idents = bloodycontext.transform.extract_code_identifiers(text)
     let ref_set: Set<str> = Set.new()
     for id in idents {
         if id.len() >= 3 { let _ = ref_set.insert(id.clone()) }
     }
-    let has_inl = detect_inline_tests(text)
-    let is_t = is_test_path(rel_path) || (has_inl && rel_path.contains("test"))
+    let is_t = kind == .Test
     let stem = path_stem_lower(rel_path)
     let imps = extract_import_hints(text)
+    let impls = if kind == .Source || kind == .Test { extract_implements_targets(text) } else { [] }
+    let eps = extract_endpoints(text)
     IndexedSourceFile {
         rel_path: rel_path.clone()
         stem: move stem
+        node_kind: kind
+        layer
         is_test: is_t
         has_inline_tests: has_inl
+        symbol_spans: move spans
         defined_symbols: move defs
         referenced_idents: move ref_set
         import_hints: move imps
+        implements_targets: move impls
+        endpoints: move eps
+        config_keys: move cfg_keys
         content: text.clone()
     }
 }
@@ -228,10 +594,17 @@ priv fn refresh_cached_sources(
 
 priv fn is_source_filename(name: str) -> bool {
     let l = std.text.ascii_lower_str(name)
+    if l == "package-lock.json" || l == "yarn.lock" || l == "pnpm-lock.yaml" || l == "cargo.lock" {
+        return false
+    }
     l.ends_with(".blood") || l.ends_with(".rs") || l.ends_with(".py")
         || l.ends_with(".ts") || l.ends_with(".tsx") || l.ends_with(".js") || l.ends_with(".jsx")
         || l.ends_with(".go") || l.ends_with(".c") || l.ends_with(".h")
         || l.ends_with(".cpp") || l.ends_with(".hpp") || l.ends_with(".java") || l.ends_with(".rb")
+        || l.ends_with(".toml") || l.ends_with(".yaml") || l.ends_with(".yml")
+        || l.ends_with(".sql") || l.ends_with(".proto") || l.ends_with(".graphql")
+        || l == "dockerfile" || l.starts_with("dockerfile.") || l == ".env.example"
+        || l == "agents.md" || l == "claude.md" || l == "gemini.md" || l == "qwen.md"
 }
 
 priv fn path_stem_lower(rel_path: str) -> str {
@@ -312,34 +685,7 @@ priv fn collect_workspace_sources(jail: WorkspaceJail, max_files: u64) -> Vec<In
             } else if st.kind == .File && is_source_filename(de.name) {
                 let raw_b = try { std.sys.Fs.read_regular_bounded_nofollow(child_full, 262_144)? } catch { std.sys.IoError { .. } => continue }
                 let text = try { raw_b.to_str()? } catch { std.Malformed { .. } => continue }
-                let spans = bloodycontext.transform.extract_symbol_spans(text)
-                let defs: Vec<str> = []
-                let def_seen: Set<str> = Set.new()
-                for sp in spans {
-                    let sname = sp.name.trim()
-                    if sname.len() >= 3 && def_seen.insert(sname.clone()) {
-                        defs.push(move sname)
-                    }
-                }
-                let idents = bloodycontext.transform.extract_code_identifiers(text)
-                let ref_set: Set<str> = Set.new()
-                for id in idents {
-                    if id.len() >= 3 { let _ = ref_set.insert(id.clone()) }
-                }
-                let has_inl = detect_inline_tests(text)
-                let is_t = is_test_path(child_rel) || (has_inl && child_rel.contains("test"))
-                let stem = path_stem_lower(child_rel)
-                let imps = extract_import_hints(text)
-                out.push(IndexedSourceFile {
-                    rel_path: move child_rel
-                    stem: move stem
-                    is_test: is_t
-                    has_inline_tests: has_inl
-                    defined_symbols: move defs
-                    referenced_idents: move ref_set
-                    import_hints: move imps
-                    content: move text
-                })
+                out.push(parse_source_file(child_rel, text))
             }
         }
     }
@@ -406,6 +752,33 @@ priv fn compute_impact_ripple(
             if matched.is_empty() && u_stem.len() >= 3 && filter_sym is .None {
                 if files[v].import_hints.contains(u_stem) {
                     matched.push("import:$u_stem")
+                }
+            }
+            // Dynamic dispatch / inheritance (`implements` / `extends`) edge linking!
+            for imp_t in files[v].implements_targets {
+                if def_syms.contains(imp_t) {
+                    if u == t_idx {
+                        if filter_sym is .Some(fs) {
+                            if imp_t != fs { continue }
+                        }
+                    }
+                    let tag = "impl:$imp_t"
+                    if !matched.contains(tag) && matched.len() < 8 { matched.push(move tag) }
+                }
+            }
+            // Non-code config / SQL / Docker / route cross-linking!
+            if filter_sym is .None {
+                for ck in files[u].config_keys {
+                    if ck.len() >= 5 && files[v].referenced_idents.contains(ck) {
+                        let tag = "cfg:$ck"
+                        if !matched.contains(tag) && matched.len() < 8 { matched.push(move tag) }
+                    }
+                }
+                for ep in files[u].endpoints {
+                    if files[v].endpoints.contains(ep) {
+                        let tag = "route:$ep"
+                        if !matched.contains(tag) && matched.len() < 8 { matched.push(move tag) }
+                    }
                 }
             }
             if !matched.is_empty() {
@@ -719,6 +1092,689 @@ pub fn WorkspaceJail.trace_to_code(
         frames_parsed: frames.len()
         frames_resolved: slices.len()
         slices: move slices
+    }
+}
+
+// ============================================================================
+// v13 CodeGraph Intelligence (`colbymchenry/codegraph` + `Understand-Anything`):
+//   1. `explore_code`: one-shot token-budgeted grouped-by-file source + call paths + blast radius
+//   2. `diff_impact`: unified diff -> modified symbols, layer crossings, risk tier & covering tests
+//   3. `guided_tour`: zero-LLM layer-ordered onboarding walkthrough + Mermaid flowchart export
+//   4. `audit_codegraph`: referential integrity, typed edge counts, layer cycles & cache freshness
+// ============================================================================
+
+priv fn slice_file_lines(content: str, start_line: u64, end_line: u64, max_lines: u64) -> (u64, u64, str) {
+    let lines = content.lines()
+    if lines.is_empty() { return (1, 1, "") }
+    let s = std.num.clamp(start_line, 1, lines.len())
+    let raw_e = std.num.clamp(end_line, s, lines.len())
+    let e = std.num.min(raw_e, s + std.num.max(max_lines, 1) - 1)
+    let out = ""
+    for i in (s - 1)..e {
+        out.push("L${i + 1}: ${lines[i]}\n")
+    }
+    (s, e, move out)
+}
+
+/// Builds typed directed static edges `(from_idx, to_idx, edge_kind, symbol)` across indexed files.
+/// Direction: `caller/importer/implementer/configurer -> callee/target`.
+priv fn build_static_typed_edges(files: [IndexedSourceFile]) -> Vec<(u64, u64, str, str)> {
+    let n = files.len()
+    let edges: Vec<(u64, u64, str, str)> = []
+    let seen: Set<str> = Set.new()
+    for u in 0..n {
+        for v in 0..n {
+            if u == v { continue }
+            // 1. `implements` (u implements trait/interface defined in v)
+            for imp_t in files[u].implements_targets {
+                if files[v].defined_symbols.contains(imp_t) {
+                    let k = "$u:$v:implements:$imp_t"
+                    if seen.insert(move k) { edges.push((u, v, "implements", imp_t.clone())) }
+                }
+            }
+            // 2. `calls` / `tests` (u references symbol defined in v)
+            let sym_added: u64 = 0
+            for sym in files[v].defined_symbols {
+                if sym_added >= 4 { break }
+                if files[u].referenced_idents.contains(sym) {
+                    let ek = if files[u].is_test { "tests" } else if files[u].node_kind == .Config || files[v].node_kind == .Config || files[v].node_kind == .Schema { "configures" } else { "calls" }
+                    let k = "$u:$v:$ek:$sym"
+                    if seen.insert(move k) {
+                        edges.push((u, v, ek, sym.clone()))
+                        sym_added += 1
+                    }
+                }
+            }
+            // 3. `imports` (u imports module stem of v)
+            if sym_added == 0 && files[v].stem.len() >= 3 && files[u].import_hints.contains(files[v].stem) {
+                let k = "$u:$v:imports:${files[v].stem}"
+                if seen.insert(move k) { edges.push((u, v, "imports", files[v].stem.clone())) }
+            }
+            // 4. `configures` (shared env var / SQL table / manifest key between config/schema & source)
+            if files[u].node_kind == .Config || files[u].node_kind == .Schema || files[v].node_kind == .Config || files[v].node_kind == .Schema {
+                for ck in files[u].config_keys {
+                    if ck.len() >= 5 && (files[v].referenced_idents.contains(ck) || files[v].config_keys.contains(ck)) {
+                        let k = "$u:$v:configures:$ck"
+                        if seen.insert(move k) { edges.push((u, v, "configures", ck.clone())) }
+                    }
+                }
+            }
+            // 5. `endpoint` (shared HTTP route between caller/client & server handler)
+            for ep in files[u].endpoints {
+                if files[v].endpoints.contains(ep) {
+                    let k = "$u:$v:endpoint:$ep"
+                    if seen.insert(move k) { edges.push((u, v, "endpoint", ep.clone())) }
+                }
+            }
+        }
+    }
+    edges
+}
+
+/// `explore_code` (`colbymchenry/codegraph` in pure Blood):
+/// Given a natural-language query & strict `max_tokens` budget, returns verbatim symbol source
+/// grouped cleanly by file, explicit bidirectional call/implements/config/endpoint paths, and
+/// blast-radius / covering-test summary in ONE deterministic call!
+pub fn CodeGraphCache.explore_code(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+    query: str,
+    max_tokens: u64,
+    max_hops: u64,
+) -> ExploreCodeReport needs { std.sys.Fs } {
+    let budget = std.num.clamp(max_tokens, 256, 12_000)
+    let hops = std.num.clamp(max_hops, 1, 3)
+    let (files, hits, reparsed) = refresh_cached_sources(mut cache, jail, 384)
+    let n = files.len()
+    if n == 0 {
+        return ExploreCodeReport {
+            query: query.clone(), files_indexed: 0, cache_hits: hits, files_reparsed: reparsed,
+            budget_tokens: budget, used_tokens: 0, file_groups: [], call_paths: [],
+            impacted_files: [], covering_tests: []
+        }
+    }
+
+    let q_toks = bloodycontext.info.tokenize_info_terms(query)
+    let q_concepts = bloodycontext.info.expand_se_concept_terms(q_toks)
+    let q_phrases = bloodycontext.graph.extract_noun_phrases(query)
+    let q_low = std.text.ascii_lower_str(query)
+
+    // 1. Score every file & rank top seed files!
+    let file_scores: Vec<(u64, f64)> = []
+    for i in 0..n {
+        let f = files[i]
+        let hay = std.text.ascii_lower_str("${f.rel_path} ${std.text.join(f.defined_symbols, " ")} ${std.text.join(f.endpoints, " ")} ${std.text.join(f.config_keys, " ")} ${std.text.join(f.implements_targets, " ")}")
+        let sc: f64 = 0.0
+        for qt in q_toks {
+            if qt.len() >= 3 {
+                let cq = bloodycontext.graph.canonicalize_entity_token(qt)
+                if hay.contains(qt) || hay.contains(cq) { sc += 1.4 }
+                else if std.text.ascii_lower_str(f.content).contains(qt) { sc += 0.45 }
+            }
+        }
+        for (ct, cw) in q_concepts {
+            if ct.len() >= 3 && hay.contains(ct) { sc += cw * 0.65 }
+        }
+        for qp in q_phrases {
+            if std.text.ascii_lower_str(f.content).contains(qp) { sc += 1.5 }
+        }
+        for ep in f.endpoints {
+            if q_low.contains(std.text.ascii_lower_str(ep)) { sc += 2.5 }
+        }
+        if f.is_test { sc *= 0.60 }
+        if sc > 0.0 { file_scores.push((i, sc)) }
+    }
+    file_scores.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { files[a.0].rel_path.cmp(files[b.0].rel_path) }
+    }
+
+    let edges = build_static_typed_edges(files)
+    let seed_set: Set<u64> = Set.new()
+    let seed_list: Vec<u64> = []
+    let take_seeds = std.num.min(file_scores.len(), 4)
+    for si in 0..take_seeds {
+        let idx = file_scores[si].0
+        if seed_set.insert(idx) { seed_list.push(idx) }
+    }
+
+    // 2. Bidirectional BFS expansion across `calls`, `implements`, `configures`, `endpoint` edges!
+    let frontier: Vec<(u64, u64)> = []
+    let visited: Set<u64> = Set.new()
+    for s in seed_list {
+        let _ = visited.insert(s)
+        frontier.push((s, 0))
+    }
+    let call_paths: Vec<ExploreCallPath> = []
+    let path_seen: Set<str> = Set.new()
+    let expanded_scores: Map<u64, f64> = Map.new()
+    for (idx, sc) in file_scores { expanded_scores.insert(idx, sc) }
+    let impacted_set: Set<str> = Set.new()
+    let impacted_files: Vec<str> = []
+    let test_set: Set<str> = Set.new()
+    let covering_tests: Vec<str> = []
+
+    let fi: u64 = 0
+    while fi < frontier.len() {
+        let (cur, h) = frontier[fi]
+        fi += 1
+        if h >= hops { continue }
+        for (u, v, ek, sym) in edges {
+            if u != cur && v != cur { continue }
+            let nbr = if u == cur { v } else { u }
+            let from_sym = if !files[u].defined_symbols.is_empty() { files[u].defined_symbols[0].clone() } else { files[u].stem.clone() }
+            let pk = "${files[u].rel_path}|$ek|${files[v].rel_path}|$sym"
+            if path_seen.insert(move pk) && call_paths.len() < 24 {
+                call_paths.push(ExploreCallPath {
+                    from_file: files[u].rel_path.clone()
+                    from_symbol: move from_sym
+                    edge_kind: ek.clone()
+                    to_file: files[v].rel_path.clone()
+                    to_symbol: sym.clone()
+                })
+            }
+            if files[nbr].is_test {
+                if test_set.insert(files[nbr].rel_path.clone()) {
+                    covering_tests.push(files[nbr].rel_path.clone())
+                }
+            } else if !seed_set.contains(nbr) {
+                if impacted_set.insert(files[nbr].rel_path.clone()) {
+                    impacted_files.push(files[nbr].rel_path.clone())
+                }
+            }
+            if visited.insert(nbr) {
+                let base = (expanded_scores.lookup(cur) ?? 1.0) * 0.65
+                let prev = expanded_scores.lookup(nbr) ?? 0.0
+                if base > prev { expanded_scores.insert(nbr, base) }
+                frontier.push((nbr, h + 1))
+            }
+        }
+    }
+
+    // 3. Pack verbatim symbol snippets grouped cleanly by file within `budget` tokens!
+    let ranked_files: Vec<(u64, f64)> = []
+    for k in expanded_scores.keys_view() {
+        if !files[k].is_test {
+            ranked_files.push((k, expanded_scores.lookup(k) ?? 0.0))
+        }
+    }
+    ranked_files.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { files[a.0].rel_path.cmp(files[b.0].rel_path) }
+    }
+
+    let groups: Vec<ExploreFileGroup> = []
+    let used_toks: u64 = 40 + call_paths.len() * 14
+    for (fidx, fsc) in ranked_files {
+        if used_toks + 48 >= budget || groups.len() >= 8 { break }
+        let f = files[fidx]
+        let snips: Vec<ExploreSnippet> = []
+        if !f.symbol_spans.is_empty() {
+            // Rank symbols inside this file by query relevance!
+            let s_rank: Vec<(u64, f64)> = []
+            for si in 0..f.symbol_spans.len() {
+                let sp = f.symbol_spans[si]
+                let sl = std.text.ascii_lower_str(sp.name)
+                let ssc: f64 = 0.2
+                for qt in q_toks {
+                    if qt.len() >= 3 && sl.contains(qt) { ssc += 2.0 }
+                }
+                for (ct, cw) in q_concepts {
+                    if ct.len() >= 3 && sl.contains(ct) { ssc += cw * 0.8 }
+                }
+                for cp in call_paths {
+                    if (cp.to_file == f.rel_path && cp.to_symbol == sp.name)
+                        || (cp.from_file == f.rel_path && cp.from_symbol == sp.name) {
+                        ssc += 1.5
+                    }
+                }
+                s_rank.push((si, ssc))
+            }
+            s_rank.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
+            let lim_s = std.num.min(s_rank.len(), 3)
+            for ri in 0..lim_s {
+                let sp = f.symbol_spans[s_rank[ri].0]
+                let (s_ln, e_ln, code) = slice_file_lines(f.content, sp.start_line, sp.end_line, 28)
+                let stoks = std.f64.ceil(code.len().to_f64() / 3.6).to_u64() + 8
+                if used_toks + stoks > budget { continue }
+                used_toks += stoks
+                snips.push(ExploreSnippet { symbol: sp.name.clone(), start_line: s_ln, end_line: e_ln, code: move code })
+            }
+        }
+        if snips.is_empty() {
+            let (s_ln, e_ln, code) = slice_file_lines(f.content, 1, 20, 20)
+            let stoks = std.f64.ceil(code.len().to_f64() / 3.6).to_u64() + 8
+            if used_toks + stoks <= budget {
+                used_toks += stoks
+                snips.push(ExploreSnippet { symbol: f.stem.clone(), start_line: s_ln, end_line: e_ln, code: move code })
+            }
+        }
+        if !snips.is_empty() {
+            groups.push(ExploreFileGroup {
+                rel_path: f.rel_path.clone()
+                node_kind: f.node_kind.tag()
+                layer: f.layer.tag()
+                relevance_score: fsc
+                snippets: move snips
+            })
+        }
+    }
+
+    ExploreCodeReport {
+        query: query.clone()
+        files_indexed: n
+        cache_hits: hits
+        files_reparsed: reparsed
+        budget_tokens: budget
+        used_tokens: used_toks
+        file_groups: move groups
+        call_paths: move call_paths
+        impacted_files: move impacted_files
+        covering_tests: move covering_tests
+    }
+}
+
+priv fn parse_unified_diff_hunks(unified_diff: str) -> std.OrderedMap<str, Vec<(u64, u64)>> {
+    let out: std.OrderedMap<str, Vec<(u64, u64)>> = std.OrderedMap.new()
+    let cur_file = ""
+    for raw_ln in unified_diff.lines() {
+        if raw_ln.starts_with("+++ ") {
+            let p = raw_ln[4..raw_ln.len()].trim()
+            if p.starts_with("b/") { p = p[2..p.len()].clone() }
+            if (try p.find("\t")).ok() is .Some(ti) { p = p[0..ti].clone() }
+            if p == "/dev/null" {
+                cur_file = ""
+            } else {
+                cur_file = norm_rel_input(p)
+                if !cur_file.is_empty() && !out.contains(cur_file) {
+                    out.insert(cur_file.clone(), [])
+                }
+            }
+        } else if raw_ln.starts_with("@@ ") && !cur_file.is_empty() {
+            // Parse `+start[,count]` from `@@ -a,b +c,d @@`
+            if (try raw_ln.find("+")).ok() is .Some(pi) {
+                let rest = raw_ln[(pi + 1)..raw_ln.len()].clone()
+                let rb: [u8] = rest
+                let i: u64 = 0
+                while i < rb.len() && bloodycontext.is_ascii_digit(rb[i]) { i += 1 }
+                if i > 0 {
+                    let start = (try std.num.parse_u64(rest[0..i])).ok() ?? 1
+                    let count: u64 = 1
+                    if i < rb.len() && rb[i] == ',' {
+                        let j = i + 1
+                        while j < rb.len() && bloodycontext.is_ascii_digit(rb[j]) { j += 1 }
+                        if j > i + 1 {
+                            count = std.num.max((try std.num.parse_u64(rest[(i + 1)..j])).ok() ?? 1, 1)
+                        }
+                    }
+                    let list = out.get_cloned(cur_file) ?? []
+                    list.push((start, start + count.saturating_sub(1)))
+                    out.insert(cur_file.clone(), move list)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `diff_impact` (`Understand-Anything` `/understand-diff` in pure Blood):
+/// Parses a unified diff, intersects hunk line ranges with exact cached symbol spans, traces 1..max_hops
+/// blast radius across code + infra/config + tests, flags layer crossings & untested modified files,
+/// and computes a deterministic risk score (`low | medium | high | critical`)!
+pub fn CodeGraphCache.diff_impact(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+    unified_diff: str,
+    max_hops: u64,
+) -> DiffImpactReport needs { std.sys.Fs } {
+    let (files, hits, reparsed) = refresh_cached_sources(mut cache, jail, 384)
+    let n = files.len()
+    let hunk_map = parse_unified_diff_hunks(unified_diff)
+    let mod_files: Vec<ModifiedDiffFile> = []
+    let all_impacted_map: std.OrderedMap<str, ImpactedFile> = std.OrderedMap.new()
+    let affected_tests: Vec<str> = []
+    let test_seen: Set<str> = Set.new()
+    let crossings: Vec<str> = []
+    let cross_seen: Set<str> = Set.new()
+    let untested: Vec<str> = []
+    let mod_path_set: Set<str> = Set.new()
+    for p in hunk_map.keys() { let _ = mod_path_set.insert(p.clone()) }
+
+    let path_to_idx: Map<str, u64> = Map.new()
+    for i in 0..n { path_to_idx.insert(files[i].rel_path.clone(), i) }
+
+    for rel_p in hunk_map.keys() {
+        let ranges = hunk_map.get_cloned(rel_p) ?? []
+        let ch_lines: u64 = 0
+        for (s, e) in ranges { ch_lines += e.saturating_sub(s) + 1 }
+        let touched: Vec<str> = []
+        let layer_s = "Unknown"
+        let kind_s = "source"
+        if path_to_idx.lookup(rel_p) is .Some(fidx) {
+            let f = files[fidx]
+            layer_s = f.layer.tag()
+            kind_s = f.node_kind.tag()
+            for sp in f.symbol_spans {
+                let ov = for (hs, he) in ranges {
+                    if hs <= sp.end_line && he >= sp.start_line { break true }
+                } else { false }
+                if ov && !touched.contains(sp.name) { touched.push(sp.name.clone()) }
+            }
+            // Compute multi-hop blast radius from this modified file!
+            let rip = compute_impact_ripple(files, rel_p, .None, max_hops, 0, 0)
+            let c2t = compute_code_to_tests(files, rel_p, 8, 0, 0)
+            let has_cov_test = !rip.affected_tests.is_empty() || !c2t.tests.is_empty() || f.is_test
+            if !has_cov_test && f.node_kind == .Source {
+                untested.push(rel_p.clone())
+            }
+            for tf in rip.affected_tests {
+                if test_seen.insert(tf.clone()) { affected_tests.push(tf.clone()) }
+            }
+            for tm in c2t.tests {
+                if test_seen.insert(tm.rel_path.clone()) { affected_tests.push(tm.rel_path.clone()) }
+            }
+            for im in rip.impacted_files {
+                if mod_path_set.contains(im.rel_path) { continue }
+                if path_to_idx.lookup(im.rel_path) is .Some(iidx) {
+                    let ilayer = files[iidx].layer.tag()
+                    if ilayer != layer_s && ilayer != "Tests" {
+                        let cx = "$layer_s -> $ilayer"
+                        if cross_seen.insert(cx.clone()) { crossings.push(move cx) }
+                    }
+                }
+                if all_impacted_map.get_view(im.rel_path) is .Some(prev) {
+                    if im.impact_score > prev.impact_score {
+                        all_impacted_map.insert(im.rel_path.clone(), im.clone())
+                    }
+                } else {
+                    all_impacted_map.insert(im.rel_path.clone(), im.clone())
+                }
+            }
+        }
+        mod_files.push(ModifiedDiffFile {
+            rel_path: rel_p.clone()
+            layer: move layer_s
+            node_kind: move kind_s
+            touched_symbols: move touched
+            changed_lines: ch_lines
+        })
+    }
+
+    let impacted: Vec<ImpactedFile> = []
+    for k in all_impacted_map.keys() {
+        if all_impacted_map.get_cloned(k) is .Some(im) { impacted.push(move im) }
+    }
+    impacted.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.impact_score, b.impact_score)
+        if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
+    }
+
+    // Deterministic Risk Score (`0..100`) -> `low | medium | high | critical`
+    let risk_s = std.f64.clamp(
+        mod_files.len().to_f64() * 8.0
+        + impacted.len().to_f64() * 10.0
+        + crossings.len().to_f64() * 18.0
+        + untested.len().to_f64() * 14.0,
+        0.0,
+        100.0,
+    )
+    let risk_lvl = if risk_s >= 70.0 {
+        "critical"
+    } else if risk_s >= 42.0 {
+        "high"
+    } else if risk_s >= 18.0 {
+        "medium"
+    } else {
+        "low"
+    }
+    let summary = "modified=${mod_files.len()} impacted=${impacted.len()} crossings=${crossings.len()} tests=${affected_tests.len()} untested=${untested.len()} risk=$risk_lvl"
+
+    DiffImpactReport {
+        files_indexed: n
+        cache_hits: hits
+        files_reparsed: reparsed
+        modified_files: move mod_files
+        impacted_files: move impacted
+        affected_tests: move affected_tests
+        layer_crossings: move crossings
+        untested_modified: move untested
+        risk_level: move risk_lvl
+        risk_score: risk_s
+        summary: move summary
+    }
+}
+
+/// `guided_tour` (`Understand-Anything` `tour-builder` zero-LLM in pure Blood):
+/// Produces a layer-ordered, fan-in-ranked architecture onboarding tour strictly inside `max_tokens`,
+/// plus a deterministic Mermaid `flowchart LR` architecture diagram!
+pub fn CodeGraphCache.guided_tour(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+    max_steps: u64,
+    max_tokens: u64,
+) -> GuidedTourReport needs { std.sys.Fs } {
+    let lim_steps = std.num.clamp(max_steps, 3, 24)
+    let budget = std.num.clamp(max_tokens, 200, 4_000)
+    let (files, _, _) = refresh_cached_sources(mut cache, jail, 384)
+    let n = files.len()
+    if n == 0 {
+        return GuidedTourReport {
+            files_indexed: 0, budget_tokens: budget, used_tokens: 0,
+            layers_present: [], steps: [], mermaid_diagram: "flowchart LR\n"
+        }
+    }
+    let edges = build_static_typed_edges(files)
+    let fan_in: Vec<u64> = Vec.with_capacity(n)
+    let deps_out: Vec<Vec<str>> = Vec.with_capacity(n)
+    let cov_tests: Vec<Vec<str>> = Vec.with_capacity(n)
+    for _ in 0..n { fan_in.push(0); deps_out.push([]); cov_tests.push([]) }
+
+    let layer_edges: Set<str> = Set.new()
+    let sorted_le: Vec<str> = []
+    for (u, v, ek, _) in edges {
+        fan_in[v] += 1
+        if ek == "tests" {
+            if !cov_tests[v].contains(files[u].rel_path) && cov_tests[v].len() < 4 {
+                cov_tests[v].push(files[u].rel_path.clone())
+            }
+        } else {
+            if !deps_out[u].contains(files[v].rel_path) && deps_out[u].len() < 5 {
+                deps_out[u].push(files[v].rel_path.clone())
+            }
+        }
+        let lu = files[u].layer.tag()
+        let lv = files[v].layer.tag()
+        if lu != lv {
+            let edge_s = "\"$lu\" --> \"$lv\""
+            if layer_edges.insert(edge_s.clone()) { sorted_le.push(move edge_s) }
+        }
+    }
+
+    // Order files by Architectural Layer (`Entry -> ServerApi -> CoreDomain -> StorageData -> ConfigInfra -> Tests -> Docs`),
+    // then by descending fan-in centrality + symbol density!
+    let order: Vec<(u64, u64, u64)> = []
+    let layers_seen: Set<str> = Set.new()
+    let layers_present: Vec<str> = []
+    for i in 0..n {
+        let lt = files[i].layer.tag()
+        if layers_seen.insert(lt.clone()) { layers_present.push(move lt) }
+        let weight = fan_in[i] * 4 + std.num.min(files[i].defined_symbols.len(), 16)
+        order.push((i, files[i].layer.rank(), weight))
+    }
+    order.sort_by { a, b =>
+        let c = a.1.cmp(b.1)
+        if c != .Equal {
+            c
+        } else {
+            let c2 = b.2.cmp(a.2)
+            if c2 != .Equal { c2 } else { files[a.0].rel_path.cmp(files[b.0].rel_path) }
+        }
+    }
+
+    let steps: Vec<TourStep> = []
+    let used_toks: u64 = 32
+    let step_no: u64 = 1
+    for (idx, _, _) in order {
+        if steps.len() >= lim_steps || used_toks + 36 >= budget { break }
+        let f = files[idx]
+        let ksyms: Vec<str> = []
+        let kcap = std.num.min(f.defined_symbols.len(), 6)
+        for si in 0..kcap { ksyms.push(f.defined_symbols[si].clone()) }
+        let expl = "${f.layer.tag()} ${f.node_kind.tag()} (fan_in=${fan_in[idx]}, syms=${f.defined_symbols.len()}, deps=${deps_out[idx].len()})"
+        let stoks = std.f64.ceil((f.rel_path.len() + expl.len() + ksyms.len() * 14).to_f64() / 3.6).to_u64() + 12
+        if used_toks + stoks > budget && !steps.is_empty() { break }
+        used_toks += stoks
+        steps.push(TourStep {
+            order: step_no
+            layer: f.layer.tag()
+            rel_path: f.rel_path.clone()
+            node_kind: f.node_kind.tag()
+            fan_in: fan_in[idx]
+            key_symbols: move ksyms
+            depends_on: deps_out[idx].clone()
+            covering_tests: cov_tests[idx].clone()
+            explanation: move expl
+        })
+        step_no += 1
+    }
+
+    let mmd = "flowchart LR\n"
+    sorted_le.sort_by { a, b => a.cmp(b) }
+    for le in sorted_le {
+        mmd.push("    $le\n")
+    }
+    if sorted_le.is_empty() {
+        for lp in layers_present {
+            mmd.push("    \"$lp\"\n")
+        }
+    }
+
+    GuidedTourReport {
+        files_indexed: n
+        budget_tokens: budget
+        used_tokens: used_toks
+        layers_present: move layers_present
+        steps: move steps
+        mermaid_diagram: move mmd
+    }
+}
+
+/// `audit_codegraph` (`Understand-Anything` `graph-reviewer` + `codegraph_status`):
+/// Audits static graph completeness, counts all 6 typed edge kinds, detects architectural layer cycles,
+/// and reports `lstat` cache freshness!
+pub fn CodeGraphCache.audit_codegraph(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+) -> CodeGraphAuditReport needs { std.sys.Fs } {
+    let (files, hits, reparsed) = refresh_cached_sources(mut cache, jail, 384)
+    let n = files.len()
+    let edges = build_static_typed_edges(files)
+    let total_syms: u64 = 0
+    let layer_map: std.OrderedMap<str, u64> = std.OrderedMap.new()
+    for f in files {
+        total_syms += f.defined_symbols.len()
+        let lt = f.layer.tag()
+        layer_map.insert(lt.clone(), (layer_map.get_cloned(lt) ?? 0) + 1)
+    }
+    let c_call: u64 = 0
+    let c_imp: u64 = 0
+    let c_impl: u64 = 0
+    let c_cfg: u64 = 0
+    let c_ep: u64 = 0
+    let c_tst: u64 = 0
+    let l_pairs: Set<str> = Set.new()
+    let l_pairs_list: Vec<str> = []
+    for (u, v, ek, _) in edges {
+        match ek {
+            "calls" => { c_call += 1 }
+            "imports" => { c_imp += 1 }
+            "implements" => { c_impl += 1 }
+            "configures" => { c_cfg += 1 }
+            "endpoint" => { c_ep += 1 }
+            "tests" => { c_tst += 1 }
+            _ => {}
+        }
+        let lu = files[u].layer.tag()
+        let lv = files[v].layer.tag()
+        if lu != lv && lu != "Tests" && lv != "Tests" {
+            let pk = "$lu|$lv"
+            if l_pairs.insert(pk.clone()) { l_pairs_list.push(move pk) }
+        }
+    }
+    let cycles: Vec<str> = []
+    let cyc_seen: Set<str> = Set.new()
+    for lp in l_pairs_list {
+        if (try lp.find("|")).ok() is .Some(sep) {
+            let a = lp[0..sep]
+            let b = lp[(sep + 1)..lp.len()]
+            if l_pairs.contains("$b|$a") {
+                let canon = if a < b { "$a <-> $b" } else { "$b <-> $a" }
+                if cyc_seen.insert(canon.clone()) { cycles.push(move canon) }
+            }
+        }
+    }
+    let l_counts: Vec<str> = []
+    for k in layer_map.keys() {
+        let cnt = layer_map.get_cloned(k) ?? 0
+        l_counts.push("$k=$cnt")
+    }
+    CodeGraphAuditReport {
+        files_indexed: n
+        cache_hits: hits
+        files_reparsed: reparsed
+        total_symbols: total_syms
+        call_edges: c_call
+        import_edges: c_imp
+        implements_edges: c_impl
+        config_edges: c_cfg
+        endpoint_edges: c_ep
+        test_edges: c_tst
+        layer_counts: move l_counts
+        layer_cycles: move cycles
+        healthy: cycles.is_empty()
+    }
+}
+
+test "codegraph v13: multi-layer non-code infra, implements, explore_code, diff_impact, guided_tour & audit_codegraph" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/v13repo/src/core")?
+        std.sys.Fs.make_dir_all("/v13repo/src/server")?
+        std.sys.Fs.make_dir_all("/v13repo/deploy")?
+        std.sys.Fs.make_dir_all("/v13repo/tests")?
+        std.sys.write_text("/v13repo/src/core/signer.rs", "pub trait TokenSigner { fn sign(&self) -> bool; }\npub fn VerifyAuthToken(tok: u64) -> bool {\n    let _ = AUTH_JWT_ISSUER;\n    tok > 0\n}\n")?
+        std.sys.write_text("/v13repo/src/server/gateway.rs", "use crate::core::signer::VerifyAuthToken;\nimpl TokenSigner for EdgeSigner {}\npub fn HandleLogin(t: u64) -> bool {\n    let route = \"/v1/auth/login\";\n    VerifyAuthToken(t)\n}\n")?
+        std.sys.write_text("/v13repo/deploy/compose.yaml", "services:\n  api:\n    environment:\n      - AUTH_JWT_ISSUER=prod_v13\n")?
+        std.sys.write_text("/v13repo/tests/gateway_test.rs", "use crate::server::gateway::HandleLogin;\n#[test]\nfn test_login_flow() { assert!(HandleLogin(1)); }\n")?
+
+        let jail = WorkspaceJail.new("/v13repo", true)
+        let cache = CodeGraphCache.new("/v13repo")
+
+        // 1. One-shot `explore_code`: grouped-by-file source + bidirectional call/implements/config paths inside token budget!
+        let ex = cache.explore_code(jail, "How does /v1/auth/login verify auth token?", 900, 2)
+        assert ex.files_indexed == 4
+        assert !ex.file_groups.is_empty() && ex.used_tokens <= 900
+        assert !ex.call_paths.is_empty()
+        let has_impl_or_call = for cp in ex.call_paths {
+            if cp.edge_kind == "calls" || cp.edge_kind == "implements" { break true }
+        } else { false }
+        assert has_impl_or_call
+        assert ex.covering_tests.contains("tests/gateway_test.rs")
+
+        // 2. Zero-LLM `diff_impact`: intersects diff line 3 -> `VerifyAuthToken`, flags cross-layer blast radius + infra `compose.yaml` + tests!
+        let diff = "--- a/src/core/signer.rs\n+++ b/src/core/signer.rs\n@@ -2,3 +2,3 @@\n pub fn VerifyAuthToken(tok: u64) -> bool {\n-    let _ = AUTH_JWT_ISSUER;\n+    let _ = AUTH_JWT_ISSUER;\n     tok > 1\n"
+        let di = cache.diff_impact(jail, diff, 2)
+        assert di.modified_files.len() == 1 && di.modified_files[0].touched_symbols.contains("VerifyAuthToken")
+        assert !di.impacted_files.is_empty() && !di.layer_crossings.is_empty()
+        assert di.affected_tests.contains("tests/gateway_test.rs")
+
+        // 3. Zero-LLM `guided_tour` + Mermaid export!
+        let tour = cache.guided_tour(jail, 8, 800)
+        assert tour.steps.len() >= 3 && tour.used_tokens <= 800
+        assert tour.mermaid_diagram.contains("flowchart LR")
+
+        // 4. `audit_codegraph` referential integrity & typed edge counts!
+        let aud = cache.audit_codegraph(jail)
+        assert aud.files_indexed == 4 && aud.implements_edges >= 1 && aud.config_edges >= 1 && aud.call_edges >= 1
     }
 }
 

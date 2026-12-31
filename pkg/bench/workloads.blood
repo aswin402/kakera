@@ -2867,7 +2867,209 @@ priv fn build_w74() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 74 benchmark workloads (`W1`–`W74`) deterministically!
+// ============================================================================
+// Frontier 2026 Wave-12 Workloads (`W75`–`W78`): Multi-Layer CodeGraph Explore,
+// Unified Diff Impact, Non-Code Infra Ripple & Zero-LLM Guided Tour (`v13`)
+// ============================================================================
+
+// W75: Unified Diff Impact Cross-Layer Blast Radius & Risk Review (4K Edge SLM)
+priv fn build_w75() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W75_LAYER_SAFETY: never ship unreviewed cross-layer core edits"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_sig = bloodycontext.ResourceKey.file("src/core/signer.rs")
+    let k_gw = bloodycontext.ResourceKey.file("src/server/gateway.rs")
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (4K SLM): Prepare core signer refactor safely.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w75_sig", "src/core/signer.rs", "// SIGNER_CORE_V13\npub fn VerifyAuthToken(t: u64) -> bool { t > 0 }\n", [k_sig.clone()], cons))
+    let gw_src = "${synth_code("gateway_w75", 1, 14)}pub fn HandleEdgeLogin(t: u64) -> bool { /* GATEWAY_CALLER_V13 */ VerifyAuthToken(t) }\n"
+    steps.push(read_step("w75_gw", "src/server/gateway.rs", gw_src, [k_gw], cons))
+    for i in 0..10 {
+        if i == 0 || i == 5 {
+            steps.push(TraceStep {
+                event: .UserMessage { text: "Epoch ${i / 5 + 2}: Inspect unrelated dashboard helpers batch $i.", constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+        let p = "src/dash_w75_$i.rs"
+        steps.push(read_step("w75_d_$i", p, synth_code("dash_w75_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(write_step("w75_edit", "src/core/signer.rs", "// SIGNER_CORE_V13\npub fn VerifyAuthToken(t: u64) -> bool { t > 10 }\n", [k_sig.clone()], cons))
+    steps.push(TraceStep {
+        event: .DiffImpactSynced {
+            modified_paths: ["src/core/signer.rs"]
+            impacted_paths: ["src/server/gateway.rs"]
+            test_paths: ["tests/gateway_test.rs"]
+            risk_level: "high"
+            summary: "Modified VerifyAuthToken crossing Core/Domain -> API/Server"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Review the diff impact and risk level for src/core/signer.rs before merging."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_sig], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["DIFF_IMPACT", "HIGH", "GATEWAY_CALLER_V13", "RULE_W75_LAYER_SAFETY"])
+    BenchmarkWorkload {
+        id: "W75_DiffImpactCrossLayerBlastRadius", name: "W75: Unified Diff Impact Cross-Layer Blast Radius & Risk (4K SLM)",
+        system_prompt: "You use zero-LLM diff_impact fusion to surface cross-layer blast radius and risk.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W76: Non-Code Infra / YAML Config Ripple Linked to Source Edits (4K Edge SLM)
+priv fn build_w76() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W76_INFRA_SYNC: keep Docker/YAML env vars aligned with source code"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_auth = bloodycontext.ResourceKey.file("src/core/auth.rs")
+    let k_yaml = bloodycontext.ResourceKey.file("deploy/compose.yaml")
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (4K SLM): Inspect auth env configuration and service deployment.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let yaml_body = "services:\n  api:\n    image: bloody/api:v13\n    environment:\n      - AUTH_JWT_ISSUER=prod_issuer_v13\n      - LOG_LEVEL=info\n"
+    steps.push(read_step("w76_yaml", "deploy/compose.yaml", yaml_body, [k_yaml], cons))
+    steps.push(read_step("w76_auth", "src/core/auth.rs", "// AUTH_ISSUER_V13\npub fn load_issuer() -> str { AUTH_JWT_ISSUER }\n", [k_auth.clone()], cons))
+    for i in 0..10 {
+        if i == 0 || i == 5 {
+            steps.push(TraceStep {
+                event: .UserMessage { text: "Epoch ${i / 5 + 2}: Inspect reporting views batch $i.", constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+        let p = "src/report_w76_$i.rs"
+        steps.push(read_step("w76_r_$i", p, synth_code("report_w76_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .DiffImpactSynced {
+            modified_paths: ["src/core/auth.rs"]
+            impacted_paths: ["deploy/compose.yaml"]
+            test_paths: []
+            risk_level: "high"
+            summary: "Core auth edit crosses Core/Domain -> Config/Infra via AUTH_JWT_ISSUER"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Audit src/core/auth.rs for downstream deployment and infrastructure config impact."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_auth], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["prod_issuer_v13", "DIFF_IMPACT", "RULE_W76_INFRA_SYNC"])
+    BenchmarkWorkload {
+        id: "W76_NonCodeInfraConfigRipple", name: "W76: Non-Code Infra/YAML Config Ripple Fusion (4K SLM)",
+        system_prompt: "You link source modifications to non-code Docker/YAML/SQL infra nodes.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W77: Bidirectional Explore & Trait/Implements Dispatch Chain (8K SLM)
+priv fn build_w77() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W77_IMPL_TRACE: verify all trait implementors and route tests on signature edits"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_tr = bloodycontext.ResourceKey.file("src/traits/signer.rs")
+    let k_impl = bloodycontext.ResourceKey.file("src/server/edge_signer.rs")
+    let k_tst = bloodycontext.ResourceKey.file("tests/login_route_test.rs")
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (8K SLM): Trace TokenSigner trait and /v1/auth/login handlers.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w77_tr", "src/traits/signer.rs", "pub trait TokenSigner { fn verify(&self, tok: u64) -> bool; }\n", [k_tr.clone()], cons))
+    let impl_body = "${synth_code("edge_signer_w77", 1, 14)}impl TokenSigner for EdgeSigner { fn verify(&self, tok: u64) -> bool { /* EDGE_SIGNER_IMPL_V13 */ tok > 0 } }\n"
+    steps.push(read_step("w77_impl", "src/server/edge_signer.rs", impl_body, [k_impl], cons))
+    let tst_body = "${synth_code("login_test_w77", 1, 12)}#[test]\nfn test_login_v13() { /* LOGIN_ROUTE_TEST_V13 */ assert!(true); }\n"
+    steps.push(read_step("w77_tst", "tests/login_route_test.rs", tst_body, [k_tst], cons))
+    for i in 0..12 {
+        let p = "src/misc_w77_$i.rs"
+        steps.push(read_step("w77_m_$i", p, synth_code("misc_w77_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .DiffImpactSynced {
+            modified_paths: ["src/traits/signer.rs"]
+            impacted_paths: ["src/server/edge_signer.rs"]
+            test_paths: ["tests/login_route_test.rs"]
+            risk_level: "high"
+            summary: "TokenSigner trait change ripples via implements -> EdgeSigner and login_route_test"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Verify /v1/auth/login impact on src/traits/signer.rs implementors and covering tests."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_tr], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["EDGE_SIGNER_IMPL_V13", "LOGIN_ROUTE_TEST_V13", "RULE_W77_IMPL_TRACE"])
+    BenchmarkWorkload {
+        id: "W77_ExploreCodeBidirectionalImplChain", name: "W77: Bidirectional Explore & Trait Implements Chain (8K SLM)",
+        system_prompt: "You trace trait implements and HTTP route chains cleanly under 8K SLM budgets.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W78: Zero-LLM Guided Tour Onboarding Capsule + Progressive Tool Budget on 4K Edge SLM
+priv fn build_w78() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W78_ZERO_HAIRBALL: orient via layer-ordered guided tour under 4K SLM"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (4K SLM): Onboard to the repository architecture using guided tour.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .DiffImpactSynced {
+            modified_paths: ["src/cli/main.blood"]
+            impacted_paths: ["src/server/mcp.blood", "src/core/engine.blood"]
+            test_paths: ["tests/e2e_test.blood"]
+            risk_level: "medium"
+            summary: "TOUR_ANCHOR_V13 Entry/CLI -> API/Server -> Core/Domain -> Storage/Data -> Config/Infra"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..10 {
+        if i == 0 || i == 5 {
+            steps.push(TraceStep {
+                event: .UserMessage { text: "Epoch ${i / 5 + 2}: Inspect module batch $i.", constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+        let p = "src/leaf_w78_$i.rs"
+        steps.push(read_step("w78_l_$i", p, synth_code("leaf_w78_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Summarize the guided tour layer architecture and entry-to-storage flow for src/cli/main.blood."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["TOUR_ANCHOR_V13", "RULE_W78_ZERO_HAIRBALL"])
+    BenchmarkWorkload {
+        id: "W78_GuidedTourOnboardingAndSchemaBudget", name: "W78: Guided Tour Topological Onboarding & 4K SLM Budget",
+        system_prompt: "You orient new sessions with compact layer-ordered guided tours instead of brute-force crawling.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 78 benchmark workloads (`W1`–`W78`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -2955,5 +3157,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w72(),
         build_w73(),
         build_w74(),
+        // Frontier 2026 Wave-12 Workloads (W75-W78: BloodyContext v13 — Multi-Layer CodeGraph Explore, Diff Impact, Non-Code Infra Ripple & Guided Tour):
+        build_w75(),
+        build_w76(),
+        build_w77(),
+        build_w78(),
     ]
 }

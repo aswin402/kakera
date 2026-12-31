@@ -204,6 +204,24 @@ pub struct DriftRankedNode {
     pub score: f64
 }
 
+/// Deterministic `graph-reviewer` referential integrity audit report (`v13`).
+@derive(Copy, Show, std.Json)
+pub struct GraphHealthReport {
+    pub total_nodes: u64
+    pub typed_edges: u64
+    pub active_typed_edges: u64
+    pub dangling_edges: u64
+    pub self_loops: u64
+    pub active_facts: u64
+    pub superseded_facts: u64
+    pub orphaned_facts: u64
+    pub active_claims: u64
+    pub orphaned_claims: u64
+    pub cached_views: u64
+    pub comm_tree_nodes: u64
+    pub healthy: bool
+}
+
 /// Result returned by zero-LLM DRIFT Search (Global Primer -> Local Follow-Up + LazyGraphRAG Budgeted Deepening).
 @derive(Show, std.Json)
 pub struct DriftSearchResult {
@@ -2175,6 +2193,61 @@ pub fn ContextGraph.drift_search(
         ranked_nodes: move ranked
         bridge_nodes: move bridges
         relevance_tests_used: tests_used
+    }
+}
+
+/// Zero-LLM `graph-reviewer` referential integrity audit (`v13`): verifies 0 dangling typed edges,
+/// 0 self-loops, 0 orphaned facts/claims referencing missing nodes, and reports ViewGraph/community cache stats.
+pub fn ContextGraph.audit_health(g: ContextGraph, live_node_ids: Set<u64>) -> GraphHealthReport {
+    let check_live = !live_node_ids.is_empty()
+    let active_e: u64 = 0
+    let dangling_e: u64 = 0
+    let self_l: u64 = 0
+    for te in g.typed_edges {
+        if te.invalidated_turn is .Some(_) { continue }
+        active_e += 1
+        if te.from == te.to { self_l += 1 }
+        let from_ok = if check_live { live_node_ids.contains(te.from) } else { g.adj.contains(te.from) || g.node_meta.contains(te.from) }
+        let to_ok = if check_live { live_node_ids.contains(te.to) } else { g.adj.contains(te.to) || g.node_meta.contains(te.to) }
+        if !from_ok || !to_ok { dangling_e += 1 }
+    }
+    let act_f: u64 = 0
+    let sup_f: u64 = 0
+    let orph_f: u64 = 0
+    for f in g.facts {
+        if f.invalid_at_turn is .Some(_) {
+            sup_f += 1
+        } else {
+            act_f += 1
+            if check_live && f.source_node > 0 && !live_node_ids.contains(f.source_node) {
+                orph_f += 1
+            }
+        }
+    }
+    let act_c: u64 = 0
+    let orph_c: u64 = 0
+    for cl in g.claims {
+        if cl.status != .Superseded {
+            act_c += 1
+            if check_live && cl.source_node > 0 && !live_node_ids.contains(cl.source_node) {
+                orph_c += 1
+            }
+        }
+    }
+    GraphHealthReport {
+        total_nodes: g.node_meta.len()
+        typed_edges: g.typed_edges.len()
+        active_typed_edges: active_e
+        dangling_edges: dangling_e
+        self_loops: self_l
+        active_facts: act_f
+        superseded_facts: sup_f
+        orphaned_facts: orph_f
+        active_claims: act_c
+        orphaned_claims: orph_c
+        cached_views: g.view_cache.len()
+        comm_tree_nodes: g.cached_comm_tree.len()
+        healthy: dangling_e == 0 && self_l == 0 && orph_f == 0 && orph_c == 0
     }
 }
 
@@ -4257,4 +4330,14 @@ test "graph v12: BasinKV Dual-Subspace SphereIndex + d_ring_lo, GraphRAG Dynamic
     assert !drift.selected_communities.is_empty()
     assert drift.relevance_tests_used > 0 && drift.relevance_tests_used <= 12
     assert !drift.ranked_nodes.is_empty()
+
+    // 4. Zero-LLM `graph-reviewer` referential integrity audit (`v13`)!
+    let live: Set<u64> = Set.new()
+    for nid in [1u64, 2, 3, 10, 11, 20, 21] { let _ = live.insert(nid) }
+    let h_ok = g.audit_health(live)
+    assert h_ok.healthy && h_ok.dangling_edges == 0 && h_ok.active_claims == 1
+    // Simulate dangling edge to missing node 999 -> caught deterministically!
+    g.add_typed_edge(2, 999, .CodeRipple, 1.0, 8)
+    let h_bad = g.audit_health(live)
+    assert !h_bad.healthy && h_bad.dangling_edges == 1
 }

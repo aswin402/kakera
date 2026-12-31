@@ -1,6 +1,6 @@
 Package {
     name: "bloodycontext.cli"
-    version: "0.1.1"
+    version: "0.1.2"
     entry: "bloodycontext.cli.main"
     caps: [.Fs, .Net, .Stdio, .Clock, .Random, .Env, .Process, .Scheduler]
     deps: [
