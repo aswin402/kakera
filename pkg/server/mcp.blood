@@ -329,21 +329,45 @@ priv fn dispatch_mcp_tool(
         })
         "get_stats" => eng.execute_tool(.GetStats)
         "ingest_turn" => {
-            // Bug #6 Fix: Real DAG ingestion directly over MCP!
+            // Bug #6 Fix + v5: Real DAG & Skill ingestion directly over MCP (accepts both `content` and `text`!)
             let role = std.text.ascii_lower_str(json_get_str(args, "role", "user"))
-            let content = json_get_str(args, "content", "")
+            let c1 = json_get_str(args, "content", "")
+            let content = if !c1.is_empty() { c1 } else { json_get_str(args, "text", "") }
             let ev: bloodycontext.TurnEvent = match role {
                 "system" => .SystemPromptRefresh { new_system_prompt: content }
                 "assistant" => .AssistantMessage { text: content, reasoning: .None, is_hypothesis: false }
-                "tool" => .ToolExecution {
-                    call_id: json_get_str(args, "call_id", "mcp_${eng.turn_index}")
-                    tool_name: json_get_str(args, "tool_name", "tool")
-                    args_json: json_get_str(args, "args_json", "{}")
-                    raw_output: content
-                    effects: []
-                    is_error: json_get_bool(args, "is_error", false)
-                    error_signature: .None
-                    reasoning: .None
+                "skill" | "skill_load" => .SkillLoaded {
+                    skill_name: json_get_str(args, "skill_name", "unnamed_skill")
+                    summary: json_get_str(args, "summary", "")
+                    instructions: if !content.is_empty() { content } else { json_get_str(args, "instructions", "") }
+                    triggers: json_get_str_list(args, "triggers")
+                }
+                "skill_unload" => .SkillUnloaded {
+                    skill_name: json_get_str(args, "skill_name", content)
+                    reason: json_get_str(args, "reason", "mcp_unload")
+                }
+                "tool" => {
+                    let effs: Vec<bloodycontext.ToolEffect> = []
+                    let p1 = json_get_str(args, "path", "")
+                    let fp = if !p1.is_empty() { p1 } else { json_get_str(args, "file_path", "") }
+                    if !fp.is_empty() {
+                        let h = bloodycontext.ledger.hash_str(content)
+                        if json_get_bool(args, "is_write", false) {
+                            effs.push(.Write { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                        } else {
+                            effs.push(.Read { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                        }
+                    }
+                    .ToolExecution {
+                        call_id: json_get_str(args, "call_id", "mcp_${eng.turn_index}")
+                        tool_name: json_get_str(args, "tool_name", "tool")
+                        args_json: json_get_str(args, "args_json", "{}")
+                        raw_output: content
+                        effects: move effs
+                        is_error: json_get_bool(args, "is_error", false)
+                        error_signature: .None
+                        reasoning: .None
+                    }
                 }
                 _ => .UserMessage {
                     text: content
@@ -357,16 +381,16 @@ priv fn dispatch_mcp_tool(
             eng.execute_tool(.InspectContextGraph { max_nodes: json_get_u64(args, "max_nodes", 64) })
         }
         "query_by_badge" => {
-            let b_str = std.text.ascii_lower_str(json_get_str(args, "badge", "turn1_anchor"))
+            let b_str = std.text.ascii_lower_str(json_get_str(args, "badge", "turn1_anchor")).replace("_", "").replace("-", "")
             let badge: bloodycontext.ContextBadge = match b_str {
                 "pinned" => .Pinned
                 "verified" => .Verified
-                "active_skill" | "activeskill" => .ActiveSkill
-                "unloaded_skill" | "unloadedskill" => .UnloadedSkill
-                "active_error" | "activeerror" => .ActiveError
+                "activeskill" => .ActiveSkill
+                "unloadedskill" => .UnloadedSkill
+                "activeerror" => .ActiveError
                 "resolved" => .Resolved
                 "distilled" => .Distilled
-                "bridge" | "cross_turn_bridge" => .CrossTurnBridge
+                "bridge" | "crossturnbridge" => .CrossTurnBridge
                 "quarantined" => .Quarantined
                 "superseded" => .Superseded
                 _ => .Turn1Anchor
@@ -427,6 +451,245 @@ priv fn dispatch_mcp_tool(
     out
 }
 
+priv fn write_schema_prop(mut wp: std.json.Writer, name: str, typ: str, desc: str) {
+    wp.key(name)
+    wp.object { mut w =>
+        w.key("type"); w.str(typ)
+        w.key("description"); w.str(desc)
+    }
+}
+
+priv fn write_schema_array_prop(mut wp: std.json.Writer, name: str, item_type: str, desc: str) {
+    wp.key(name)
+    wp.object { mut w =>
+        w.key("type"); w.str("array")
+        w.key("items"); w.object { mut wi => wi.key("type"); wi.str(item_type) }
+        w.key("description"); w.str(desc)
+    }
+}
+
+/// Emits complete, exact per-tool JSON Schema (`properties` + `required`) for all 43 MCP tools!
+priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
+    let reqs: Vec<str> = []
+    ws.key("type"); ws.str("object")
+    ws.key("properties")
+    ws.object { mut wp =>
+        write_schema_prop(mut wp, "namespace", "string", "Tenant isolation namespace (default: 'default')")
+        match suffix {
+            "fetch_artifact" => {
+                write_schema_prop(mut wp, "hash", "string", "64-hex SHA-256 artifact hash")
+                write_schema_prop(mut wp, "start_line", "integer", "Optional 1-indexed start line")
+                write_schema_prop(mut wp, "end_line", "integer", "Optional 1-indexed end line")
+                reqs.push("hash")
+            }
+            "search_artifact" => {
+                write_schema_prop(mut wp, "hash", "string", "64-hex SHA-256 artifact hash")
+                write_schema_prop(mut wp, "query", "string", "Case-insensitive substring query")
+                write_schema_prop(mut wp, "max_hits", "integer", "Maximum matched lines (default: 20)")
+                reqs.push("hash"); reqs.push("query")
+            }
+            "list_artifacts" => {
+                write_schema_prop(mut wp, "limit", "integer", "Maximum hashes to return (default: 50)")
+            }
+            "read_symbol_body" => {
+                write_schema_prop(mut wp, "hash", "string", "64-hex SHA-256 code artifact hash")
+                write_schema_prop(mut wp, "symbol_name", "string", "Function, struct, or class name to extract")
+                reqs.push("hash"); reqs.push("symbol_name")
+            }
+            "search_session" => {
+                write_schema_prop(mut wp, "query", "string", "BM25 search query across the session DAG")
+                write_schema_prop(mut wp, "limit", "integer", "Maximum hits (default: 10)")
+                reqs.push("query")
+            }
+            "compact_focus" => {
+                write_schema_prop(mut wp, "query_hint", "string", "Current task focus query for prompt compilation")
+                write_schema_prop(mut wp, "target_tokens", "integer", "Optional explicit token budget override")
+            }
+            "explain_attribution" => {
+                write_schema_prop(mut wp, "limit", "integer", "Maximum attribution entries (default: 25)")
+            }
+            "branch_context" => {
+                write_schema_prop(mut wp, "name", "string", "New branch name")
+                write_schema_prop(mut wp, "from_node", "integer", "Optional ancestor node ID")
+                reqs.push("name")
+            }
+            "switch_branch" => {
+                write_schema_prop(mut wp, "name", "string", "Target branch name")
+                reqs.push("name")
+            }
+            "rewind_context" => {
+                write_schema_prop(mut wp, "target_node", "integer", "Ancestor node ID to rewind to")
+                reqs.push("target_node")
+            }
+            "fold_region" => {
+                write_schema_array_prop(mut wp, "node_ids", "integer", "Node IDs to fold into a FoldNode")
+                write_schema_prop(mut wp, "summary", "string", "Compact summary label for the folded region")
+                reqs.push("node_ids")
+            }
+            "unfold_node" | "unpin_node" => {
+                write_schema_prop(mut wp, "node_id", "integer", "Target DAG node ID")
+                reqs.push("node_id")
+            }
+            "trigger_markov_reset" => {
+                write_schema_prop(mut wp, "keep_recent", "integer", "Number of recent nodes to preserve uncompressed")
+            }
+            "pin_node" => {
+                write_schema_prop(mut wp, "node_id", "integer", "Target DAG node ID to pin")
+                write_schema_prop(mut wp, "reason", "string", "Pin rationale")
+                write_schema_prop(mut wp, "ttl_turns", "integer", "Lease duration in turns")
+                write_schema_prop(mut wp, "permanent", "boolean", "If true, pin never expires")
+                reqs.push("node_id")
+            }
+            "browse_tree" => {
+                write_schema_prop(mut wp, "query", "string", "Semantic/lexical query for WardTree beam search")
+                write_schema_prop(mut wp, "top_k", "integer", "Top-k nodes to return (default: 10)")
+                reqs.push("query")
+            }
+            "forecast_context_budget" => {
+                write_schema_prop(mut wp, "growth_tokens_per_turn", "number", "Estimated token growth per turn")
+            }
+            "register_contract" => {
+                write_schema_prop(mut wp, "path", "string", "Contract file path (e.g. AGENTS.md)")
+                write_schema_prop(mut wp, "markdown", "string", "Markdown rules content")
+                reqs.push("path"); reqs.push("markdown")
+            }
+            "active_contracts" => {
+                write_schema_array_prop(mut wp, "paths", "string", "Target workspace file paths")
+                reqs.push("paths")
+            }
+            "attest_command" => {
+                write_schema_prop(mut wp, "command", "string", "Executed command string")
+                write_schema_prop(mut wp, "exit_code", "integer", "Process exit status")
+                write_schema_prop(mut wp, "output_summary", "string", "Output summary to Merkle-hash")
+                reqs.push("command")
+            }
+            "check_sink_policy" => {
+                write_schema_prop(mut wp, "node_id", "integer", "Source DAG node ID")
+                write_schema_prop(mut wp, "sink", "string", "Target sink: prompt_zone0|prompt_zone3|tool_arg|external_http|file_write|log_export")
+                reqs.push("node_id"); reqs.push("sink")
+            }
+            "forget_semantic" => {
+                write_schema_prop(mut wp, "query", "string", "Substring/secret/entity to erase across all layers")
+                write_schema_prop(mut wp, "reason", "string", "Audit reason for erasure receipt")
+                write_schema_prop(mut wp, "dry_run", "boolean", "If true, preview affected nodes without erasing")
+                reqs.push("query")
+            }
+            "add_glossary_synonym" => {
+                write_schema_prop(mut wp, "term_a", "string", "First domain term")
+                write_schema_prop(mut wp, "term_b", "string", "Equivalent domain synonym")
+                reqs.push("term_a"); reqs.push("term_b")
+            }
+            "query_bitemporal" => {
+                write_schema_prop(mut wp, "key", "string", "Entity/resource key")
+                write_schema_prop(mut wp, "valid_at", "integer", "Valid-time turn index")
+                write_schema_prop(mut wp, "tx_at", "integer", "Transaction-time turn index")
+                reqs.push("key")
+            }
+            "record_decision" => {
+                write_schema_prop(mut wp, "topic", "string", "Decision topic")
+                write_schema_prop(mut wp, "choice", "string", "Chosen design/value")
+                write_schema_prop(mut wp, "rationale", "string", "Reasoning behind the decision")
+                write_schema_array_prop(mut wp, "tags", "string", "Semantic tags")
+                reqs.push("topic"); reqs.push("choice")
+            }
+            "record_decision_outcome" => {
+                write_schema_prop(mut wp, "decision_id", "integer", "Existing decision ID")
+                write_schema_prop(mut wp, "positive", "boolean", "Whether the decision led to a positive outcome")
+                reqs.push("decision_id")
+            }
+            "query_precedents" => {
+                write_schema_prop(mut wp, "query", "string", "Topic/query to match precedents")
+                write_schema_prop(mut wp, "top_k", "integer", "Maximum precedents (default: 5)")
+                reqs.push("query")
+            }
+            "validate_okf_memory" | "export_okf_dir" => {
+                write_schema_prop(mut wp, "dir", "string", "Target directory (for export_okf_dir)")
+                write_schema_array_prop(mut wp, "entries", "object", "Array of {rel_path, content} OKF Markdown docs")
+            }
+            "render_repo_map" => {
+                write_schema_array_prop(mut wp, "active_paths", "string", "Currently active file paths")
+                write_schema_prop(mut wp, "max_tokens", "integer", "Strict output token budget (default: 512)")
+            }
+            "update_profile" => {
+                write_schema_prop(mut wp, "key", "string", "Profile fact key")
+                write_schema_prop(mut wp, "value", "string", "Profile fact value")
+                write_schema_prop(mut wp, "is_static", "boolean", "True for Zone 1 static fact; false for Zone 3 dynamic")
+                reqs.push("key"); reqs.push("value")
+            }
+            "register_ttsr_rule" => {
+                write_schema_prop(mut wp, "id", "string", "Rule identifier")
+                write_schema_prop(mut wp, "pattern", "string", "Trigger substring/pattern")
+                write_schema_prop(mut wp, "injection_text", "string", "Reminder text injected when matched")
+                write_schema_prop(mut wp, "priority", "integer", "Priority rank")
+                reqs.push("pattern"); reqs.push("injection_text")
+            }
+            "discover_tools" => {
+                write_schema_prop(mut wp, "query", "string", "Tool discovery query")
+                write_schema_prop(mut wp, "category", "string", "Optional tool category filter")
+                write_schema_prop(mut wp, "limit", "integer", "Maximum results (default: 8)")
+            }
+            "spawn_subagent" => {
+                write_schema_prop(mut wp, "agent_id", "string", "Unique subagent identifier")
+                write_schema_prop(mut wp, "read_only", "boolean", "If true, ReadOnly default-deny lease")
+                write_schema_array_prop(mut wp, "write_paths", "string", "Exclusive write path scopes")
+                reqs.push("agent_id")
+            }
+            "compress_payload" => {
+                write_schema_prop(mut wp, "payload", "string", "Raw tool/log/JSON/code text to compress")
+                write_schema_prop(mut wp, "tool_name", "string", "Originating tool name")
+                write_schema_prop(mut wp, "query_hint", "string", "Active task query hint")
+                write_schema_prop(mut wp, "ingest", "boolean", "If true, also ingest into session DAG")
+                reqs.push("payload")
+            }
+            "ingest_turn" => {
+                write_schema_prop(mut wp, "role", "string", "Turn role: user|assistant|tool|system|skill|skill_unload")
+                write_schema_prop(mut wp, "content", "string", "Message or tool output text (alias: text)")
+                write_schema_prop(mut wp, "text", "string", "Alias for content")
+                write_schema_array_prop(mut wp, "constraints", "string", "Hard invariant constraints to pin")
+                write_schema_prop(mut wp, "pin", "boolean", "Pin user turn as protected anchor")
+                write_schema_prop(mut wp, "tool_name", "string", "Tool name (when role=tool)")
+                write_schema_prop(mut wp, "path", "string", "Optional file path for SSA & SkillGuides linking")
+                write_schema_prop(mut wp, "is_write", "boolean", "True if tool mutated path (default: false)")
+                write_schema_prop(mut wp, "is_error", "boolean", "True if tool execution failed")
+                write_schema_prop(mut wp, "skill_name", "string", "Skill name (when role=skill or skill_unload)")
+                reqs.push("role")
+            }
+            "inspect_context_graph" => {
+                write_schema_prop(mut wp, "max_nodes", "integer", "Maximum nodes in summary (default: 64)")
+            }
+            "query_by_badge" => {
+                write_schema_prop(mut wp, "badge", "string", "Badge name: TURN1_ANCHOR|PINNED|VERIFIED|ACTIVE_SKILL|UNLOADED_SKILL|ACTIVE_ERROR|RESOLVED|DISTILLED|BRIDGE|QUARANTINED|SUPERSEDED")
+                write_schema_prop(mut wp, "limit", "integer", "Maximum matching nodes (default: 32)")
+                reqs.push("badge")
+            }
+            "trace_node_lineage" => {
+                write_schema_prop(mut wp, "node_id", "integer", "Root DAG node ID to trace connected edges from")
+                write_schema_prop(mut wp, "max_hops", "integer", "Maximum BFS hops (1..4, default: 3)")
+                reqs.push("node_id")
+            }
+            "manage_skill" => {
+                write_schema_prop(mut wp, "action", "string", "Action: load | unload | list")
+                write_schema_prop(mut wp, "skill_name", "string", "Unique skill identifier")
+                write_schema_prop(mut wp, "summary", "string", "Compact 1-line summary kept when unloaded")
+                write_schema_prop(mut wp, "instructions", "string", "Full skill instructions stored losslessly in MerkleStore")
+                write_schema_array_prop(mut wp, "triggers", "string", "Keywords triggering automatic demand reload")
+                reqs.push("action")
+            }
+            "load_okf_dir" | "load_dox_dir" => {
+                write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
+                reqs.push("dir")
+            }
+            _ => {}
+        }
+    }
+    if !reqs.is_empty() {
+        ws.key("required")
+        ws.array { mut wr =>
+            for r in reqs { wr.str(r) }
+        }
+    }
+}
+
 priv fn write_jsonrpc_id(mut w: std.json.Writer, id_val: Option<std.json.Value>) {
     w.key("id")
     match id_val {
@@ -474,7 +737,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.1.0")
+                        ws.key("version"); ws.str("0.0.4")
                     }
                 }
             }
@@ -502,15 +765,7 @@ pub fn McpServer.handle_json_line(
                                 wt.key("description"); wt.str(desc)
                                 wt.key("inputSchema")
                                 wt.object { mut ws =>
-                                    ws.key("type"); ws.str("object")
-                                    ws.key("properties")
-                                    ws.object { mut wp =>
-                                        wp.key("namespace")
-                                        wp.object { mut wn =>
-                                            wn.key("type"); wn.str("string")
-                                            wn.key("description"); wn.str("Tenant isolation namespace (default: 'default')")
-                                        }
-                                    }
+                                    write_tool_input_schema(mut ws, suffix)
                                 }
                             }
                         }
@@ -598,20 +853,24 @@ test "mcp: 43 tools, multi-tenant namespace isolation, real DAG ingest_turn + Co
         assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        assert list_r is .Some(s) && s.contains("bloodycontext_ingest_turn") && s.contains("bloodycontext_inspect_context_graph") && mcp_tool_specs().len() == 43
+        assert list_r is .Some(s) && s.contains("bloodycontext_ingest_turn") && s.contains("bloodycontext_inspect_context_graph") && s.contains("\"skill_name\"") && s.contains("\"required\":[\"action\"]") && mcp_tool_specs().len() == 43
 
-        // Ingest real turn into namespace "alpha", verify namespace "beta" is cleanly isolated!
-        let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","content":"Fix Ed25519 signature validation"}}}"#)
-        assert ing_r is .Some(s) && !s.contains("\"isError\":true")
+        // Ingest real turn into namespace "alpha" using alias `text` (not only `content`), verify namespace "beta" is cleanly isolated!
+        let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation","pin":true}}}"#)
+        assert ing_r is .Some(s) && !s.contains("\"isError\":true") && !s.contains("\"token_count\":1,")
 
         let sk_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"bloodycontext_manage_skill","arguments":{"namespace":"alpha","action":"load","skill_name":"rust-crypto","summary":"Constant-time Ed25519 verification","instructions":"Always use constant-time verify."}}}"#)
         assert sk_r is .Some(sks) && !sks.contains("\"isError\":true")
+        let tool_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"tool","tool_name":"edit_file","path":"src/sig.rs","is_write":true,"content":"pub fn verify() -> bool { true }"}}}"#)
+        assert tool_r is .Some(ts) && !ts.contains("\"isError\":true")
         let gr_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"bloodycontext_inspect_context_graph","arguments":{"namespace":"alpha"}}}"#)
-        assert gr_r is .Some(grs) && grs.contains("SKILL") && grs.contains("ACTIVE_SKILL")
+        assert gr_r is .Some(grs) && grs.contains("SKILL") && grs.contains("ACTIVE_SKILL") && grs.contains("SKILL_GUIDES")
+        let bq_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"bloodycontext_query_by_badge","arguments":{"namespace":"alpha","badge":"ActiveSkill"}}}"#)
+        assert bq_r is .Some(bqs) && bqs.contains("rust-crypto")
 
         let st_a = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"alpha"}}}"#)
         let st_b = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"beta"}}}"#)
-        assert st_a is .Some(sa) && sa.contains("total_nodes\\\":2")
+        assert st_a is .Some(sa) && sa.contains("total_nodes\\\":3")
         assert st_b is .Some(sb) && sb.contains("total_nodes\\\":0")
     }
 }

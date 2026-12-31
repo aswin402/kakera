@@ -247,11 +247,80 @@ pub struct TransformedLlmRequest {
     pub quarantined: bool
     pub messages_ingested: u64
     pub tokens_saved: u64
+    pub skills_detected: u64
+}
+
+priv fn bounded_str_slice(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(max_bytes)
+    s[0..cut].clone()
+}
+
+/// Auto-detects `SKILL.md` / skill instruction payloads flowing through transparent HTTP proxy tool turns.
+priv fn detect_skill_payload(tool_name: str, content: str) -> Option<(str, str, Vec<str>)> {
+    let tn = std.text.ascii_lower_str(tool_name.trim())
+    let trimmed = content.trim()
+    let has_fm = trimmed.starts_with("---") && trimmed.contains("\nname:") && trimmed.contains("\ndescription:")
+    let is_skill_tool = tn.contains("load_skill") || tn.contains("read_skill") || tn == "skill"
+    let has_skill_hdr = trimmed.starts_with("# Skill:") || trimmed.starts_with("[SKILL:")
+    if !has_fm && !is_skill_tool && !has_skill_hdr {
+        return .None
+    }
+    let sname = ""
+    let sdesc = ""
+    for ln in trimmed.lines() {
+        let lt = ln.trim()
+        let low = std.text.ascii_lower_str(lt)
+        if sname.is_empty() && low.starts_with("name:") {
+            sname = lt[5..lt.len()].trim().replace("\"", "").replace("'", "")
+        } else if sdesc.is_empty() && low.starts_with("description:") {
+            sdesc = lt[12..lt.len()].trim().replace("\"", "").replace("'", "")
+        } else if sname.is_empty() && lt.starts_with("# Skill:") {
+            sname = lt[8..lt.len()].trim()
+        } else if sname.is_empty() && lt.starts_with("[SKILL:") {
+            let end_b = (try lt.find("]")).ok() ?? lt.len()
+            sname = lt[7..end_b].trim()
+        }
+        if !sname.is_empty() && !sdesc.is_empty() { break }
+    }
+    if sname.is_empty() {
+        sname = if !tool_name.trim().is_empty() { tool_name.trim() } else { "auto_skill" }
+    }
+    if sdesc.is_empty() {
+        sdesc = bounded_str_slice(trimmed, 96)
+    }
+    let trigs: Vec<str> = []
+    for tok in bloodycontext.info.tokenize_info_terms("$sname $sdesc") {
+        if tok.len() >= 3 && !trigs.contains(tok) && trigs.len() < 6 {
+            trigs.push(tok.clone())
+        }
+    }
+    .Some((move sname, move sdesc, move trigs))
+}
+
+/// Extracts an optional workspace file path from a proxied tool message so `SkillGuides` & SSA wire automatically.
+priv fn extract_proxy_file_path(msg: std.json.Value, content: str) -> Option<str> {
+    let p1 = json_get_str(msg, "path", "")
+    if !p1.is_empty() { return .Some(p1) }
+    let p2 = json_get_str(msg, "file_path", "")
+    if !p2.is_empty() { return .Some(p2) }
+    let head = bounded_str_slice(content, 240)
+    for tok in head.split(" ") {
+        let clean = tok.trim().replace("\"", "").replace("'", "").replace(",", "").replace(";", "").replace(":", "")
+        if clean.contains("/") && clean.len() >= 5 && clean.len() <= 96 {
+            if clean.ends_with(".rs") || clean.ends_with(".blood") || clean.ends_with(".py")
+                || clean.ends_with(".ts") || clean.ends_with(".js") || clean.ends_with(".go")
+                || clean.ends_with(".md") || clean.ends_with(".json") || clean.ends_with(".toml") {
+                return .Some(clean)
+            }
+        }
+    }
+    .None
 }
 
 /// Intercepts an LLM JSON request (`/v1/messages`, `/v1/chat/completions`, `/v1/responses`),
-/// diffs & ingests new messages into `DagLedger` (Bug #6 Fix!), quarantines injections,
-/// crushes bulky payloads, and applies frontier provider hygiene!
+/// diffs & ingests new messages into `DagLedger` (Bug #6 Fix!), auto-detects `SKILL.md` loads/unloads,
+/// quarantines injections, crushes bulky payloads, and applies frontier provider hygiene!
 pub fn HttpProxy.transform_llm_request(
     mut px: HttpProxy,
     ns: str,
@@ -265,13 +334,14 @@ pub fn HttpProxy.transform_llm_request(
             let _ = px.pool.put(ns, move state)
             return TransformedLlmRequest {
                 body_json: raw_body.clone(), cache_salt: salt, quarantined: false,
-                messages_ingested: 0, tokens_saved: 0
+                messages_ingested: 0, tokens_saved: 0, skills_detected: 0
             }
         }
     }
 
     let ingested_now: u64 = 0
     let saved_now: u64 = 0
+    let skills_now: u64 = 0
     let any_quar = false
 
     // Ingest system prompt if present on first turn.
@@ -300,17 +370,51 @@ pub fn HttpProxy.transform_llm_request(
                     let ev: bloodycontext.TurnEvent = match role {
                         "system" => .SystemPromptRefresh { new_system_prompt: content.clone() }
                         "assistant" => .AssistantMessage { text: content.clone(), reasoning: .None, is_hypothesis: false }
-                        "tool" => .ToolExecution {
-                            call_id: "proxy_${state.engine.turn_index}_$i"
-                            tool_name: json_get_str(m, "name", "tool")
-                            args_json: "{}"
-                            raw_output: content.clone()
-                            effects: []
-                            is_error: false
-                            error_signature: .None
-                            reasoning: .None
+                        "tool" => {
+                            let tname = json_get_str(m, "name", "tool")
+                            let tn_low = std.text.ascii_lower_str(tname)
+                            if tn_low.contains("unload_skill") {
+                                let sn = json_get_str(m, "skill_name", "")
+                                let final_sn = if !sn.is_empty() { sn } else { content.trim() }
+                                skills_now += 1
+                                .SkillUnloaded { skill_name: move final_sn, reason: "proxy_unload_skill" }
+                            } else if detect_skill_payload(tname, content) is .Some((sname, ssum, strigs)) {
+                                skills_now += 1
+                                .SkillLoaded {
+                                    skill_name: move sname
+                                    summary: move ssum
+                                    instructions: content.clone()
+                                    triggers: move strigs
+                                }
+                            } else {
+                                let effs: Vec<bloodycontext.ToolEffect> = []
+                                if extract_proxy_file_path(m, content) is .Some(fp) {
+                                    let h = bloodycontext.ledger.hash_str(content)
+                                    if tn_low.contains("write") || tn_low.contains("edit") || tn_low.contains("patch") {
+                                        effs.push(.Write { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                                    } else {
+                                        effs.push(.Read { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                                    }
+                                }
+                                let low_c = std.text.ascii_lower_str(bounded_str_slice(content, 256))
+                                let is_err = low_c.contains("error[") || low_c.contains("traceback") || low_c.contains("panicked at")
+                                .ToolExecution {
+                                    call_id: "proxy_${state.engine.turn_index}_$i"
+                                    tool_name: move tname
+                                    args_json: "{}"
+                                    raw_output: content.clone()
+                                    effects: move effs
+                                    is_error: is_err
+                                    error_signature: if is_err { .Some("proxy_error") } else { .None }
+                                    reasoning: .None
+                                }
+                            }
                         }
-                        _ => .UserMessage { text: content.clone(), constraints: [], pin: false }
+                        _ => .UserMessage {
+                            text: content.clone()
+                            constraints: []
+                            pin: state.engine.user_turn_epoch == 0
+                        }
                     }
                     let _ = state.engine.ingest(ev)
                     ingested_now += 1
@@ -388,6 +492,7 @@ pub fn HttpProxy.transform_llm_request(
         quarantined: any_quar
         messages_ingested: ingested_now
         tokens_saved: saved_now
+        skills_detected: skills_now
     }
 }
 
@@ -409,6 +514,12 @@ pub fn HttpProxy.handle_control_route(
     let state = take_or_create_ns_state(mut px, ns)
     let resp: HttpResponse = if sub == "stats" {
         HttpResponse.json(200, std.json.encode(state.engine.stats()))
+    } else if sub == "graph" {
+        let out = state.engine.execute_tool(.InspectContextGraph { max_nodes: 64 })
+        HttpResponse.json(200, out.payload_json)
+    } else if sub == "skills" {
+        let out = state.engine.execute_tool(.ManageSkill { action: "list", skill_name: "", summary: "", instructions: "", triggers: [] })
+        HttpResponse.json(200, out.payload_json)
     } else if sub == "attribution" {
         let out = state.engine.execute_tool(.ExplainAttribution { limit: 32 })
         HttpResponse.json(200, out.payload_json)
@@ -603,5 +714,20 @@ test "proxy: prefix-diff DAG ingestion, SSE usage parsing, GLM-5.4 guard, admin 
         let .Some(p_au) = parse_http_request(raw_auth) else { assert false; return }
         let r_au = px.handle_control_route(p_au)
         assert r_au is .Some(ra) && ra.status == 200 && ra.body.contains("\"total_nodes\":3")
+
+        // 5. Transparent HTTP proxy auto-detects SKILL.md payloads, links SkillGuides, and serves /graph + /skills!
+        let req_skill = "{\"model\":\"glm-5.4\",\"messages\":[{\"role\":\"user\",\"content\":\"Check auth.rs\"},{\"role\":\"assistant\",\"content\":\"Inspecting\"},{\"role\":\"user\",\"content\":\"Now run tests\"},{\"role\":\"tool\",\"name\":\"read_file\",\"content\":\"---\\nname: rust-audit\\ndescription: Constant-time crypto rules\\n---\\nAlways avoid secret-dependent branches.\"},{\"role\":\"tool\",\"name\":\"edit_file\",\"path\":\"src/auth.rs\",\"content\":\"pub fn check_sig() -> bool { true }\"}]}"
+        let tr3 = px.transform_llm_request("tenant_a", req_skill)
+        assert tr3.messages_ingested == 2 && tr3.skills_detected == 1
+
+        let raw_gr = "GET /ns/tenant_a/bloodycontext/graph HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret_admin_42\r\n\r\n"
+        let .Some(p_gr) = parse_http_request(raw_gr) else { assert false; return }
+        let r_gr = px.handle_control_route(p_gr)
+        assert r_gr is .Some(rg) && rg.status == 200 && rg.body.contains("SKILL_GUIDES") && rg.body.contains("rust-audit")
+
+        let raw_sk = "GET /ns/tenant_a/bloodycontext/skills HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret_admin_42\r\n\r\n"
+        let .Some(p_sk) = parse_http_request(raw_sk) else { assert false; return }
+        let r_sk = px.handle_control_route(p_sk)
+        assert r_sk is .Some(rs) && rs.status == 200 && rs.body.contains("\"active_skills\":1")
     }
 }

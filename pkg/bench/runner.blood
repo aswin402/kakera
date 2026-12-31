@@ -291,27 +291,81 @@ pub fn run_ablation_suite() -> str needs { bloodycontext.adapters.PatternMatcher
     out
 }
 
+priv fn eval_str_list(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(lv) {
+        if lv is .List { items } {
+            for i in 0..items.len() {
+                if items[i].as_str_view() is .Some(s) { out.push(s.to_owned()) }
+            }
+        }
+    }
+    out
+}
+
 /// Symmetric Real-Trace JSONL Replay (`bloodycontext eval`) fixing Rust LATTICE's eval KV-accounting asymmetry!
-/// Accepts JSONL rows with `{"role":"user|assistant|tool","content":"...","tool_name":"..."}`.
+/// Accepts JSONL rows with `role` (`user|assistant|tool|skill|skill_load|skill_unload`),
+/// `content`/`text`, optional `constraints`, `pin`, `tool_name`, `path`, `write`, `is_error`,
+/// `skill_name`, `summary`, `triggers`, and optional `needles` for live recall scoring!
 pub fn run_real_trace_eval(jsonl: str, model_preset: str) -> str needs { bloodycontext.adapters.PatternMatcher } {
     let model = bloodycontext.ModelSpec.from_preset(model_preset)
     let steps: Vec<TraceStep> = []
+    let needles_map: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let idx: u64 = 0
     for ln in jsonl.lines() {
         let t = ln.trim()
         if t.is_empty() { continue }
         let v = try { std.json.Value.parse(t)? } catch { std.json.Bad { .. } => continue }
-        let role = match v.get_view("role") { .Some(rv) => match rv.as_str_view() { .Some(s) => s.to_owned(), .None => "user" }, .None => "user" }
-        let content = match v.get_view("content") { .Some(cv) => match cv.as_str_view() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
+        let role = std.text.ascii_lower_str(match v.get_view("role") { .Some(rv) => match rv.as_str_view() { .Some(s) => s.to_owned(), .None => "user" }, .None => "user" })
+        let c1 = match v.get_view("content") { .Some(cv) => match cv.as_str_view() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
+        let content = if !c1.is_empty() { c1 } else {
+            match v.get_view("text") { .Some(cv) => match cv.as_str_view() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
+        }
         let tname = match v.get_view("tool_name") { .Some(tv) => match tv.as_str_view() { .Some(s) => s.to_owned(), .None => "tool" }, .None => "tool" }
-        if content.is_empty() { continue }
+        let sname = match v.get_view("skill_name") { .Some(sv) => match sv.as_str_view() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
+        if content.is_empty() && sname.is_empty() { continue }
+
         let ev: bloodycontext.TurnEvent = match role {
             "assistant" => .AssistantMessage { text: content, reasoning: .None, is_hypothesis: false }
-            "tool" => .ToolExecution {
-                call_id: "eval_$idx", tool_name: tname, args_json: "{}", raw_output: content,
-                effects: [], is_error: false, error_signature: .None, reasoning: .None
+            "skill" | "skill_load" => .SkillLoaded {
+                skill_name: if !sname.is_empty() { sname } else { "trace_skill_$idx" }
+                summary: match v.get_view("summary") { .Some(sv) => match sv.as_str_view() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
+                instructions: content
+                triggers: eval_str_list(v, "triggers")
             }
-            _ => .UserMessage { text: content, constraints: [], pin: false }
+            "skill_unload" => .SkillUnloaded {
+                skill_name: if !sname.is_empty() { sname } else { content }
+                reason: "trace_unload"
+            }
+            "tool" => {
+                let effs: Vec<bloodycontext.ToolEffect> = []
+                let fp = match v.get_view("path") { .Some(pv) => match pv.as_str_view() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
+                let is_wr = match v.get_view("write") { .Some(bv) => bv.as_bool() ?? false, .None => false }
+                let is_err = match v.get_view("is_error") { .Some(bv) => bv.as_bool() ?? false, .None => false }
+                if !fp.is_empty() {
+                    let h = bloodycontext.ledger.hash_str(content)
+                    if is_wr {
+                        effs.push(.Write { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                    } else {
+                        effs.push(.Read { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                    }
+                }
+                .ToolExecution {
+                    call_id: "eval_$idx", tool_name: tname, args_json: "{}", raw_output: content,
+                    effects: move effs, is_error: is_err,
+                    error_signature: if is_err { .Some("trace_err") } else { .None },
+                    reasoning: .None
+                }
+            }
+            _ => {
+                let cons = eval_str_list(v, "constraints")
+                let pin = match v.get_view("pin") { .Some(bv) => bv.as_bool() ?? (idx == 0), .None => idx == 0 }
+                .UserMessage { text: content, constraints: move cons, pin }
+            }
+        }
+        let step_needles = eval_str_list(v, "needles")
+        if !step_needles.is_empty() {
+            needles_map.insert(idx, move step_needles)
         }
         steps.push(TraceStep { event: move ev, oracle_needed_resources: [], oracle_required_constraints: [] })
         idx += 1
@@ -320,14 +374,15 @@ pub fn run_real_trace_eval(jsonl: str, model_preset: str) -> str needs { bloodyc
         id: "REAL_TRACE", name: "Real-Trace JSONL Replay",
         system_prompt: "You are an autonomous coding agent.",
         model, steps: move steps,
-        step_needles: std.OrderedMap.new(), step_forbidden_needles: std.OrderedMap.new(),
+        step_needles: move needles_map, step_forbidden_needles: std.OrderedMap.new(),
         initial_glossary: []
     }
     let (m_raw, _) = run_baseline(.KeepAll, wl)
+    let (m_mask, _) = run_baseline(.ObservationMasking, wl)
     let (m_head, _) = run_baseline(.HeadroomCrusherOnly, wl)
     let (m_bc, _) = run_engine_on_workload("BloodyContext(v5)", bloodycontext.EngineConfig.bloody_v5(), wl)
-    let out = "=== Real-Trace JSONL Eval (${wl.steps.len()} turns, model=${wl.model.model_id}) ===\n\n"
-    out.push(format_leaderboard([m_raw, m_head, m_bc]))
+    let out = "=== Real-Trace JSONL Eval (${wl.steps.len()} turns, model=${wl.model.model_id}, window=${wl.model.nominal_window}) ===\n\n"
+    out.push(format_leaderboard([m_raw, m_mask, m_head, m_bc]))
     out
 }
 

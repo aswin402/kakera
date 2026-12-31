@@ -136,6 +136,7 @@ pub struct EpistemicSnapshot {
     pub system_prompt: str
     pub namespace_id: str
     pub contracts: Vec<PersistedContract>
+    pub typed_edges: Vec<bloodycontext.graph.TypedEdge>
 }
 
 pub struct PersistentEngine {
@@ -178,6 +179,18 @@ pub fn PersistentEngine.open(
                 let _ = eng.gov.dox.register_file(c.path, c.markdown)
                 contracts_log.push(c.clone())
             }
+            // Merge persisted bitemporal typed edges (preserving custom & invalidated edges verbatim across restarts!).
+            for te in snap.typed_edges {
+                let exists = for cur in eng.index.graph.typed_edges {
+                    if cur.from == te.from && cur.to == te.to && cur.kind == te.kind && cur.created_turn == te.created_turn {
+                        break true
+                    }
+                } else { false }
+                if !exists {
+                    eng.index.graph.add_undirected_edge(te.from, te.to, te.weight, 0.95)
+                    eng.index.graph.typed_edges.push(te)
+                }
+            }
         }
     }
 
@@ -211,12 +224,13 @@ pub fn PersistentEngine.flush(mut pe: PersistentEngine) needs { std.sys.Fs } fai
         let _ = pe.wal.append_events(delta)?
         pe.synced_event_cursor = all_ev.len()
     }
-    // 3. Persist epistemic metadata atomically.
+    // 3. Persist epistemic metadata + ContextGraph typed edges atomically.
     let ep_path = std.path.join(pe.dir, "epistemic_state.json")
     let snap = EpistemicSnapshot {
         system_prompt: pe.engine.system_prompt.clone()
         namespace_id: pe.engine.namespace_id.clone()
         contracts: pe.contracts_log.clone()
+        typed_edges: pe.engine.index.graph.typed_edges.clone()
     }
     std.sys.Fs.write_atomic(ep_path, std.json.encode(snap))?
 }
@@ -254,6 +268,15 @@ pub fn PersistentEngine.forget_semantic(
         }
         pe.wal.rewrite_atomic(clean_events)?
         pe.synced_event_cursor = pe.engine.ledger_c.ledger.events_view().len()
+        // Also rewrite epistemic_state.json atomically so erased nodes' typed edges never linger on disk!
+        let ep_path = std.path.join(pe.dir, "epistemic_state.json")
+        let snap = EpistemicSnapshot {
+            system_prompt: pe.engine.system_prompt.clone()
+            namespace_id: pe.engine.namespace_id.clone()
+            contracts: pe.contracts_log.clone()
+            typed_edges: pe.engine.index.graph.typed_edges.clone()
+        }
+        std.sys.Fs.write_atomic(ep_path, std.json.encode(snap))?
     }
     rec
 }
@@ -293,5 +316,47 @@ test "persistent: full restart rehydration (branches+DAG+Merkle+DOX), GDPR disk 
         assert n_wr == 1
         let (loaded_docs, rep) = load_okf_bundle_safe("/data/okf_dir", 64, 65_536)
         assert rep.ok && loaded_docs.len() == 1 && loaded_docs[0].frontmatter.id == "arch"
+    }
+}
+
+test "persistent: cold disk restart preserves v5 ContextGraph typed_edges & SkillGuides auto-reload" {
+    provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
+        let dir = "/data/session_v5_restart"
+        let pe = PersistentEngine.open(dir, bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v5())?
+        pe.engine.set_system_prompt("8K SLM persistent ContextGraph test.")
+        let _ = pe.ingest(.UserMessage {
+            text: "Turn 1: Implement Ed25519 verifier in src/tok.rs"
+            constraints: ["RULE_PERSIST_CONSTANT_TIME"]
+            pin: true
+        })?
+        let _ = pe.ingest(.SkillLoaded {
+            skill_name: "crypto-audit"
+            summary: "Constant-time signature rules"
+            instructions: "PERSIST_CRYPTO_RULE: never short-circuit MAC comparison."
+            triggers: ["hmac", "ed25519"]
+        })?
+        let body = "pub fn verify_tok(a: u64, b: u64) -> bool { a == b }\n"
+        let h = bloodycontext.ledger.hash_str(body)
+        let _ = pe.ingest(.ToolExecution {
+            call_id: "c_tok", tool_name: "edit_file", args_json: "{\"path\":\"src/tok.rs\"}",
+            raw_output: body, effects: [.Write { key: bloodycontext.ResourceKey.file("src/tok.rs"), content_hash: h }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })?
+        let _ = pe.ingest(.SkillUnloaded { skill_name: "crypto-audit", reason: "done_phase_1" })?
+        pe.flush()?
+
+        // Cold restart from disk -> MUST preserve GoalRequires, SkillGuides, badges, and Merkle-backed Skill auto-reload!
+        let pe2 = PersistentEngine.open(dir, bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v5())?
+        let g = pe2.engine.execute_tool(.InspectContextGraph { max_nodes: 32 })
+        assert g.ok && g.payload_json.contains("SKILL_GUIDES") && g.payload_json.contains("GOAL_REQUIRES") && g.payload_json.contains("UNLOADED_SKILL")
+
+        // Next turn after restart mentions ONLY src/tok.rs -> SkillGuides auto-reloads crypto-audit from disk MerkleStore!
+        let _ = pe2.ingest(.UserMessage { text: "Turn 2: Audit src/tok.rs after restart", constraints: [], pin: false })?
+        let mat = pe2.engine.materialize_prompt("")
+        let wire = ""
+        for m in mat.wire.messages { wire.push(m.content); wire.push("\n") }
+        assert wire.contains("RULE_PERSIST_CONSTANT_TIME")
+        assert wire.contains("PERSIST_CRYPTO_RULE")
+        assert mat.total_prompt_tokens <= pe2.engine.model.usable_window()
     }
 }

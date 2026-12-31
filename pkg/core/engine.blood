@@ -2501,7 +2501,7 @@ pub fn Engine.execute_tool(
     }
 }
 
-/// Deterministic full restart rehydration from WAL `LedgerEvent`s + `MerkleStore` (Bug #3 fix!).
+/// Deterministic full restart rehydration from WAL `LedgerEvent`s + `MerkleStore` (Bug #3 fix + v5 ContextGraph!).
 pub fn Engine.replay_from_events(
     model: bloodycontext.ModelSpec,
     config: bloodycontext.EngineConfig,
@@ -2510,10 +2510,79 @@ pub fn Engine.replay_from_events(
 ) -> Engine fails { bloodycontext.ContextError } {
     let eng = Engine.new(model, config)
     eng.ledger_c.merkle = merkle.clone()
+
+    // Track chronological skill/goal/resource state while replaying WAL events so typed edges
+    // (`GoalRequires`, `SkillGuides`, `FixedBy`, `ModifiesResource`, `Supersedes`) survive cold restarts!
+    let last_err_by_res: Map<str, u64> = Map.new()
+    let last_node_by_res: Map<str, u64> = Map.new()
     for ev in events {
         eng.ledger_c.ledger.apply_event(ev.clone())?
+        if eng.config.flags.graph.unified_typed_context_graph {
+            match ev {
+                .NodeAppended { node } => {
+                    let nid = node.id
+                    match node.kind {
+                        .User { .. } => {
+                            if eng.active_goal_node is .None {
+                                eng.active_goal_node = .Some(nid)
+                            }
+                        }
+                        .Skill { skill_name, active, .. } => {
+                            if active {
+                                eng.active_skill_nodes.insert(skill_name.clone(), nid)
+                            }
+                            if eng.active_goal_node is .Some(gid) {
+                                eng.index.graph.add_typed_edge(gid.raw, nid.raw, .GoalRequires, 1.25, node.turn_index)
+                            }
+                        }
+                        .ToolSpan(sp) => {
+                            if eng.active_goal_node is .Some(gid) {
+                                eng.index.graph.add_typed_edge(gid.raw, nid.raw, .GoalRequires, 0.75, node.turn_index)
+                            }
+                            for sk_k in eng.active_skill_nodes.keys() {
+                                if eng.active_skill_nodes.get_cloned(sk_k) is .Some(sk_id) {
+                                    eng.index.graph.add_typed_edge(sk_id.raw, nid.raw, .SkillGuides, 1.35, node.turn_index)
+                                }
+                            }
+                            for rk in node.referenced_resources {
+                                let disp = rk.display()
+                                if sp.is_error {
+                                    last_err_by_res.insert(disp.clone(), nid.raw)
+                                } else if last_err_by_res.remove(disp) is .Some(err_id) {
+                                    eng.index.graph.add_typed_edge(err_id, nid.raw, .FixedBy, 1.30, node.turn_index)
+                                }
+                                if last_node_by_res.lookup(disp) is .Some(prev_id) {
+                                    if prev_id != nid.raw {
+                                        eng.index.graph.add_typed_edge(prev_id, nid.raw, .ModifiesResource, 1.05, node.turn_index)
+                                    }
+                                }
+                                last_node_by_res.insert(disp, nid.raw)
+                            }
+                        }
+                        _ => {}
+                    }
+                    for cp in node.causal_parents {
+                        eng.index.graph.add_typed_edge(cp.raw, nid.raw, .CausalParent, 0.90, node.turn_index)
+                    }
+                }
+                .NodeReplaced { node } => {
+                    if node.kind is .Skill { skill_name, active, .. } {
+                        if active {
+                            eng.active_skill_nodes.insert(skill_name.clone(), node.id)
+                        } else {
+                            let _ = eng.active_skill_nodes.remove(skill_name)
+                            eng.skill_unloaded_epoch.insert(node.id.raw, node.user_turn_epoch)
+                        }
+                    }
+                    if node.marked_dead {
+                        eng.index.graph.invalidate_edges_for_node(node.id.raw, node.turn_index)
+                    }
+                }
+                _ => {}
+            }
+        }
     }
-    // Deterministically rebuild ALL derived indexes (BM25, PPMI, Engram, WardTree, Graph, PDG, SSA, Cache, Backstops)!
+    // Deterministically rebuild ALL derived indexes (BM25, PPMI, Engram, WardTree, HyperMem, Graph meta, Backstops)!
     for nid in eng.ledger_c.ledger.all_node_ids() {
         if eng.ledger_c.ledger.get_cloned(nid) is .Some(n) {
             if n.turn_index > eng.turn_index { eng.turn_index = n.turn_index }
@@ -2522,6 +2591,7 @@ pub fn Engine.replay_from_events(
             if n.kind is .User { text, .. } {
                 eng.last_query_hint = text.clone()
                 eng.gov.guard.record_user_ask(text, n.turn_index, nid)
+                if eng.active_goal_node is .None { eng.active_goal_node = .Some(nid) }
             }
             if n.pinned_override || n.stability_zone == .Zone0Immutable {
                 eng.gov.guard.pin(nid, "rehydrated_pin", "", n.turn_index, 1_000_000, true)
@@ -2532,6 +2602,7 @@ pub fn Engine.replay_from_events(
             index_dag_node(mut eng, n)
         }
     }
+    eng.graph_dirty = true
     eng
 }
 
