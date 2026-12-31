@@ -27,15 +27,17 @@ priv fn has_flag(args: [str], flag: str) -> bool {
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
-bloodycontext 0.0.4 — Native Blood 0.0.24 Unified ContextGraph Compiler (4K SLM -> 1M LLM)
+bloodycontext 0.0.5 — Native Blood 0.0.24 Unified ContextGraph Compiler (4K SLM -> 1M LLM)
 
 USAGE:
-  bloodycontext bench                                      Run 40-workload arena + paired McNemar
+  bloodycontext bench                                      Run 44-workload arena + paired McNemar
   bloodycontext ablate                                     Run single-layer controlled ablations
-  bloodycontext stress                                     Run adversarial / UTF-8 / erasure / Frontier 2026 stress checks
-  bloodycontext demo-tools                                 Demonstrate SDK tool commands end-to-end
+  bloodycontext stress                                     Run adversarial / UTF-8 / erasure / DOX / SLM stress checks
+  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph + Learn + SharedContext tools
   bloodycontext mcp [--tool-prefix P] [--model M] [--max-namespaces N]
-  bloodycontext proxy [--host IP] [--port P] [--upstream HOST:PORT] [--model M] [--admin-token T]
+  bloodycontext proxy [--host IP] [--port P] [--upstream HOST:PORT] [--model M] [--mode auto|cache|token] [--budget USD] [--admin-token T]
+  bloodycontext learn --dir WAL_DIR [--scope S] [--max-rules N]
+  bloodycontext wrap [--host IP] [--port P] -- CMD [ARGS...]
   bloodycontext eval --trace PATH [--model M]              Replay JSONL agent trace symmetrically
 """
     std.sys.Stdio.write_out(msg)?
@@ -76,15 +78,17 @@ pub fn main() -> u8 {
                 }
                 "stress" => {
                     let wls = bloodycontext.bench.generate_all_workloads()
-                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
+                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]
                     let results: Vec<bloodycontext.bench.StrategyMetrics> = []
                     for idx in stress_idxs {
-                        let (m, _) = bloodycontext.bench.run_engine_on_workload(
-                            "BloodyContext(v5)", bloodycontext.EngineConfig.default(), wls[idx]
-                        )
-                        results.push(move m)
+                        if idx < wls.len() {
+                            let (m, _) = bloodycontext.bench.run_engine_on_workload(
+                                "BloodyContext(v6)", bloodycontext.EngineConfig.default(), wls[idx]
+                            )
+                            results.push(move m)
+                        }
                     }
-                    let txt = "=== BloodyContext Stress Verification (${stress_idxs.len()} High-Risk, 4K/8K SLM & Frontier 2026 Workloads) ===\n\n"
+                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, DOX, 4K/8K SLM & Frontier 2026 Workloads) ===\n\n"
                     txt.push(bloodycontext.bench.format_leaderboard(results))
                     std.sys.Stdio.write_out(txt)?
                 }
@@ -107,6 +111,9 @@ pub fn main() -> u8 {
                     cfg.bind_ip = bloodycontext.server.parse_ipv4(find_flag_value(args, "--host", "127.0.0.1"))
                     cfg.bind_port = ((try std.num.parse_u64(find_flag_value(args, "--port", "8787"))).ok() ?? 8787).to_u16()
                     cfg.model_preset = find_flag_value(args, "--model", "anthropic-200k")
+                    cfg.mode = bloodycontext.server.ProxyMode.from_str(find_flag_value(args, "--mode", "auto"))
+                    cfg.max_budget_usd = (try std.num.parse_f64(find_flag_value(args, "--budget", "0.0"))).ok() ?? 0.0
+                    cfg.inject_retrieve_tool = !has_flag(args, "--no-inject-retrieve")
                     cfg.admin_token = find_flag_value(args, "--admin-token", "")
                     cfg.cache_salt_secret = find_flag_value(args, "--cache-salt-secret", "")
                     cfg.full_materialize = has_flag(args, "--full-materialize")
@@ -129,6 +136,67 @@ pub fn main() -> u8 {
                     }
                     let px = bloodycontext.server.HttpProxy.new(cfg)
                     px.serve_http()?
+                }
+                "learn" => {
+                    let dir = find_flag_value(args, "--dir", ".")
+                    let scope_raw = find_flag_value(args, "--scope", "")
+                    let scope_opt: Option<str> = if scope_raw.is_empty() { .None } else { .Some(scope_raw) }
+                    let max_r = (try std.num.parse_u64(find_flag_value(args, "--max-rules", "16"))).ok() ?? 16
+                    let pe = try {
+                        bloodycontext.store.PersistentEngine.open(
+                            dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.default()
+                        )?
+                    } catch {
+                        std.sys.IoError { .. } => {
+                            std.sys.Stdio.eprintln("bloodycontext learn: failed to open WAL dir $dir")
+                            return 1
+                        }
+                        e => {
+                            std.sys.Stdio.eprintln("bloodycontext learn: ${std.text.show(e)}")
+                            return 1
+                        }
+                    }
+                    let rules = pe.engine.learn_from_session(scope_opt, max_r)
+                    let md = bloodycontext.governance.render_agents_md_lessons(rules)
+                    if md.is_empty() {
+                        std.sys.Stdio.write_out("# No recurring errors or decision lessons found in $dir\n")?
+                    } else {
+                        std.sys.Stdio.write_out(md)?
+                    }
+                }
+                "wrap" => {
+                    // Find command after `--` (or first non-flag arg after `wrap`) and launch with proxy base URLs set!
+                    let host = find_flag_value(args, "--host", "127.0.0.1")
+                    let port = find_flag_value(args, "--port", "8787")
+                    let cmd_idx: u64 = 0
+                    for i in 1..args.len() {
+                        if args[i] == "--" && i + 1 < args.len() { cmd_idx = i + 1; break }
+                    }
+                    if cmd_idx == 0 {
+                        std.sys.Stdio.eprintln("usage: bloodycontext wrap [--host 127.0.0.1] [--port 8787] -- <agent-cmd> [args...]")
+                        return 2
+                    }
+                    let base_url = "http://$host:$port"
+                    let c = std.sys.command("env")
+                    c.args.push("ANTHROPIC_BASE_URL=$base_url")
+                    c.args.push("OPENAI_BASE_URL=$base_url/v1")
+                    c.args.push("BLOODYCONTEXT_PROXY_URL=$base_url")
+                    c.args.push(args[cmd_idx].clone())
+                    for j in (cmd_idx + 1)..args.len() {
+                        c.args.push(args[j].clone())
+                    }
+                    let out = try { std.sys.Process.run(c)? } catch {
+                        std.sys.IoError { .. } => {
+                            std.sys.Stdio.eprintln("bloodycontext wrap: failed to launch ${args[cmd_idx]}")
+                            return 1
+                        }
+                        std.sys.Nonzero { output } => {
+                            if !output.stdout.is_empty() { std.sys.Stdio.write_out(output.stdout)? }
+                            if !output.stderr.is_empty() { std.sys.Stdio.eprintln(output.stderr) }
+                            return 1
+                        }
+                    }
+                    if !out.stdout.is_empty() { std.sys.Stdio.write_out(out.stdout)? }
                 }
                 "eval" => {
                     let path = find_flag_value(args, "--trace", "")

@@ -29,6 +29,8 @@ pub struct GovernanceFlags {
     pub ifc_unicode_security: bool = true
     pub okf_epistemic: bool = true
     pub host_backstops_and_markov: bool = true
+    pub dox_monotonic_drift: bool = false
+    pub zero_llm_learn_feedback: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -107,6 +109,18 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v6() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v5()
+    FeatureFlags {
+        governance: GovernanceFlags {
+            dox_monotonic_drift: true
+            zero_llm_learn_feedback: true
+            ..f.governance
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v5() -> FeatureFlags {
@@ -307,7 +321,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v5()
+    EngineConfig.bloody_v6()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -328,6 +342,10 @@ pub fn EngineConfig.bloody_v4() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v5() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v5() }
+}
+
+pub fn EngineConfig.bloody_v6() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v6() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

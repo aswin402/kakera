@@ -8,6 +8,21 @@ namespace bloodycontext.server
 //     GLM-5.4 forced-thinking HTTP-400 guard, DeepSeek stale thinking strip, MiniMax/MFlashKV `reasoning_split`
 //   - Local control routes (`/health`, `/bloodycontext/*` + `/lattice/*` aliases) with constant-time `--admin-token`
 
+@derive(Copy, Eq, Show)
+pub enum ProxyMode {
+    Auto
+    Cache
+    Token
+}
+
+pub fn ProxyMode.from_str(s: str) -> ProxyMode {
+    match std.text.ascii_lower_str(s.trim()) {
+        "cache" => .Cache
+        "token" => .Token
+        _ => .Auto
+    }
+}
+
 pub struct ProxyConfig {
     pub bind_ip: std.sys.Ipv4Addr
     pub bind_port: u16
@@ -16,6 +31,9 @@ pub struct ProxyConfig {
     pub upstream_port: u16
     pub upstream_is_https: bool
     pub model_preset: str
+    pub mode: ProxyMode
+    pub inject_retrieve_tool: bool
+    pub max_budget_usd: f64
     pub max_namespaces: u64
     pub cache_salt_secret: str
     pub admin_token: str
@@ -32,6 +50,9 @@ pub fn ProxyConfig.default() -> ProxyConfig {
         upstream_port: 8000
         upstream_is_https: false
         model_preset: "anthropic-200k"
+        mode: .Auto
+        inject_retrieve_tool: true
+        max_budget_usd: 0.0
         max_namespaces: 256
         cache_salt_secret: ""
         admin_token: ""
@@ -68,7 +89,14 @@ pub fn generate_ephemeral_salt_secret() -> str needs { std.sys.Random } {
 pub struct ProxyNamespaceState {
     pub engine: bloodycontext.engine.Engine
     pub ingested_msg_count: u64
+    pub frozen_wire_msgs: Vec<std.json.Value>
     pub requests_proxied: u64
+    pub raw_input_tokens: u64
+    pub compressed_input_tokens: u64
+    pub tokens_saved: u64
+    pub estimated_usd_saved: f64
+    pub ccr_retrieves_served: u64
+    pub ccr_bypass_hits: u64
 }
 
 pub struct HttpProxy {
@@ -110,6 +138,7 @@ pub fn HttpResponse.json(status: u64, body: str) -> HttpResponse {
         200 => "OK"
         400 => "Bad Request"
         401 => "Unauthorized"
+        402 => "Payment Required"
         403 => "Forbidden"
         404 => "Not Found"
         413 => "Payload Too Large"
@@ -236,7 +265,18 @@ priv fn take_or_create_ns_state(mut px: HttpProxy, ns: str) -> ProxyNamespaceSta
                 bloodycontext.EngineConfig.default(),
             )
             eng.with_namespace(ns, px.config.cache_salt_secret)
-            ProxyNamespaceState { engine: move eng, ingested_msg_count: 0, requests_proxied: 0 }
+            ProxyNamespaceState {
+                engine: move eng
+                ingested_msg_count: 0
+                frozen_wire_msgs: []
+                requests_proxied: 0
+                raw_input_tokens: 0
+                compressed_input_tokens: 0
+                tokens_saved: 0
+                estimated_usd_saved: 0.0
+                ccr_retrieves_served: 0
+                ccr_bypass_hits: 0
+            }
         }
     }
 }
@@ -248,6 +288,27 @@ pub struct TransformedLlmRequest {
     pub messages_ingested: u64
     pub tokens_saved: u64
     pub skills_detected: u64
+    pub budget_exceeded: bool
+    pub retrieve_tool_injected: bool
+    pub prefix_frozen_msgs: u64
+    pub ccr_bypass_hits: u64
+}
+
+/// Explicit Compression Bypass Allowlist preventing Headroom's infinite CCR retrieve-recompression loop!
+pub fn is_retrieve_bypass_tool(tool_name: str) -> bool {
+    let low = std.text.ascii_lower_str(tool_name.trim())
+    low == "bloodycontext_retrieve" || low == "headroom_retrieve"
+        || low == "bloodycontext_fetch_artifact" || low == "fetch_artifact"
+        || low == "bloodycontext_read_symbol_body" || low == "read_symbol_body"
+        || low == "bloodycontext_shared_context_get" || low == "shared_context_get"
+}
+
+priv fn ccr_retrieve_tool_json(anthropic_style: bool) -> str {
+    if anthropic_style {
+        r#"{"name":"bloodycontext_retrieve","description":"Losslessly retrieve full uncompressed lines or search inside a compressed artifact://SHA-256 hash stored by BloodyContext.","input_schema":{"type":"object","properties":{"hash":{"type":"string","description":"64-hex SHA-256 hash from artifact:// marker"},"start_line":{"type":"integer","description":"Optional 1-indexed start line"},"end_line":{"type":"integer","description":"Optional 1-indexed end line"},"query":{"type":"string","description":"Optional case-insensitive substring search inside artifact"}},"required":["hash"]}}"#
+    } else {
+        r#"{"type":"function","function":{"name":"bloodycontext_retrieve","description":"Losslessly retrieve full uncompressed lines or search inside a compressed artifact://SHA-256 hash stored by BloodyContext.","parameters":{"type":"object","properties":{"hash":{"type":"string","description":"64-hex SHA-256 hash from artifact:// marker"},"start_line":{"type":"integer","description":"Optional 1-indexed start line"},"end_line":{"type":"integer","description":"Optional 1-indexed end line"},"query":{"type":"string","description":"Optional case-insensitive substring search inside artifact"}},"required":["hash"]}}}"#
+    }
 }
 
 priv fn bounded_str_slice(s: str, max_bytes: u64) -> str {
@@ -329,19 +390,41 @@ pub fn HttpProxy.transform_llm_request(
     let state = take_or_create_ns_state(mut px, ns)
     state.requests_proxied += 1
     let salt = bloodycontext.adapters.compute_tenant_cache_salt(px.config.cache_salt_secret, ns)
+
+    // Hard session budget guardrail (`--budget USD`, inspired by Headroom `--budget`):
+    if px.config.max_budget_usd > 0.0 && state.engine.cumulative_cost_usd >= px.config.max_budget_usd {
+        let _ = px.pool.put(ns, move state)
+        return TransformedLlmRequest {
+            body_json: raw_body.clone(), cache_salt: salt, quarantined: false,
+            messages_ingested: 0, tokens_saved: 0, skills_detected: 0,
+            budget_exceeded: true, retrieve_tool_injected: false,
+            prefix_frozen_msgs: 0, ccr_bypass_hits: 0
+        }
+    }
+
     let parsed = try { std.json.Value.parse(raw_body)? } catch {
         std.json.Bad { .. } => {
             let _ = px.pool.put(ns, move state)
             return TransformedLlmRequest {
                 body_json: raw_body.clone(), cache_salt: salt, quarantined: false,
-                messages_ingested: 0, tokens_saved: 0, skills_detected: 0
+                messages_ingested: 0, tokens_saved: 0, skills_detected: 0,
+                budget_exceeded: false, retrieve_tool_injected: false,
+                prefix_frozen_msgs: 0, ccr_bypass_hits: 0
             }
         }
+    }
+
+    let use_cache_freeze = match px.config.mode {
+        .Cache => true
+        .Token => false
+        .Auto => state.engine.model.pricing.supports_prefix_cache
     }
 
     let ingested_now: u64 = 0
     let saved_now: u64 = 0
     let skills_now: u64 = 0
+    let frozen_reused: u64 = 0
+    let bypass_now: u64 = 0
     let any_quar = false
 
     // Ingest system prompt if present on first turn.
@@ -351,6 +434,8 @@ pub fn HttpProxy.transform_llm_request(
     }
 
     // Extract & diff conversation messages into DagLedger + compress bulky tool payloads.
+    // In `Cache` (or `Auto` on prefix-cached providers), freeze prior turns `[0..ingested_msg_count)`
+    // byte-for-byte so provider KV prefixes NEVER bust!
     let new_msgs: Vec<std.json.Value> = []
     if parsed.get_view("messages") is .Some(mv) {
         if mv is .List { items } {
@@ -358,11 +443,20 @@ pub fn HttpProxy.transform_llm_request(
             // Handle conversation rewind/reset cleanly if client sent fewer messages than previously seen.
             if total_m < state.ingested_msg_count {
                 state.ingested_msg_count = 0
+                state.frozen_wire_msgs.clear()
             }
             for i in 0..total_m {
+                if use_cache_freeze && i < state.ingested_msg_count && i < state.frozen_wire_msgs.len() {
+                    new_msgs.push(state.frozen_wire_msgs[i].clone())
+                    frozen_reused += 1
+                    continue
+                }
                 let m = items[i].clone()
                 let role = json_get_str(m, "role", "user")
                 let content = json_get_str(m, "content", "")
+                let tname_msg = json_get_str(m, "name", "tool")
+                let raw_t = state.engine.sched.ingress.estimate_tokens(content)
+                state.raw_input_tokens += raw_t
                 let scan = bloodycontext.governance.scan_and_label_payload(content, bloodycontext.governance.IfcLabel.untrusted())
                 if scan.quarantined { any_quar = true }
 
@@ -371,7 +465,7 @@ pub fn HttpProxy.transform_llm_request(
                         "system" => .SystemPromptRefresh { new_system_prompt: content.clone() }
                         "assistant" => .AssistantMessage { text: content.clone(), reasoning: .None, is_hypothesis: false }
                         "tool" => {
-                            let tname = json_get_str(m, "name", "tool")
+                            let tname = tname_msg.clone()
                             let tn_low = std.text.ascii_lower_str(tname)
                             if tn_low.contains("unload_skill") {
                                 let sn = json_get_str(m, "skill_name", "")
@@ -420,35 +514,73 @@ pub fn HttpProxy.transform_llm_request(
                     ingested_now += 1
                 }
 
-                // Rewrite bulky tool messages or quarantined content on the wire.
-                if (role == "tool" && content.len() > 600) || scan.quarantined {
+                // Anti-loop CCR Bypass Allowlist: NEVER re-compress outputs originating from `bloodycontext_retrieve`!
+                let is_bypass = role == "tool" && is_retrieve_bypass_tool(tname_msg)
+                if is_bypass {
+                    bypass_now += 1
+                    state.ccr_bypass_hits += 1
+                }
+
+                // Rewrite bulky tool messages or quarantined content on the wire (skipping bypass-allowlisted retrieves!).
+                let wire_m: std.json.Value = if !is_bypass && ((role == "tool" && content.len() > 600) || scan.quarantined) {
                     let final_txt = if scan.quarantined {
                         scan.sanitized.clone()
                     } else {
                         let out = state.engine.execute_tool(.CompressPayload {
                             payload: content.clone()
-                            tool_name: json_get_str(m, "name", "tool")
+                            tool_name: tname_msg.clone()
                             query_hint: state.engine.last_query_hint.clone()
                             ingest: false
                         })
                         saved_now += out.tokens_affected
                         let pj = try { std.json.Value.parse(out.payload_json)? } catch { std.json.Bad { .. } => std.json.Value.Null }
-                        json_get_str(pj, "compressed", content)
+                        let comp = json_get_str(pj, "compressed", content)
+                        let comp_h = json_get_str(pj, "hash", "")
+                        if !comp_h.is_empty() && !comp.contains(comp_h) {
+                            "[artifact://$comp_h | call bloodycontext_retrieve(hash=\"$comp_h\") for full text]\n$comp"
+                        } else { comp }
                     }
+                    state.compressed_input_tokens += state.engine.sched.ingress.estimate_tokens(final_txt)
                     let w_m = std.json.Writer.new()
                     w_m.object { mut wm =>
                         wm.key("role"); wm.str(role)
+                        if role == "tool" && !tname_msg.is_empty() {
+                            wm.key("name"); wm.str(tname_msg)
+                        }
+                        let tcid = json_get_str(m, "tool_call_id", "")
+                        if !tcid.is_empty() {
+                            wm.key("tool_call_id"); wm.str(tcid)
+                        }
                         wm.key("content"); wm.str(final_txt)
                     }
-                    let m_val = try { std.json.Value.parse(std.json.Writer.finish(move w_m))? } catch { std.json.Bad { .. } => m }
-                    new_msgs.push(move m_val)
+                    try { std.json.Value.parse(std.json.Writer.finish(move w_m))? } catch { std.json.Bad { .. } => m }
                 } else {
-                    new_msgs.push(move m)
+                    state.compressed_input_tokens += raw_t
+                    move m
                 }
+                if i < state.frozen_wire_msgs.len() {
+                    state.frozen_wire_msgs[i] = wire_m.clone()
+                } else {
+                    state.frozen_wire_msgs.push(wire_m.clone())
+                }
+                new_msgs.push(move wire_m)
             }
             state.ingested_msg_count = total_m
         }
     }
+
+    if saved_now > 0 {
+        state.tokens_saved += saved_now
+        state.estimated_usd_saved += (saved_now.to_f64() / 1_000_000.0) * state.engine.model.pricing.prefill_per_mtok
+    }
+
+    // Dynamic CCR Tool Injection (`bloodycontext_retrieve`): inject when enabled and not already declared!
+    let anthropic_style = state.engine.model.provider == .Anthropic
+    let already_has_retrieve = raw_body.contains("bloodycontext_retrieve")
+    let has_tools_key = parsed.get_view("tools") is .Some(_)
+    let should_inject_tool = px.config.inject_retrieve_tool && !already_has_retrieve
+        && (has_tools_key || saved_now > 0 || state.tokens_saved > 0)
+    let injected_now = false
 
     // Re-encode request JSON with frontier provider hygiene (GLM-5.4, MiniMax/MFlashKV, LMCache skip_save, cache_salt).
     let w = std.json.Writer.new()
@@ -463,6 +595,17 @@ pub fn HttpProxy.transform_llm_request(
                             let _ = try { wa.raw(nm.encode())? } catch { std.json.Bad { .. } => wa.null() }
                         }
                     }
+                } else if k == "tools" && should_inject_tool {
+                    wo.key("tools")
+                    wo.array { mut wa =>
+                        if values[i] is .List { items: t_items } {
+                            for ti_idx in 0..t_items.len() {
+                                let _ = try { wa.raw(t_items[ti_idx].encode())? } catch { std.json.Bad { .. } => wa.null() }
+                            }
+                        }
+                        let _ = try { wa.raw(ccr_retrieve_tool_json(anthropic_style))? } catch { std.json.Bad { .. } => wa.null() }
+                    }
+                    injected_now = true
                 } else if k == "thinking" && state.engine.model.pricing.requires_forced_thinking {
                     // GLM-5.4 rejects `thinking: {"type": "disabled"}` with HTTP 400!
                     wo.key("thinking")
@@ -472,6 +615,13 @@ pub fn HttpProxy.transform_llm_request(
                     let _ = try { wo.raw(values[i].encode())? } catch { std.json.Bad { .. } => wo.null() }
                 }
             }
+        }
+        if should_inject_tool && !injected_now {
+            wo.key("tools")
+            wo.array { mut wa =>
+                let _ = try { wa.raw(ccr_retrieve_tool_json(anthropic_style))? } catch { std.json.Bad { .. } => wa.null() }
+            }
+            injected_now = true
         }
         // Inject provider-safe KV hygiene flags.
         if state.engine.model.provider == .MiniMax || state.engine.model.provider == .MFlashKv {
@@ -493,6 +643,10 @@ pub fn HttpProxy.transform_llm_request(
         messages_ingested: ingested_now
         tokens_saved: saved_now
         skills_detected: skills_now
+        budget_exceeded: false
+        retrieve_tool_injected: injected_now
+        prefix_frozen_msgs: frozen_reused
+        ccr_bypass_hits: bypass_now
     }
 }
 
@@ -520,6 +674,40 @@ pub fn HttpProxy.handle_control_route(
     } else if sub == "skills" {
         let out = state.engine.execute_tool(.ManageSkill { action: "list", skill_name: "", summary: "", instructions: "", triggers: [] })
         HttpResponse.json(200, out.payload_json)
+    } else if sub == "sessions" {
+        let w = std.json.Writer.new()
+        w.object { mut ws =>
+            ws.key("namespace"); ws.str(ns)
+            ws.key("requests_proxied"); ws.u64(state.requests_proxied)
+            ws.key("raw_input_tokens"); ws.u64(state.raw_input_tokens)
+            ws.key("compressed_input_tokens"); ws.u64(state.compressed_input_tokens)
+            ws.key("tokens_saved"); ws.u64(state.tokens_saved)
+            ws.key("estimated_usd_saved"); let _ = try { ws.raw(std.text.show(state.estimated_usd_saved))? } catch { std.json.Bad { .. } => ws.null() }
+            ws.key("cumulative_cost_usd"); let _ = try { ws.raw(std.text.show(state.engine.cumulative_cost_usd))? } catch { std.json.Bad { .. } => ws.null() }
+            ws.key("max_budget_usd"); let _ = try { ws.raw(std.text.show(px.config.max_budget_usd))? } catch { std.json.Bad { .. } => ws.null() }
+            ws.key("ccr_retrieves_served"); ws.u64(state.ccr_retrieves_served)
+            ws.key("ccr_bypass_hits"); ws.u64(state.ccr_bypass_hits)
+        }
+        HttpResponse.json(200, std.json.Writer.finish(move w))
+    } else if sub == "dox-drift" {
+        let out = state.engine.execute_tool(.CheckDoxDrift)
+        HttpResponse.json(200, out.payload_json)
+    } else if sub == "learn" {
+        let out = state.engine.execute_tool(.LearnFromSession { scope_filter: .None, max_rules: 16 })
+        HttpResponse.json(200, out.payload_json)
+    } else if sub == "retrieve" {
+        let parsed = try { std.json.Value.parse(req.body)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+        let hash = json_get_str(parsed, "hash", "")
+        let query = json_get_str(parsed, "query", "")
+        let sl: Option<u64> = match parsed.get_view("start_line") { .Some(v) => v.as_u64(), .None => .None }
+        let el: Option<u64> = match parsed.get_view("end_line") { .Some(v) => v.as_u64(), .None => .None }
+        let out = if !query.is_empty() {
+            state.engine.execute_tool(.SearchArtifact { hash, query, max_hits: 25 })
+        } else {
+            state.engine.execute_tool(.FetchArtifact { hash, start_line: sl, end_line: el })
+        }
+        if out.ok { state.ccr_retrieves_served += 1 }
+        HttpResponse.json(if out.ok { 200 } else { 404 }, out.payload_json)
     } else if sub == "attribution" {
         let out = state.engine.execute_tool(.ExplainAttribution { limit: 32 })
         HttpResponse.json(200, out.payload_json)
@@ -598,6 +786,11 @@ priv fn handle_client_socket(
         && (target_path.contains("/v1/messages") || target_path.contains("/v1/chat/completions") || target_path.contains("/v1/responses"))
     let forward_body = if is_llm_post {
         let tr = px.transform_llm_request(ns, req.body)
+        if tr.budget_exceeded {
+            let msg = HttpResponse.json(402, "{\"error\":\"session budget cap exceeded\",\"max_budget_usd\":${px.config.max_budget_usd}}")
+            std.sys.Net.send(client_fd, msg.to_wire())?
+            return
+        }
         tr.body_json
     } else {
         req.body.clone()
@@ -729,5 +922,26 @@ test "proxy: prefix-diff DAG ingestion, SSE usage parsing, GLM-5.4 guard, admin 
         let .Some(p_sk) = parse_http_request(raw_sk) else { assert false; return }
         let r_sk = px.handle_control_route(p_sk)
         assert r_sk is .Some(rs) && rs.status == 200 && rs.body.contains("\"active_skills\":1")
+
+        // 6. Proxy Cache-Mode prefix freeze + Dynamic CCR `bloodycontext_retrieve` injection + Anti-Loop Bypass Allowlist + Sessions!
+        let cfg_c = ProxyConfig.default()
+        cfg_c.model_preset = "anthropic-200k"
+        cfg_c.mode = .Cache
+        cfg_c.admin_token = "tok_c"
+        let px_c = HttpProxy.new(cfg_c)
+        let big_log = ""
+        for k in 0..45 { big_log.push("2026-12-31 INFO worker=$k ok status=200 latency=12ms\\n") }
+        let req_c1 = "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":\"Inspect logs\"},{\"role\":\"tool\",\"name\":\"run_cmd\",\"content\":\"$big_log\"}]}"
+        let tr_c1 = px_c.transform_llm_request("t_cache", req_c1)
+        assert tr_c1.tokens_saved > 0 && tr_c1.retrieve_tool_injected && tr_c1.body_json.contains("bloodycontext_retrieve")
+        // Second turn reuses 2 frozen prefix messages byte-for-byte AND bypasses compression on `bloodycontext_retrieve` response!
+        let req_c2 = "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":\"Inspect logs\"},{\"role\":\"tool\",\"name\":\"run_cmd\",\"content\":\"$big_log\"},{\"role\":\"tool\",\"name\":\"bloodycontext_retrieve\",\"content\":\"$big_log\"}]}"
+        let tr_c2 = px_c.transform_llm_request("t_cache", req_c2)
+        assert tr_c2.prefix_frozen_msgs == 2 && tr_c2.ccr_bypass_hits == 1
+
+        let raw_sess = "GET /ns/t_cache/bloodycontext/sessions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer tok_c\r\n\r\n"
+        let .Some(p_se) = parse_http_request(raw_sess) else { assert false; return }
+        let r_se = px_c.handle_control_route(p_se)
+        assert r_se is .Some(rse) && rse.status == 200 && rse.body.contains("\"ccr_bypass_hits\":1")
     }
 }

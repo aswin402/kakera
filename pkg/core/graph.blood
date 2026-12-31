@@ -133,11 +133,13 @@ pub fn ContextGraph.add_typed_edge(
     })
 }
 
-/// Bitemporally invalidates active typed edges incident to a superseded node (Graphiti semantics).
+/// Bitemporally invalidates active typed edges incident to a superseded node (Graphiti semantics),
+/// while preserving permanent causal audit edges (`FixedBy`, `Supersedes`)!
 pub fn ContextGraph.invalidate_edges_for_node(mut g: ContextGraph, node_id: u64, turn: u64) {
     for i in 0..g.typed_edges.len() {
         let e = g.typed_edges[i]
-        if (e.from == node_id || e.to == node_id) && e.invalidated_turn is .None {
+        if (e.from == node_id || e.to == node_id) && e.invalidated_turn is .None
+            && e.kind != .FixedBy && e.kind != .Supersedes {
             g.typed_edges[i] = TypedEdge { invalidated_turn: .Some(turn), ..e }
         }
     }

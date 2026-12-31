@@ -35,7 +35,7 @@ pub fn McpServer.new(config: McpConfig) -> McpServer {
     }
 }
 
-/// Complete catalog of all 43 MCP tools (suffixes appended to `config.tool_prefix`).
+/// Complete catalog of all 47 MCP tools (suffixes appended to `config.tool_prefix`).
 pub fn mcp_tool_specs() -> Vec<(str, str)> {
     [
         ("fetch_artifact", "Losslessly fetch full or line-ranged artifact content by 64-hex SHA-256 hash"),
@@ -78,6 +78,10 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("query_by_badge", "Query all ContextGraph nodes carrying a semantic badge (Turn1Anchor, ActiveSkill, UnloadedSkill, ActiveError, Verified)"),
         ("trace_node_lineage", "Trace typed edges connecting a node back to its Turn-1 Goal, guiding Skill, File, Error, and Decision"),
         ("manage_skill", "Load, unload, or list first-class ContextGraph skills with automatic L1 badge collapse and demand reload"),
+        ("check_dox_drift", "Audit DOX post-edit drift, unverified Verification commands, Child DOX Index integrity & parent-weakening conflicts"),
+        ("learn_from_session", "Zero-LLM deterministic failure & correction miner outputting Merkle-cited rules ready for AGENTS.md"),
+        ("shared_context_put", "Compress & store a cross-agent payload in MerkleStore returning a compact ~20-token SharedContext handle"),
+        ("shared_context_get", "Retrieve a cross-agent SharedContext handle or hydrate its lossless full payload from MerkleStore"),
         ("load_okf_dir", "Symlink-safe OKF §6.2 directory loader and validator"),
         ("export_okf_dir", "Symlink-safe atomic OKF directory exporter"),
         ("load_dox_dir", "Symlink-safe directory walker registering all 6 DOX contract files incl. QWEN.md"),
@@ -412,6 +416,24 @@ priv fn dispatch_mcp_tool(
                 triggers: json_get_str_list(args, "triggers")
             })
         }
+        "check_dox_drift" => eng.execute_tool(.CheckDoxDrift)
+        "learn_from_session" => eng.execute_tool(.LearnFromSession {
+            scope_filter: match args.get_view("scope_filter") {
+                .Some(v) => match v.as_str_view() { .Some(s) => .Some(s.to_owned()), .None => .None }
+                .None => .None
+            }
+            max_rules: json_get_u64(args, "max_rules", 16)
+        })
+        "shared_context_put" => eng.execute_tool(.SharedContextPut {
+            key: json_get_str(args, "key", "")
+            payload: json_get_str(args, "payload", "")
+            owner_agent: json_get_str(args, "owner_agent", "agent")
+            summary: json_get_str(args, "summary", "")
+        })
+        "shared_context_get" => eng.execute_tool(.SharedContextGet {
+            key: json_get_str(args, "key", "")
+            full: json_get_bool(args, "full", false)
+        })
         "load_okf_dir" => {
             let dir = json_get_str(args, "dir", ".")
             let (_, rep) = bloodycontext.store.load_okf_bundle_safe(dir, 256, 262_144)
@@ -675,6 +697,23 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_array_prop(mut wp, "triggers", "string", "Keywords triggering automatic demand reload")
                 reqs.push("action")
             }
+            "check_dox_drift" => {}
+            "learn_from_session" => {
+                write_schema_prop(mut wp, "scope_filter", "string", "Optional directory/topic filter")
+                write_schema_prop(mut wp, "max_rules", "integer", "Maximum learned rules to emit (default: 16)")
+            }
+            "shared_context_put" => {
+                write_schema_prop(mut wp, "key", "string", "Unique handle key for cross-agent sharing")
+                write_schema_prop(mut wp, "payload", "string", "Raw data payload stored losslessly in MerkleStore")
+                write_schema_prop(mut wp, "owner_agent", "string", "Producing agent identifier")
+                write_schema_prop(mut wp, "summary", "string", "Compact 1-line summary included in handle")
+                reqs.push("key"); reqs.push("payload")
+            }
+            "shared_context_get" => {
+                write_schema_prop(mut wp, "key", "string", "SharedContext handle key to retrieve")
+                write_schema_prop(mut wp, "full", "boolean", "If true, hydrate full lossless payload from MerkleStore; false returns compact handle")
+                reqs.push("key")
+            }
             "load_okf_dir" | "load_dox_dir" => {
                 write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
                 reqs.push("dir")
@@ -737,7 +776,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.0.4")
+                        ws.key("version"); ws.str("0.0.5")
                     }
                 }
             }
@@ -846,14 +885,14 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 43 tools, multi-tenant namespace isolation, real DAG ingest_turn + ContextGraph skills" {
+test "mcp: 47 tools, multi-tenant namespace isolation, ContextGraph skills, DOX drift, Learn & SharedContext" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
         let srv = McpServer.new(McpConfig.default())
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
         assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        assert list_r is .Some(s) && s.contains("bloodycontext_ingest_turn") && s.contains("bloodycontext_inspect_context_graph") && s.contains("\"skill_name\"") && s.contains("\"required\":[\"action\"]") && mcp_tool_specs().len() == 43
+        assert list_r is .Some(s) && s.contains("bloodycontext_check_dox_drift") && s.contains("bloodycontext_learn_from_session") && s.contains("bloodycontext_shared_context_put") && s.contains("\"required\":[\"action\"]") && mcp_tool_specs().len() == 47
 
         // Ingest real turn into namespace "alpha" using alias `text` (not only `content`), verify namespace "beta" is cleanly isolated!
         let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation","pin":true}}}"#)

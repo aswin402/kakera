@@ -479,6 +479,8 @@ pub enum GraphEdgeKind {
     Supersedes
     CoEpisodePeer
     CausalParent
+    GovernsScope
+    SharedHandoff
 }
 
 pub fn GraphEdgeKind.tag(k: GraphEdgeKind) -> str {
@@ -493,6 +495,8 @@ pub fn GraphEdgeKind.tag(k: GraphEdgeKind) -> str {
         .Supersedes => "SUPERSEDES"
         .CoEpisodePeer => "CO_EPISODE_PEER"
         .CausalParent => "CAUSAL_PARENT"
+        .GovernsScope => "GOVERNS_SCOPE"
+        .SharedHandoff => "SHARED_HANDOFF"
     }
 }
 

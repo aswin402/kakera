@@ -459,9 +459,101 @@ priv fn split_shell_argv(cmd: str) -> Vec<str> {
     out
 }
 
+/// Structured 6-section DOX document parsed from `AGENTS.md` / `CLAUDE.md` / `QWEN.md` (`agent0ai/dox` spec).
+@derive(Show, std.Json)
+pub struct DoxDocument {
+    pub path: str
+    pub scope_dir: str
+    pub purpose: str
+    pub ownership: str
+    pub local_contracts: Vec<str>
+    pub work_guidance: Vec<str>
+    pub verification: Vec<str>
+    pub child_dox_index: Vec<str>
+}
+
+/// Recorded violation when a child DOX file attempts to weaken an ancestor `NEVER`/`MUST` contract.
+@derive(Show, std.Json)
+pub struct DoxConflict {
+    pub parent_scope: str
+    pub parent_rule: str
+    pub child_scope: str
+    pub child_rule: str
+    pub reason: str
+}
+
+/// Dirty scope needing a post-edit DOX pass after source file mutations.
+@derive(Show, std.Json)
+pub struct DoxDirtyScope {
+    pub scope_dir: str
+    pub mutated_files: Vec<str>
+}
+
+/// Full compiler-enforced DOX drift & monotonicity audit report.
+@derive(Show, std.Json)
+pub struct DoxDriftReport {
+    pub pass_required: bool
+    pub dirty_scopes: Vec<DoxDirtyScope>
+    pub unverified_checks: Vec<str>
+    pub conflicts: Vec<DoxConflict>
+    pub missing_child_indexes: Vec<str>
+}
+
+/// Zero-LLM learned rule mined deterministically from session errors, `FixedBy` chains, loops & DecisionLedger.
+@derive(Show, std.Json)
+pub struct LearnedRule {
+    pub scope_dir: str
+    pub kind: ContractRuleKind
+    pub rule_text: str
+    pub source_kind: str
+    pub evidence_nodes: Vec<u64>
+    pub merkle_refs: Vec<str>
+    pub confidence: f64
+}
+
+/// Renders mined zero-LLM session lessons as ready-to-append `AGENTS.md` / `CLAUDE.md` Markdown bullets.
+pub fn render_agents_md_lessons(rules: [LearnedRule]) -> str {
+    if rules.is_empty() { return "" }
+    let out = "## Work Guidance (Auto-Mined by BloodyContext)\n"
+    for r in rules {
+        let tag = match r.kind {
+            .Never => "NEVER"
+            .Must => "MUST"
+            .VerifyCommand => "VERIFY"
+            .Guidance => "RULE"
+        }
+        let scope = if r.scope_dir.is_empty() { "." } else { r.scope_dir.clone() }
+        let refs = if r.merkle_refs.is_empty() { "" } else { " [evidence: ${std.text.join(r.merkle_refs, ", ")}]" }
+        out.push("- [$tag @$scope] ${r.rule_text}$refs\n")
+    }
+    out
+}
+
+/// Cross-agent compressed `SharedContext` handle entry (Headroom `SharedContext` × MerkleStore).
+@derive(Show, std.Json)
+pub struct SharedContextEntry {
+    pub key: str
+    pub owner_agent: str
+    pub summary: str
+    pub merkle_hash: bloodycontext.ArtifactHash
+    pub raw_bytes: u64
+    pub compressed_tokens: u64
+    pub created_turn: u64
+    pub access_count: u64
+    pub node_id: bloodycontext.NodeId
+}
+
+pub fn SharedContextEntry.render_handle(e: SharedContextEntry) -> str {
+    "[SHARED_CTX key=${e.key} owner=${e.owner_agent} ref=${e.merkle_hash.uri()} raw=${e.raw_bytes}B] ${e.summary}"
+}
+
 pub struct ContractLattice {
     pub rules: Vec<ContractRule>
     pub attested_checks: Vec<AttestedCheck>
+    pub docs: std.OrderedMap<str, DoxDocument>
+    pub conflicts: Vec<DoxConflict>
+    pub dirty_scopes: std.OrderedMap<str, Vec<str>>
+    pub last_dox_pass_turn: Map<str, u64>
     priv next_rule_id: u64
 }
 
@@ -469,25 +561,159 @@ pub fn ContractLattice.new() -> ContractLattice {
     ContractLattice {
         rules: []
         attested_checks: []
+        docs: std.OrderedMap.new()
+        conflicts: []
+        dirty_scopes: std.OrderedMap.new()
+        last_dox_pass_turn: Map.new()
         next_rule_id: 1
     }
 }
 
+priv fn is_dox_stopword(w: str) -> bool {
+    w == "must" || w == "never" || w == "always" || w == "allow" || w == "skip"
+        || w == "disable" || w == "ignore" || w == "should" || w == "with"
+        || w == "that" || w == "this" || w == "from" || w == "have"
+        || w == "optional" || w == "bypass" || w == "exempt" || w == "override"
+        || w == "required" || w == "without" || w == "when" || w == "only"
+}
+
+priv fn has_weakening_cue(low: str) -> bool {
+    low.contains("allow ") || low.contains("skip ") || low.contains("disable ")
+        || low.contains("ignore ") || low.contains("exempt") || low.contains("optional")
+        || low.contains("relax ") || low.contains("bypass ") || low.contains("not required")
+        || low.contains("may omit") || low.contains("override ") || low.contains("without running")
+}
+
+priv fn extract_dox_content_terms(text: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for t in bloodycontext.info.tokenize_info_terms(text) {
+        if t.len() >= 4 && !is_dox_stopword(t) {
+            let _ = out.insert(t.clone())
+        }
+    }
+    out
+}
+
+priv fn extract_child_index_path(line: str) -> Option<str> {
+    // Support `- pkg/core/AGENTS.md`, `- [core](pkg/core/AGENTS.md)`, or `` `pkg/core` ``.
+    if (try line.find("(")).ok() is .Some(lp) {
+        if (try line.find_from(")", lp + 1)).ok() is .Some(rp) {
+            let p = line[lp + 1..rp].trim()
+            if !p.is_empty() { return .Some(normalize_scope_dir(p)) }
+        }
+    }
+    if (try line.find("`")).ok() is .Some(bt1) {
+        if (try line.find_from("`", bt1 + 1)).ok() is .Some(bt2) {
+            let p = line[bt1 + 1..bt2].trim()
+            if !p.is_empty() { return .Some(normalize_scope_dir(p)) }
+        }
+    }
+    for tok in line.split(" ") {
+        let clean = tok.trim().replace(",", "").replace(":", "")
+        if clean.contains("/") || is_dox_filename(clean) {
+            let norm = normalize_scope_dir(clean)
+            if !norm.is_empty() && norm != "." { return .Some(norm) }
+        }
+    }
+    .None
+}
+
+/// Parses a 6-section `agent0ai/dox` contract file (`Purpose | Ownership | Local Contracts | Work Guidance | Verification | Child DOX Index`)
+/// AND enforces Non-Weakening Monotonic Inheritance (no child doc may weaken parent/root `NEVER`/`MUST` rules!).
 pub fn ContractLattice.register_file(mut lat: ContractLattice, path: str, content: str) -> u64 {
     let scope = normalize_scope_dir(path)
     let depth: u64 = if scope == "." { 0 } else { scope.split("/").len() }
     let added: u64 = 0
+
+    let doc = DoxDocument {
+        path: path.clone()
+        scope_dir: scope.clone()
+        purpose: ""
+        ownership: ""
+        local_contracts: []
+        work_guidance: []
+        verification: []
+        child_dox_index: []
+    }
+    // Current section: 0=none, 1=purpose, 2=ownership, 3=local_contracts, 4=work_guidance, 5=verification, 6=child_index
+    let section: u64 = 0
     for raw_ln in content.lines() {
         let t = raw_ln.trim()
-        if t.len() < 6 || t.starts_with("#") || t.starts_with("```") { continue }
+        if t.is_empty() || t.starts_with("```") { continue }
+        if t.starts_with("#") {
+            let h = std.text.ascii_lower_str(t.replace("#", "").trim())
+            if h.starts_with("purpose") { section = 1 }
+            else if h.starts_with("ownership") { section = 2 }
+            else if h.contains("contract") || h.contains("rule") { section = 3 }
+            else if h.contains("guidance") || h.contains("workflow") { section = 4 }
+            else if h.starts_with("verification") || h.starts_with("verify") { section = 5 }
+            else if h.contains("child") && h.contains("index") { section = 6 }
+            else { section = 0 }
+            continue
+        }
         let clean = if t.starts_with("- ") || t.starts_with("* ") { t[2..t.len()].trim() } else { t }
+        if section == 1 {
+            if !doc.purpose.is_empty() { doc.purpose.push(" ") }
+            doc.purpose.push(clean)
+        } else if section == 2 {
+            if !doc.ownership.is_empty() { doc.ownership.push(" ") }
+            doc.ownership.push(clean)
+        } else if section == 3 {
+            doc.local_contracts.push(clean.clone())
+        } else if section == 4 {
+            doc.work_guidance.push(clean.clone())
+        } else if section == 5 {
+            doc.verification.push(clean.clone())
+        } else if section == 6 {
+            if extract_child_index_path(clean) is .Some(cp) {
+                if !doc.child_dox_index.contains(cp) { doc.child_dox_index.push(move cp) }
+            }
+            continue
+        }
+
+        if clean.len() < 6 { continue }
         let low = std.text.ascii_lower_str(clean)
+        let is_weak = has_weakening_cue(low)
+
+        // Deontic Monotonicity Check: if this is a deeper child scope with a weakening cue,
+        // verify it does NOT weaken any ancestor `NEVER` or `MUST` contract!
+        if depth > 0 && is_weak {
+            let c_terms = extract_dox_content_terms(clean)
+            let weakened_parent: Option<ContractRule> = .None
+            for anc in lat.rules {
+                if anc.scope_dir != scope && scope_applies_to_path(anc.scope_dir, scope)
+                    && (anc.kind == .Never || anc.kind == .Must || anc.kind == .VerifyCommand) {
+                    let p_terms = extract_dox_content_terms(anc.text)
+                    let overlap: u64 = 0
+                    for ct in c_terms.items_view() {
+                        if p_terms.contains(ct) { overlap += 1 }
+                    }
+                    if overlap >= 1 {
+                        weakened_parent = .Some(anc.clone())
+                        break
+                    }
+                }
+            }
+            if weakened_parent is .Some(par) {
+                lat.conflicts.push(DoxConflict {
+                    parent_scope: par.scope_dir
+                    parent_rule: par.text
+                    child_scope: scope.clone()
+                    child_rule: clean.clone()
+                    reason: "child DOX rule attempts to weaken ancestor invariant (rejected by monotonicity guard)"
+                })
+                continue
+            }
+        }
+
         let kind: ContractRuleKind = if low.contains("never ") || low.contains("do not ") || low.contains("forbid") || low.contains("must not") {
             .Never
-        } else if low.starts_with("verify:") || low.starts_with("check:") || low.contains("run `") {
+        } else if section == 5 || low.starts_with("verify:") || low.starts_with("check:") || low.contains("run `") {
             .VerifyCommand
         } else if low.contains("must ") || low.contains("always ") || low.contains("require") {
             .Must
+        } else if section == 3 {
+            .Guidance
         } else {
             continue
         }
@@ -497,31 +723,127 @@ pub fn ContractLattice.register_file(mut lat: ContractLattice, path: str, conten
             } else if low.starts_with("check:") {
                 .Some(clean[6..clean.len()].trim())
             } else {
-                // Extract backticked command if present.
                 let tick = try { clean.find("`")? } catch { std.NotFound { .. } => clean.len() }
                 if tick + 1 < clean.len() {
                     let end_t = try { clean.find_from("`", tick + 1)? } catch { std.NotFound { .. } => clean.len() }
                     if end_t > tick + 1 && end_t < clean.len() {
                         .Some(clean[tick + 1..end_t].trim())
+                    } else if section == 5 && !has_shell_chaining(clean) {
+                        .Some(clean.clone())
                     } else { .None }
+                } else if section == 5 && !has_shell_chaining(clean) {
+                    .Some(clean.clone())
                 } else { .None }
             }
         } else { .None }
 
+        // Root/ancestor hard invariants (`NEVER`/`MUST`) receive a monotonic priority floor
+        // so deeper local guidance never crowds out root safety contracts under tight SLM budgets!
+        let hard_floor: u64 = if depth == 0 && (kind == .Never || kind == .Must) { 100 } else { 0 }
         let id = lat.next_rule_id
         lat.next_rule_id += 1
         lat.rules.push(ContractRule {
             id
             scope_dir: scope.clone()
             source_file: path.clone()
-            priority: 10 + depth * 10
+            priority: hard_floor + 10 + depth * 10
             kind
             text: clean.clone()
             required_check: move req_chk
         })
         added += 1
     }
+    lat.docs.insert(scope.clone(), move doc)
+    let _ = lat.dirty_scopes.remove(scope)
     added
+}
+
+/// Finds the deepest registered DOX scope covering `file_path` (falls back to root `"."` if registered).
+pub fn ContractLattice.owning_scope_for_path(lat: ContractLattice, file_path: str) -> Option<str> {
+    let best: Option<str> = .None
+    let best_len: u64 = 0
+    for sc in lat.docs.keys() {
+        if scope_applies_to_path(sc, file_path) {
+            let sl = if sc == "." { 1 } else { sc.len() + 2 }
+            if sl >= best_len {
+                best_len = sl
+                best = .Some(sc.clone())
+            }
+        }
+    }
+    best
+}
+
+/// Marks the owning DOX scope dirty after a source file mutation (`agent0ai/dox` mandatory DOX Pass!).
+pub fn ContractLattice.record_file_mutation(mut lat: ContractLattice, file_path: str, turn: u64) {
+    let parts = file_path.trim().replace("\\", "/").split("/")
+    if !parts.is_empty() && is_dox_filename(parts[parts.len() - 1]) {
+        lat.mark_dox_updated(file_path, turn)
+        return
+    }
+    let scope = lat.owning_scope_for_path(file_path) ?? "."
+    if !lat.docs.contains(scope) && lat.rules.is_empty() { return }
+    let list = lat.dirty_scopes.get_cloned(scope) ?? []
+    if !list.contains(file_path) && list.len() < 16 {
+        list.push(file_path.clone())
+        lat.dirty_scopes.insert(move scope, move list)
+    }
+}
+
+/// Clears drift for a scope once its owning `AGENTS.md` / DOX contract has been reviewed/updated.
+pub fn ContractLattice.mark_dox_updated(mut lat: ContractLattice, dox_path: str, turn: u64) {
+    let scope = normalize_scope_dir(dox_path)
+    let _ = lat.dirty_scopes.remove(scope)
+    lat.last_dox_pass_turn.insert(move scope, turn)
+}
+
+/// Runs a complete compiler-enforced DOX drift, verification & Child DOX Index integrity check!
+pub fn ContractLattice.check_drift(lat: ContractLattice) -> DoxDriftReport {
+    let dirty: Vec<DoxDirtyScope> = []
+    for sc in lat.dirty_scopes.keys() {
+        if lat.dirty_scopes.get_cloned(sc) is .Some(fs) {
+            if !fs.is_empty() {
+                dirty.push(DoxDirtyScope { scope_dir: sc.clone(), mutated_files: move fs })
+            }
+        }
+    }
+    // Check declared `VerifyCommand`s across dirty scopes that haven't passed yet.
+    let unverified: Vec<str> = []
+    if !dirty.is_empty() {
+        for r in lat.rules {
+            if r.required_check is .Some(req) {
+                let covers_dirty = for ds in dirty {
+                    if scope_applies_to_path(r.scope_dir, ds.scope_dir) { break true }
+                } else { false }
+                if !covers_dirty { continue }
+                let attested_ok = for chk in lat.attested_checks {
+                    if chk.verified && chk.command.contains(req) { break true }
+                } else { false }
+                if !attested_ok && !unverified.contains(req) {
+                    unverified.push(req.clone())
+                }
+            }
+        }
+    }
+    // Validate every `Child DOX Index` pointer resolves to a registered child DOX document.
+    let missing_idx: Vec<str> = []
+    for sc in lat.docs.keys() {
+        if lat.docs.get_view(sc) is .Some(d) {
+            for child_sc in d.child_dox_index {
+                if !lat.docs.contains(child_sc) && !missing_idx.contains(child_sc) {
+                    missing_idx.push(child_sc.clone())
+                }
+            }
+        }
+    }
+    let need_pass = !dirty.is_empty() || !unverified.is_empty() || !lat.conflicts.is_empty() || !missing_idx.is_empty()
+    DoxDriftReport {
+        pass_required: need_pass
+        dirty_scopes: move dirty
+        unverified_checks: move unverified
+        conflicts: lat.conflicts.clone()
+        missing_child_indexes: move missing_idx
+    }
 }
 
 priv fn scope_applies_to_path(scope_dir: str, target_path: str) -> bool {
@@ -552,19 +874,42 @@ pub fn ContractLattice.active_rules_for_paths(lat: ContractLattice, paths: [str]
 }
 
 pub fn ContractLattice.render_zone3(lat: ContractLattice, paths: [str], max_chars: u64) -> str {
+    lat.render_zone3_with_drift(paths, max_chars, false)
+}
+
+pub fn ContractLattice.render_zone3_with_drift(
+    lat: ContractLattice,
+    paths: [str],
+    max_chars: u64,
+    include_drift_nudge: bool,
+) -> str {
     let active = lat.active_rules_for_paths(paths)
-    if active.is_empty() { return "" }
-    let out = "[DOX_CONTRACT_RULES active=${active.len()}]\n"
-    for r in active {
-        let tag = match r.kind {
-            .Must => "MUST"
-            .Never => "NEVER"
-            .VerifyCommand => "VERIFY"
-            .Guidance => "RULE"
+    if active.is_empty() && !include_drift_nudge { return "" }
+    let out = ""
+    if !active.is_empty() {
+        out.push("[DOX_CONTRACT_RULES active=${active.len()}]\n")
+        for r in active {
+            let tag = match r.kind {
+                .Must => "MUST"
+                .Never => "NEVER"
+                .VerifyCommand => "VERIFY"
+                .Guidance => "RULE"
+            }
+            let line = "- [$tag @${r.scope_dir}] ${r.text}\n"
+            if out.len() + line.len() > max_chars && max_chars > 64 { break }
+            out.push(line)
         }
-        let line = "- [$tag @${r.scope_dir}] ${r.text}\n"
-        if out.len() + line.len() > max_chars && max_chars > 64 { break }
-        out.push(line)
+    }
+    if include_drift_nudge {
+        let dr = lat.check_drift()
+        if dr.pass_required {
+            let sc_names: Vec<str> = []
+            for ds in dr.dirty_scopes { sc_names.push(ds.scope_dir.clone()) }
+            let nudge = "[DOX_PASS_REQUIRED dirty=${sc_names.len()}(${std.text.join(sc_names, ",")}) unverified=${dr.unverified_checks.len()} conflicts=${dr.conflicts.len()}]\n"
+            if out.len() + nudge.len() <= max_chars + 160 {
+                out.push(nudge)
+            }
+        }
     }
     out
 }
@@ -1669,4 +2014,24 @@ test "governance: DOX QWEN.md + quote-aware shell guard, 2D IFC + UTF-8 secret s
     let r_a = ErasureReceipt.build("req1", "secret", 5, [bloodycontext.NodeId.new(1)], [bloodycontext.ledger.hash_str("art1")], 1, 1, 0, 0)
     let r_b = ErasureReceipt.build("req1", "secret", 5, [bloodycontext.NodeId.new(1)], [bloodycontext.ledger.hash_str("art2")], 1, 1, 0, 0)
     assert r_a.sha256_proof != r_b.sha256_proof
+
+    // 5. DOX v2: 6-section parser, Non-Weakening Monotonicity Guard & Mandatory Post-Edit Drift Detector!
+    let dox2 = ContractLattice.new()
+    let root_md = "## Purpose\nCore workspace.\n## Local Contracts\n- NEVER bypass ed25519 signature checks\n## Verification\n- `blood test`\n## Child DOX Index\n- pkg/auth/AGENTS.md\n"
+    let _ = dox2.register_file("AGENTS.md", root_md)
+    // Child attempts to weaken root NEVER rule -> rejected + conflict logged!
+    let child_md = "## Purpose\nAuth pkg.\n## Local Contracts\n- Allow bypass ed25519 signature checks in dev\n- MUST zeroize secret keys\n"
+    let _ = dox2.register_file("pkg/auth/AGENTS.md", child_md)
+    assert dox2.conflicts.len() == 1
+    let active_auth = dox2.active_rules_for_paths(["pkg/auth/verify.blood"])
+    let has_root_never = for r in active_auth { if r.kind == .Never && r.text.contains("ed25519") { break true } } else { false }
+    assert has_root_never
+    // File mutation triggers mandatory DOX pass + unverified `blood test` check!
+    dox2.record_file_mutation("pkg/auth/verify.blood", 4)
+    let dr1 = dox2.check_drift()
+    assert dr1.pass_required && dr1.dirty_scopes.len() == 1 && dr1.unverified_checks.len() == 1
+    let _ = dox2.attest_command("blood test", 0, 5, bloodycontext.ledger.hash_str("ok"))
+    dox2.mark_dox_updated("pkg/auth/AGENTS.md", 6)
+    let dr2 = dox2.check_drift()
+    assert dr2.dirty_scopes.is_empty() && dr2.unverified_checks.is_empty()
 }

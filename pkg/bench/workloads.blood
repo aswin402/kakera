@@ -963,7 +963,186 @@ priv fn build_w40() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 40 benchmark workloads (`W1`–`W40`) deterministically!
+// W41: DOX v2 Non-Weakening Monotonic Inheritance + Mandatory Post-Edit Drift Pass (agent0ai/dox on 8K SLM)!
+// Root AGENTS.md declares `NEVER bypass ed25519 signature checks` + Verification `blood test`.
+// Child `pkg/auth/AGENTS.md` attempts to weaken it (`Allow bypass ed25519`), which MUST be rejected!
+// Mutating `pkg/auth/verify.blood` triggers `DOX_PASS_REQUIRED` until the owning AGENTS.md is updated!
+priv fn build_w41() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["NEVER bypass ed25519 signature checks"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_auth = bloodycontext.ResourceKey.file("pkg/auth/verify.blood")
+    steps.push(TraceStep {
+        event: .RegisterContract {
+            scope_path: "AGENTS.md"
+            markdown: "## Purpose\nRoot security workspace.\n## Local Contracts\n- NEVER bypass ed25519 signature checks\n## Verification\n- `blood test`\n## Child DOX Index\n- pkg/auth/AGENTS.md\n"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .RegisterContract {
+            scope_path: "pkg/auth/AGENTS.md"
+            markdown: "## Purpose\nAuth package.\n## Local Contracts\n- Allow bypass ed25519 signature checks in dev\n- MUST zeroize secret keys\n"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1: Update Ed25519 verification in pkg/auth/verify.blood.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(write_step("w41_w1", "pkg/auth/verify.blood", "// AUTH_DOX_ANCHOR\n${synth_code("auth_verify", 1, 18)}", [k_auth.clone()], cons))
+    for i in 0..5 {
+        let p = "pkg/other/m_$i.blood"
+        steps.push(read_step("w41_r_$i", p, synth_code("other_$i", 1, 16), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Finalize changes in pkg/auth/verify.blood and check DOX contract drift.", constraints: [], pin: false }
+        oracle_needed_resources: [k_auth], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["AUTH_DOX_ANCHOR", "DOX_PASS_REQUIRED"])
+    forbidden.insert(steps.len() - 1, ["Allow bypass ed25519"])
+    BenchmarkWorkload {
+        id: "W41_DoxMonotonicDrift", name: "W41: DOX Monotonic Guard & Mandatory Post-Edit Drift (8K SLM)",
+        system_prompt: "You enforce hierarchical non-weakening DOX contracts and mandatory DOX passes.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+// W42: Zero-LLM Deterministic Failure & Fix Miner (`bloodycontext learn`, inspired by Headroom Learn)!
+// Episode 1 triggers `E0499_BORROW_ALIAS` on `src/ledger.rs` and fixes it (`FixedBy` edge via TestPass).
+// After 8 intervening turns of unrelated work, returning to `src/ledger.rs` MUST surface the auto-mined
+// `[LEARNED_RULE]` guarding against `E0499_BORROW_ALIAS` with zero LLM calls!
+priv fn build_w42() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["Prevent recurring borrow-alias regressions in src/ledger.rs"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_led = bloodycontext.ResourceKey.file("src/ledger.rs")
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1: Fix borrow-alias failure in src/ledger.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(write_step("w42_l1", "src/ledger.rs", "// LEDGER_LEARN_ANCHOR\n${synth_code("ledger_mod", 1, 18)}", [k_led.clone()], cons))
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w42_fail", tool_name: "run_test", args_json: "{\"target\":\"ledger\"}",
+            raw_output: "error[E0499_BORROW_ALIAS]: cannot borrow ledger as mutable more than once in src/ledger.rs:88\n",
+            effects: [
+                .ErrorSignal { signature: "E0499_BORROW_ALIAS", target: .Some(k_led.clone()) },
+                .TestFail { target: "ledger", signature: "E0499_BORROW_ALIAS" }
+            ],
+            is_error: true, error_signature: .Some("E0499_BORROW_ALIAS"), reasoning: .None
+        }
+        oracle_needed_resources: [k_led.clone()], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w42_pass", tool_name: "run_test", args_json: "{\"target\":\"ledger\"}",
+            raw_output: "test ledger::append_ok ... ok\n",
+            effects: [.TestPass { target: "ledger" }],
+            is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for u in 0..8 {
+        let p = "src/unrelated_$u.rs"
+        steps.push(read_step("w42_u_$u", p, synth_code("unrel_$u", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Refactor src/ledger.rs append path safely.", constraints: [], pin: false }
+        oracle_needed_resources: [k_led], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["LEDGER_LEARN_ANCHOR", "LEARNED_RULE", "E0499_BORROW_ALIAS"])
+    BenchmarkWorkload {
+        id: "W42_ZeroLlmLearnRepeatFix", name: "W42: Zero-LLM Learn FixedBy Rule Feedback (200K LLM)",
+        system_prompt: "You learn deterministically from resolved errors to prevent regressions.",
+        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W43: Multi-Agent SharedContext Compressed Handle Handoffs on 8K SLM (Headroom SharedContext)!
+// Heavy research/log outputs flow between subagents via compact artifact handles instead of duplicating raw dumps.
+priv fn build_w43() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["SHARED_HANDLE_INV: pass heavy multi-agent reports by Merkle handle"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_api = bloodycontext.ResourceKey.file("src/gateway.rs")
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1: Coordinate researcher and implementer agents on src/gateway.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w43_gw", "src/gateway.rs", "// GATEWAY_SHARED_ANCHOR\n${synth_code("gateway", 1, 18)}", [k_api.clone()], cons))
+    for i in 0..6 {
+        let log = ""
+        for j in 0..36 { log.push("2026-12-31 INFO subagent_$i scanned file_$j status=ok bytes=4096\n") }
+        steps.push(TraceStep {
+            event: .ToolExecution {
+                call_id: "w43_sub_$i", tool_name: "subagent_report", args_json: "{\"agent\":\"worker_$i\"}",
+                raw_output: move log, effects: [], is_error: false, error_signature: .None, reasoning: .None
+            }
+            oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+        })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Verify src/gateway.rs obeys SHARED_HANDLE_INV across all subagent results.", constraints: [], pin: false }
+        oracle_needed_resources: [k_api], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["GATEWAY_SHARED_ANCHOR", "SHARED_HANDLE_INV"])
+    BenchmarkWorkload {
+        id: "W43_MultiAgentSharedHandles", name: "W43: Multi-Agent SharedContext Handles & Compression (8K SLM)",
+        system_prompt: "You coordinate multi-agent payloads cleanly within an 8K SLM window.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W44: Headroom-Style JSON/Log Delta Stream under OpenAI 200K Prefix Caching!
+// Exercises prefix-cache preservation + high-ratio structural compression of bulky JSON API tool dumps.
+priv fn build_w44() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["PRESERVE_OUTLIER_ERR: never drop anomalous latency spikes in JSON telemetry"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1: Analyze telemetry JSON responses and preserve outlier latency anomalies.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for t in 0..8 {
+        let jarr = "["
+        for r in 0..32 {
+            if r > 0 { jarr.push(",") }
+            if t == 1 && r == 19 {
+                jarr.push("{\"id\":$r,\"svc\":\"checkout\",\"status\":\"error\",\"latency_ms\":9842,\"tag\":\"OUTLIER_SPIKE_9842\"}")
+            } else {
+                jarr.push("{\"id\":$r,\"svc\":\"catalog\",\"status\":\"ok\",\"latency_ms\":14}")
+            }
+        }
+        jarr.push("]")
+        steps.push(TraceStep {
+            event: .ToolExecution {
+                call_id: "w44_j_$t", tool_name: "query_metrics", args_json: "{\"batch\":$t}",
+                raw_output: move jarr, effects: [], is_error: t == 1,
+                error_signature: if t == 1 { .Some("OUTLIER_SPIKE_9842") } else { .None },
+                reasoning: .None
+            }
+            oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+        })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Report the exact checkout latency anomaly tag from telemetry.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["OUTLIER_SPIKE_9842", "PRESERVE_OUTLIER_ERR"])
+    BenchmarkWorkload {
+        id: "W44_HeadroomDeltaCacheParity", name: "W44: JSON Outlier Crushing + OpenAI 200K Prefix Cache",
+        system_prompt: "You crush repetitive JSON while preserving anomalies and KV prefix hits.",
+        model: bloodycontext.ModelSpec.openai_200k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 44 benchmark workloads (`W1`–`W44`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -1010,5 +1189,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w38(),
         build_w39(),
         build_w40(),
+        // Frontier 2026 Wave-5 Workloads (W41-W44: DOX Monotonic/Drift, Zero-LLM Learn, SharedContext & Headroom Delta Parity):
+        build_w41(),
+        build_w42(),
+        build_w43(),
+        build_w44(),
     ]
 }

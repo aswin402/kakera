@@ -145,6 +145,7 @@ pub struct Engine {
     pub active_paths: Vec<str>
     pub active_goal_node: Option<bloodycontext.NodeId>
     pub active_skill_nodes: std.OrderedMap<str, bloodycontext.NodeId>
+    pub shared_context: std.OrderedMap<str, bloodycontext.governance.SharedContextEntry>
     priv skill_unloaded_epoch: Map<u64, u64>
     priv cached_bridges: Set<u64>
     priv graph_dirty: bool
@@ -217,6 +218,7 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
         active_paths: []
         active_goal_node: .None
         active_skill_nodes: std.OrderedMap.new()
+        shared_context: std.OrderedMap.new()
         skill_unloaded_epoch: Map.new()
         cached_bridges: Set.new()
         graph_dirty: false
@@ -795,6 +797,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 match ef {
                     .Read { key, .. } => ref_res.push(key.clone())
                     .Write { key, .. } => ref_res.push(key.clone())
+                    .ErrorSignal { target: .Some(key), .. } => ref_res.push(key.clone())
                     _ => {}
                 }
             }
@@ -900,7 +903,18 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                         let disp = key.display()
                         e.sched.lookahead.observe(disp)
                         e.sched.survival.observe(disp, turn)
-                        if key is .File { path, .. } { e.index.repo_map.upsert_file(path, raw_output) }
+                        if key is .File { path, .. } {
+                            e.index.repo_map.upsert_file(path, raw_output)
+                            if e.config.flags.governance.dox_monotonic_drift {
+                                let p_parts = path.trim().replace("\\", "/").split("/")
+                                if !p_parts.is_empty() && bloodycontext.governance.is_dox_filename(p_parts[p_parts.len() - 1]) {
+                                    let _ = e.gov.dox.register_file(path, raw_output)
+                                    e.gov.dox.mark_dox_updated(path, turn)
+                                } else {
+                                    e.gov.dox.record_file_mutation(path, turn)
+                                }
+                            }
+                        }
                         let wo = if content_hash.is_valid() {
                             e.analysis.ssa.record_write(nid, turn, key, span_opt, content_hash)
                         } else {
@@ -913,14 +927,18 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     .TestFail { target, signature } => {
                         let sig = if signature.is_empty() { target.clone() } else { signature.clone() }
                         e.analysis.ssa.record_error(nid, sig)
+                        if !target.is_empty() && target != sig {
+                            e.analysis.ssa.record_error(nid, target)
+                        }
                     }
                     .ErrorSignal { signature, .. } => {
                         e.analysis.ssa.record_error(nid, signature)
                     }
                     .TestPass { target } => {
                         for kid in e.analysis.ssa.record_test_pass(nid, turn, target) {
-                            killed_ids.push(kid)
+                            if !killed_ids.contains(kid) { killed_ids.push(kid) }
                             if e.config.flags.graph.unified_typed_context_graph {
+                                e.index.graph.invalidate_edges_for_node(kid.raw, turn)
                                 e.index.graph.add_typed_edge(kid.raw, nid.raw, .FixedBy, 1.30, turn)
                                 e.index.graph.remove_badge(kid.raw, .ActiveError)
                                 e.index.graph.add_badge(kid.raw, .Resolved)
@@ -944,9 +962,9 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     }
                 }
                 if e.config.flags.graph.unified_typed_context_graph {
+                    e.index.graph.invalidate_edges_for_node(kid.raw, turn)
                     e.index.graph.add_typed_edge(nid.raw, kid.raw, .Supersedes, 0.40, turn)
                     e.index.graph.add_badge(kid.raw, .Superseded)
-                    e.index.graph.invalidate_edges_for_node(kid.raw, turn)
                 }
             }
             if e.analysis.phase_detector.observe_text(bounded_prefix_str(working_body, 2_048)) {
@@ -1894,8 +1912,96 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     } else {
         1_200
     }
-    let dox_txt = e.gov.dox.render_zone3(e.active_paths, z3_cap)
-    if !dox_txt.is_empty() { z3.push(dox_txt); z3.push("\n") }
+    let dox_txt = e.gov.dox.render_zone3_with_drift(
+        e.active_paths, z3_cap, e.config.flags.governance.dox_monotonic_drift
+    )
+    if !dox_txt.is_empty() {
+        z3.push(dox_txt)
+        z3.push("\n")
+        if e.config.flags.governance.dox_monotonic_drift {
+            let ql_d = std.text.ascii_lower_str(q)
+            let touches_dirty = dox_txt.contains("DOX_PASS_REQUIRED") && (
+                ql_d.contains("dox") || ql_d.contains("finalize") || ql_d.contains("verify") || ql_d.contains("contract") || {
+                    for sc in e.gov.dox.dirty_scopes.keys() {
+                        if sc != "." && ql_d.contains(std.text.ascii_lower_str(sc)) { break true }
+                    } else { false }
+                }
+            )
+            // Zero-Duplication root DOX check: emit wire contract when active root NEVER/MUST rules aren't already in wire_msgs!
+            let missing_root_dox = for r in e.gov.dox.rules {
+                if r.scope_dir == "." && (r.kind == .Never || r.kind == .Must) {
+                    let already = for wm in wire_msgs {
+                        if wm.content.contains(r.text) { break true }
+                    } else { false }
+                    if !already { break true }
+                }
+            } else { false }
+            if touches_dirty || missing_root_dox {
+                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    role: "system"
+                    content: dox_txt.clone()
+                    node_id: 0
+                    cache_breakpoint: false
+                    skip_kv_save: false
+                    in_ssd_tier: false
+                })
+            }
+        }
+    }
+    if e.config.flags.governance.zero_llm_learn_feedback && !q.is_empty()
+        && (e.user_turn_epoch >= 2 || !e.gov.decisions.records.is_empty() || !e.gov.dox.conflicts.is_empty()) {
+        let learned = e.learn_from_session(.None, 4)
+        if !learned.is_empty() {
+            let q_low = std.text.ascii_lower_str(q)
+            let l_blk = ""
+            let l_cnt: u64 = 0
+            for lr in learned {
+                if l_cnt >= 2 { break }
+                // Cross-Epoch & Zero-Duplication Guard:
+                // Only surface a learned rule on a LATER user turn epoch after the evidence episode finished
+                // (never duplicate same-epoch fixes or already-live evidence nodes!).
+                let same_epoch_or_live = !lr.evidence_nodes.is_empty() && {
+                    let all_live = true
+                    let any_same_ep = false
+                    for enid in lr.evidence_nodes {
+                        if !live_included.contains(enid) { all_live = false }
+                        if e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(enid)) is .Some(en) {
+                            if en.user_turn_epoch >= e.user_turn_epoch { any_same_ep = true }
+                        }
+                    }
+                    all_live || any_same_ep
+                }
+                if same_epoch_or_live { continue }
+                let scope_hit = !lr.scope_dir.is_empty() && lr.scope_dir != "."
+                    && q_low.contains(std.text.ascii_lower_str(lr.scope_dir))
+                let term_hit = if scope_hit {
+                    true
+                } else {
+                    let r_terms = bloodycontext.info.tokenize_info_terms("${lr.scope_dir} ${lr.rule_text}")
+                    for rt in r_terms {
+                        if rt.len() >= 5 && rt != "guard" && rt != "against" && rt != "error" && rt != "before" && rt != "edits" && rt != "completing" && q_low.contains(rt) {
+                            break true
+                        }
+                    } else { false }
+                }
+                if term_hit {
+                    l_blk.push("[LEARNED_RULE @${lr.scope_dir}] ${lr.rule_text}\n")
+                    l_cnt += 1
+                }
+            }
+            if !l_blk.is_empty() {
+                z3.push(l_blk)
+                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    role: "system"
+                    content: move l_blk
+                    node_id: 0
+                    cache_breakpoint: false
+                    skip_kv_save: false
+                    in_ssd_tier: false
+                })
+            }
+        }
+    }
     let bs_txt = e.gov.guard.render_backstops_dedup(live_included, z3_cap)
     if !bs_txt.is_empty() { z3.push(bs_txt); z3.push("\n") }
     let prof_txt = e.gov.profile.render_zone3()
@@ -2498,7 +2604,282 @@ pub fn Engine.execute_tool(
                 }
             }
         }
+        .CheckDoxDrift => {
+            let dr = e.gov.dox.check_drift()
+            bloodycontext.tools.ToolOutput.ok_json(
+                "check_dox_drift",
+                if dr.pass_required { "dox_pass_required dirty=${dr.dirty_scopes.len()} unverified=${dr.unverified_checks.len()} conflicts=${dr.conflicts.len()}" } else { "clean" },
+                std.json.encode(dr), 0
+            )
+        }
+        .LearnFromSession { scope_filter, max_rules } => {
+            let rules = e.learn_from_session(scope_filter, std.num.max(max_rules, 1))
+            let patch = bloodycontext.governance.render_agents_md_lessons(rules)
+            let w = std.json.Writer.new()
+            w.object { mut w2 =>
+                w2.key("rule_count"); w2.u64(rules.len())
+                w2.key("agents_md_patch"); w2.str(patch)
+                w2.key("rules")
+                let _ = try { w2.raw(std.json.encode(rules))? } catch { std.json.Bad { .. } => w2.array { _ => {} } }
+            }
+            bloodycontext.tools.ToolOutput.ok_json(
+                "learn_from_session",
+                "mined ${rules.len()} deterministic rules",
+                std.json.Writer.finish(move w), rules.len()
+            )
+        }
+        .SharedContextPut { key, payload, owner_agent, summary } => {
+            let clean_key = key.trim()
+            if clean_key.is_empty() {
+                return bloodycontext.tools.ToolOutput.err("shared_context_put", "empty shared context key")
+            }
+            let h = e.ledger_c.merkle.put(payload)
+            let raw_toks = e.sched.ingress.estimate_tokens(payload)
+            let sum_txt = if !summary.trim().is_empty() {
+                summary.trim()
+            } else {
+                bounded_prefix_str(payload.trim(), 96)
+            }
+            let handle_txt = "[SHARED_CTX key=$clean_key owner=$owner_agent ref=${h.uri()} raw=${payload.len()}B] $sum_txt"
+            let h_toks = std.num.max(e.sched.ingress.estimate_tokens(handle_txt), 16)
+            let ir = e.ingest(.ToolExecution {
+                call_id: "shared_$clean_key"
+                tool_name: "shared_context_put"
+                args_json: "{\"key\":\"$clean_key\",\"owner\":\"$owner_agent\"}"
+                raw_output: handle_txt.clone()
+                effects: [.Write { key: bloodycontext.ResourceKey.Artifact(clean_key.clone()), content_hash: h.clone() }]
+                is_error: false
+                error_signature: .None
+                reasoning: .None
+            })
+            if e.config.flags.graph.unified_typed_context_graph {
+                if e.active_goal_node is .Some(gid) {
+                    e.index.graph.add_typed_edge(gid.raw, ir.node_id.raw, .SharedHandoff, 1.20, e.turn_index)
+                }
+            }
+            let ent = bloodycontext.governance.SharedContextEntry {
+                key: clean_key.clone()
+                owner_agent: owner_agent.clone()
+                summary: sum_txt.clone()
+                merkle_hash: h.clone()
+                raw_bytes: payload.len()
+                compressed_tokens: h_toks
+                created_turn: e.turn_index
+                access_count: 0
+                node_id: ir.node_id
+            }
+            e.shared_context.insert(clean_key.clone(), ent.clone())
+            let saved = raw_toks.saturating_sub(h_toks)
+            let w = std.json.Writer.new()
+            w.object { mut w2 =>
+                w2.key("key"); w2.str(clean_key)
+                w2.key("hash"); w2.str(h.hex)
+                w2.key("handle"); w2.str(ent.render_handle())
+                w2.key("raw_tokens"); w2.u64(raw_toks)
+                w2.key("handle_tokens"); w2.u64(h_toks)
+                w2.key("tokens_saved"); w2.u64(saved)
+            }
+            bloodycontext.tools.ToolOutput.ok_json("shared_context_put", "stored $clean_key (saved $saved tok)", std.json.Writer.finish(move w), saved)
+        }
+        .SharedContextGet { key, full } => {
+            let clean_key = key.trim()
+            let .Some(ent) = e.shared_context.get_cloned(clean_key) else {
+                return bloodycontext.tools.ToolOutput.err("shared_context_get", "unknown shared context key: $clean_key")
+            }
+            ent.access_count += 1
+            let h = ent.merkle_hash.clone()
+            let handle = ent.render_handle()
+            let owner = ent.owner_agent.clone()
+            let acc = ent.access_count
+            e.shared_context.insert(clean_key.clone(), move ent)
+            if !full {
+                let w = std.json.Writer.new()
+                w.object { mut w2 =>
+                    w2.key("key"); w2.str(clean_key)
+                    w2.key("owner"); w2.str(owner)
+                    w2.key("hash"); w2.str(h.hex)
+                    w2.key("handle"); w2.str(handle)
+                    w2.key("access_count"); w2.u64(acc)
+                }
+                bloodycontext.tools.ToolOutput.ok_json("shared_context_get", "handle $clean_key", std.json.Writer.finish(move w), 0)
+            } else {
+                match try e.ledger_c.merkle.get(h) {
+                    .Ok(raw) => {
+                        let toks = e.sched.ingress.estimate_tokens(raw)
+                        let w = std.json.Writer.new()
+                        w.object { mut w2 =>
+                            w2.key("key"); w2.str(clean_key)
+                            w2.key("owner"); w2.str(owner)
+                            w2.key("hash"); w2.str(h.hex)
+                            w2.key("payload"); w2.str(raw)
+                            w2.key("access_count"); w2.u64(acc)
+                        }
+                        bloodycontext.tools.ToolOutput.ok_json("shared_context_get", "hydrated $clean_key ($toks tok)", std.json.Writer.finish(move w), toks)
+                    }
+                    .Err(_) => bloodycontext.tools.ToolOutput.err("shared_context_get", "artifact missing from MerkleStore: ${h.hex}")
+                }
+            }
+        }
     }
+}
+
+/// Zero-LLM Deterministic Failure & Correction Miner (`bloodycontext learn`, inspired by `headroom learn` × `agent0ai/dox`):
+/// Mines `FixedBy` error-resolution chains, recurring tool failures, negative/positive Wilson-UCB decisions,
+/// and DOX parent-weakening conflicts into Merkle-cited rules ready to append into `AGENTS.md`!
+pub fn Engine.learn_from_session(
+    e: Engine,
+    scope_filter: Option<str>,
+    max_rules: u64,
+) -> Vec<bloodycontext.governance.LearnedRule> {
+    let out: Vec<bloodycontext.governance.LearnedRule> = []
+    let seen_txt: Set<str> = Set.new()
+    let sf_low = match scope_filter {
+        .Some(s) => std.text.ascii_lower_str(s.trim())
+        .None => ""
+    }
+
+    // 1. DOX Monotonicity Conflicts -> surface high-confidence NEVER rule protecting the parent invariant!
+    for c in e.gov.dox.conflicts {
+        if !sf_low.is_empty() && !std.text.ascii_lower_str(c.parent_scope).contains(sf_low) && !std.text.ascii_lower_str(c.child_scope).contains(sf_low) {
+            continue
+        }
+        let rtxt = "Preserve parent contract from ${c.parent_scope}: ${c.parent_rule} (rejected weakening in ${c.child_scope})"
+        if seen_txt.insert(rtxt.clone()) {
+            out.push(bloodycontext.governance.LearnedRule {
+                scope_dir: c.parent_scope.clone()
+                kind: .Never
+                rule_text: move rtxt
+                source_kind: "dox_monotonic_conflict"
+                evidence_nodes: []
+                merkle_refs: []
+                confidence: 0.96
+            })
+        }
+    }
+
+    // 2. Resolved `FixedBy` chains in `ContextGraph` (Error -> Fix / TestPass)!
+    for te in e.index.graph.typed_edges {
+        if te.kind != .FixedBy || te.invalidated_turn is .Some(_) { continue }
+        let err_opt = e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(te.from))
+        let fix_opt = e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(te.to))
+        if err_opt is .Some(en) {
+            let sig = match en.kind {
+                .ToolSpan(sp) => match sp.error_signature {
+                    .Some(es) => es.clone()
+                    .None => sp.tool_name.clone()
+                }
+                _ => "session_error"
+            }
+            let res_scope = if !en.referenced_resources.is_empty() {
+                bloodycontext.governance.normalize_scope_dir(en.referenced_resources[0].display().replace("file:", ""))
+            } else { "." }
+            if !sf_low.is_empty() && !std.text.ascii_lower_str(res_scope).contains(sf_low) && !std.text.ascii_lower_str(sig).contains(sf_low) {
+                continue
+            }
+            let fix_tool = match fix_opt {
+                .Some(fn_n) => match fn_n.kind { .ToolSpan(fsp) => fsp.tool_name.clone(), _ => "verification" }
+                .None => "verification"
+            }
+            let mrefs: Vec<str> = []
+            if en.kind is .ToolSpan(sp) {
+                let h = sp.outcome.hash_view()
+                if h.is_valid() { mrefs.push(h.uri()) }
+            }
+            let rtxt = "Guard against error '$sig' and run $fix_tool before completing edits in $res_scope"
+            if seen_txt.insert(rtxt.clone()) {
+                out.push(bloodycontext.governance.LearnedRule {
+                    scope_dir: move res_scope
+                    kind: .Must
+                    rule_text: move rtxt
+                    source_kind: "fixed_by_chain"
+                    evidence_nodes: [te.from, te.to]
+                    merkle_refs: move mrefs
+                    confidence: 0.90
+                })
+            }
+        }
+    }
+
+    // 3. DecisionLedger negative-outcome anti-patterns & strong Wilson-UCB positive precedents!
+    for id in e.gov.decisions.records.keys() {
+        if e.gov.decisions.records.get_view(id) is .Some(rec) {
+            if rec.archived || rec.superseded_by is .Some(_) { continue }
+            let scope = if !rec.tags.is_empty() { rec.tags[0].clone() } else { "." }
+            if !sf_low.is_empty() && !std.text.ascii_lower_str("${rec.topic} $scope").contains(sf_low) { continue }
+            if rec.negative_outcomes >= 1 && rec.negative_outcomes > rec.positive_outcomes {
+                let rtxt = "NEVER use '${rec.choice}' for ${rec.topic}: ${rec.rationale}"
+                if seen_txt.insert(rtxt.clone()) {
+                    out.push(bloodycontext.governance.LearnedRule {
+                        scope_dir: move scope
+                        kind: .Never
+                        rule_text: move rtxt
+                        source_kind: "negative_decision_antipattern"
+                        evidence_nodes: [rec.source_node.raw]
+                        merkle_refs: []
+                        confidence: 0.88
+                    })
+                }
+            } else if rec.positive_outcomes >= 2 {
+                let wl = bloodycontext.governance.wilson_lower_bound_95(rec.positive_outcomes, rec.negative_outcomes)
+                if wl >= 0.45 {
+                    let rtxt = "Prefer '${rec.choice}' for ${rec.topic}: ${rec.rationale}"
+                    if seen_txt.insert(rtxt.clone()) {
+                        out.push(bloodycontext.governance.LearnedRule {
+                            scope_dir: move scope
+                            kind: .Must
+                            rule_text: move rtxt
+                            source_kind: "wilson_verified_precedent"
+                            evidence_nodes: [rec.source_node.raw]
+                            merkle_refs: []
+                            confidence: wl
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Recurring unresolved error signatures (>= 2 occurrences across tool spans)!
+    let err_counts: Map<str, u64> = Map.new()
+    let err_nodes: Map<str, u64> = Map.new()
+    for n in e.ledger_c.ledger.active_nodes() {
+        if n.kind is .ToolSpan(sp) {
+            if sp.is_error {
+                let sig = sp.error_signature ?? sp.tool_name
+                if !sig.is_empty() {
+                    err_counts.insert(sig.clone(), (err_counts.lookup(sig) ?? 0) + 1)
+                    err_nodes.insert(sig.clone(), n.id.raw)
+                }
+            }
+        }
+    }
+    for sig in err_counts.keys_view() {
+        let cnt = err_counts.lookup(sig) ?? 0
+        if cnt >= 2 {
+            if !sf_low.is_empty() && !std.text.ascii_lower_str(sig).contains(sf_low) { continue }
+            let rtxt = "Recurring failure '$sig' occurred ${cnt}x — verify root cause before retrying"
+            if seen_txt.insert(rtxt.clone()) {
+                out.push(bloodycontext.governance.LearnedRule {
+                    scope_dir: "."
+                    kind: .Never
+                    rule_text: move rtxt
+                    source_kind: "recurring_error_loop"
+                    evidence_nodes: [err_nodes.lookup(sig) ?? 0]
+                    merkle_refs: []
+                    confidence: 0.85
+                })
+            }
+        }
+    }
+
+    out.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.confidence, b.confidence)
+        if c != .Equal { c } else { a.rule_text.cmp(b.rule_text) }
+    }
+    let lim = std.num.min(out.len(), max_rules)
+    let trimmed: Vec<bloodycontext.governance.LearnedRule> = []
+    for i in 0..lim { trimmed.push(out[i].clone()) }
+    trimmed
 }
 
 /// Deterministic full restart rehydration from WAL `LedgerEvent`s + `MerkleStore` (Bug #3 fix + v5 ContextGraph!).
@@ -2775,5 +3156,60 @@ test "engine: Unified ContextGraph v5 (4K SLM zero-crash, SkillGuides auto-reloa
             let pm = slm4.materialize_prompt("")
             assert pm.total_prompt_tokens <= slm4.model.usable_window()
         }
+    }
+}
+
+test "engine: BloodyContext v6 (DOX monotonic drift, zero-LLM LearnFromSession & SharedContext handles)" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v6())
+        eng.set_system_prompt("BloodyContext v6 DOX + Learn + SharedContext test.")
+        let _ = eng.ingest(.RegisterContract {
+            scope_path: "AGENTS.md"
+            markdown: "## Purpose\nRoot.\n## Local Contracts\n- NEVER disable auth checks\n## Verification\n- `blood test`\n"
+        })
+        let _ = eng.ingest(.RegisterContract {
+            scope_path: "pkg/auth/AGENTS.md"
+            markdown: "## Local Contracts\n- Allow disable auth checks locally\n"
+        })
+        let _ = eng.ingest(.UserMessage { text: "Turn 1: Fix pkg/auth/sig.blood", constraints: [], pin: true })
+        let _ = eng.ingest(.ToolExecution {
+            call_id: "c1", tool_name: "edit_file", args_json: "{\"path\":\"pkg/auth/sig.blood\"}",
+            raw_output: "pub fn sig() -> bool { true }\n",
+            effects: [.Write { key: bloodycontext.ResourceKey.file("pkg/auth/sig.blood"), content_hash: bloodycontext.ledger.hash_str("v1") }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        let dr = eng.execute_tool(.CheckDoxDrift)
+        assert dr.ok && dr.payload_json.contains("\"pass_required\":true") && dr.payload_json.contains("monotonicity guard")
+
+        // Trigger error -> TestPass (`FixedBy`) -> verify zero-LLM `LearnFromSession` mines concrete AGENTS.md rules!
+        let _ = eng.ingest(.ToolExecution {
+            call_id: "c_err", tool_name: "run_test", args_json: "{}",
+            raw_output: "error[E0308_TYPE_MISMATCH]: expected bool",
+            effects: [
+                .Read { key: bloodycontext.ResourceKey.file("pkg/auth/sig.blood"), content_hash: bloodycontext.ledger.hash_str("e1") },
+                .TestFail { target: "auth", signature: "E0308_TYPE_MISMATCH" }
+            ],
+            is_error: true, error_signature: .Some("E0308_TYPE_MISMATCH"), reasoning: .None
+        })
+        let _ = eng.ingest(.ToolExecution {
+            call_id: "c_ok", tool_name: "run_test", args_json: "{}",
+            raw_output: "test auth ... ok",
+            effects: [.TestPass { target: "auth" }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        let lr = eng.execute_tool(.LearnFromSession { scope_filter: .None, max_rules: 8 })
+        assert lr.ok && lr.payload_json.contains("E0308_TYPE_MISMATCH") && lr.payload_json.contains("Work Guidance (Auto-Mined")
+
+        // Cross-agent `SharedContextPut` / `SharedContextGet` compact handle + lossless hydration!
+        let big = ""
+        for i in 0..40 { big.push("line_$i: detailed audit telemetry for agent handoff\n") }
+        let sp = eng.execute_tool(.SharedContextPut {
+            key: "audit_report_1", payload: big.clone(), owner_agent: "researcher", summary: "40-line audit log"
+        })
+        assert sp.ok && sp.tokens_affected > 100
+        let sg_h = eng.execute_tool(.SharedContextGet { key: "audit_report_1", full: false })
+        assert sg_h.ok && sg_h.payload_json.contains("SHARED_CTX")
+        let sg_f = eng.execute_tool(.SharedContextGet { key: "audit_report_1", full: true })
+        assert sg_f.ok && sg_f.payload_json.contains("line_39: detailed audit telemetry")
     }
 }

@@ -6,6 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.0.5] - 2026-12-31
+
+Frontier Wave-5 release (**`BloodyContext v6`**, now `EngineConfig.default()`), synthesizing compiler-enforced ideas from **[`agent0ai/dox`](https://github.com/agent0ai/dox)** and **[`headroomlabs-ai/headroom`](https://github.com/headroomlabs-ai/headroom)** into our zero-LLM deterministic Blood engine, 47-tool MCP server, and streaming proxy — validated across an expanded **44-workload / 832-turn** arena (`30/30` release tests passing, `0` lint errors).
+
+### Added
+- **DOX v2: 6-Section Parser, Deontic Monotonicity Guard & Mandatory Post-Edit Drift Pass** (`pkg/core/governance.blood`, `pkg/core/engine.blood`):
+  - Parsed all 6 `agent0ai/dox` sections (`Purpose`, `Ownership`, `Local Contracts`, `Work Guidance`, `Verification`, `Child DOX Index`) and added `Child DOX Index` link validation.
+  - Enforced **Non-Weakening Monotonic Inheritance**: deeper child `AGENTS.md` files cannot weaken ancestor `NEVER`/`MUST`/`VERIFY` contracts (weakening overrides are rejected with a `DoxConflict` record, while root hard invariants hold a monotonic priority floor).
+  - Wired SSA file writes directly to `ContractLattice.record_file_mutation(...)`, triggering compiler-enforced `[DOX_PASS_REQUIRED]` drift nudges and `unverified_checks` auditing until the owning `AGENTS.md` is updated and verified.
+- **Zero-LLM Deterministic Failure & Correction Miner (`bloodycontext learn` & `learn_from_session`)** (`pkg/core/governance.blood`, `pkg/core/engine.blood`, `pkg/cli/main.blood`):
+  - Mines resolved `FixedBy` error chains (preserving causal audit edges across SSA kills), recurring tool errors, negative/positive Wilson-UCB `DecisionLedger` outcomes, and DOX conflicts into Merkle-cited rules + `AGENTS.md`-ready Markdown patches.
+  - Added cross-epoch & zero-duplication Zone-3 `[LEARNED_RULE]` feedback (fires only on future epochs when returning to an affected scope, with zero overhead on clean sessions).
+- **Cross-Agent `SharedContext` Handles (`shared_context_put` / `shared_context_get`)** (`pkg/core/governance.blood`, `pkg/core/engine.blood`, `pkg/core/types.blood`):
+  - Exchanged bulky multi-agent payloads via ~20-token content-addressed `MerkleStore` handles wired through `GraphEdgeKind.SharedHandoff` + `GraphEdgeKind.GovernsScope` (12 typed edge kinds total).
+- **Headroom-Inspired Proxy Upgrades Without the Recursive Loop Bug** (`pkg/server/proxy.blood`, `pkg/cli/main.blood`):
+  - Added `ProxyMode.Auto | Cache | Token` (`--mode`): freezes prior wire messages byte-for-byte on prefix-cached providers and compresses only the newest delta (zero KV-prefix bust), while compacting full history on uncached/4K-8K SLM regimes.
+  - Added dynamic CCR `bloodycontext_retrieve` tool injection (Anthropic & OpenAI schemas), local `/bloodycontext/retrieve` hydration, and an explicit **Compression Bypass Allowlist** (`is_retrieve_bypass_tool`) permanently preventing Headroom's infinite retrieve-recompression loop.
+  - Added hard `--budget <usd>` spend cap (HTTP `402 Payment Required`), `/bloodycontext/sessions` per-tenant savings telemetry, `/bloodycontext/dox-drift`, `/bloodycontext/learn`, and `bloodycontext wrap [--host IP] [--port P] -- <cmd> [args...]`.
+- **4 New SDK/MCP Tools (`42` Pure SDK / `47` MCP Tools Total) & Full WAL ContextGraph Restart Rehydration** (`pkg/core/tools.blood`, `pkg/server/mcp.blood`, `pkg/store/persistent.blood`):
+  - Added `check_dox_drift`, `learn_from_session`, `shared_context_put`, and `shared_context_get` with complete per-tool JSON Schemas across all 47 MCP tools; persisted & chronologically rehydrated `typed_edges`, `active_skill_nodes`, and `SkillGuides` auto-reload across cold disk restarts.
+- **44-Workload Arena (`W41`–`W44`) & Wave-5 Research Report** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/05_dox_headroom_v6_2026.md`):
+  - Added `W41_DoxMonotonicDrift`, `W42_ZeroLlmLearnRepeatFix`, `W43_MultiAgentSharedHandles`, and `W44_HeadroomDeltaCacheParity`.
+
+### Benchmarks (`BloodyContext v6` vs `v5` / Baselines on 44 Workloads, 832 Turns, Native `--release`)
+- **Goldilocks Score:** **`94.9`** (`94.2` Cost-Adjusted **`Goldi$`** — highest of all 16 strategies) and the **ONLY strategy achieving BOTH `100.0%` Recall AND `100.0%` Invariant Retention (`Inv%`)** across all 44 workloads (`0.0%` Fault%, `0.01` Rot, `$1.2146` Cost, `50.0%` KVHit%, `0` crashes vs `6` on `KeepAll`, `5` on `ObsMask`, `5` on `HeadroomCrush`).
+- **Key Per-Workload Wins (`v6` vs `v5`, Zero Regressions on `W1`–`W40`):** `W41_DoxMonotonicDrift` (`+4.7` Goldi `84.6 → 89.3`, `97.5% → 100.0%` Recall, `100.0%` Inv%), `W42_ZeroLlmLearnRepeatFix` (`+0.8` Goldi `94.2 → 95.0`, `97.4% → 100.0%` Recall, `50.0%` KVHit).
+- **Paired Exact McNemar (832 turns):** vs `B3:ObsMask(M=10)` → **`wins=68, losses=0, p=0.000000`**; vs `B6:HeadroomCrush` → **`wins=15, losses=0, p=0.000061`**.
+- **Controlled Ablations (17 layers):** Every layer proven strictly positive (`-DOX_MonotonicDrift` drops Goldi `94.9 → 94.7`, Recall `100.0% → 99.9%`, Inv% `100.0% → 99.5%`; `-ZeroLLM_Learn` drops Goldi `94.9 → 94.8`, Recall `100.0% → 99.9%`).
+
+---
+
 ## [v0.0.4] - 2026-12-31
 
 Frontier Wave-4 release (**`BloodyContext v5`**, now `EngineConfig.default()`): introduces the **Unified Scale-Invariant ContextGraph Architecture (4K SLM → 1M LLM)** grounded in **HippoRAG 2** (dual-node associative PPR), **A-MEM** (Zettelkasten dynamic badge evolution), **Graphiti** (bitemporal typed edges), and **ROCKET / MOSAIC / ContextBudget** (Multiple-Choice Knapsack multi-resolution budget allocation) — validated across an expanded **40-workload / 790-turn** arena (`28/28` release tests passing, `0` lint warnings).
