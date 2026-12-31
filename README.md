@@ -66,6 +66,18 @@
 
 ### Human Quick Start (30 Seconds)
 
+**One-command install & coding-agent setup** *(builds the native binary, installs `~/.local/bin/bloodycontext`, installs `SKILL.md`, configures PATH, wires detected coding agents via `setup`, and verifies live MCP health via `doctor`)*:
+
+```sh
+# From anywhere (add --install-blood to auto-install SHA-256-verified Blood 0.0.24 if missing)
+curl -fsSL https://raw.githubusercontent.com/aswin402/bloodycontext/main/install.sh | sh
+
+# Or from a local clone (preview first with --dry-run, remove cleanly with --uninstall)
+./install.sh
+```
+
+**Manual build, verification & benchmark run from source:**
+
 ```sh
 # 1. Verify, lint (0 warnings), and run all 38 release tests
 blood --db .blood_db check --all-errors \
@@ -76,11 +88,11 @@ blood --db .blood_db check --all-errors \
 cd pkg/cli && blood --db ../../.blood_db build -o ../../target/bloodycontext && cd ../..
 
 # 3. Run the 66-workload benchmark arena (4K SLM -> 1M LLM) & 32-layer ablations
-./target/bloodycontext bench && ./target/bloodycontext ablate
+bloodycontext bench && bloodycontext ablate
 
 # 4. Evaluate real external LoCoMo / LongMemEval / JSONL traces & check MCP health
-./target/bloodycontext eval --trace ./my_locomo.json --format auto --model slm-8k
-./target/bloodycontext doctor --bin ./target/bloodycontext
+bloodycontext eval --trace ./my_locomo.json --format auto --model slm-8k
+bloodycontext doctor
 ```
 
 **Import `bloodycontext` directly into your own Blood project (`package.blood`):**

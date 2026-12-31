@@ -26,6 +26,20 @@ priv fn has_flag(args: [str], flag: str) -> bool {
     false
 }
 
+priv fn resolve_default_bin(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("BLOODYCONTEXT_BIN") is .Some(env_bin) {
+        if !env_bin.trim().is_empty() { return env_bin.trim().clone() }
+    }
+    let installed = std.path.join(home, ".local/bin/bloodycontext")
+    if (try std.sys.Fs.exists(installed)).ok() ?? false {
+        return installed
+    }
+    if (try std.sys.Fs.exists("./target/bloodycontext")).ok() ?? false {
+        return "./target/bloodycontext"
+    }
+    "bloodycontext"
+}
+
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
 bloodycontext 0.0.9 — Native Blood 0.0.24 Unified ContextGraph v10 Compiler (4K SLM -> 1M LLM)
@@ -77,6 +91,10 @@ pub fn main() -> u8 {
                 return 0
             }
             let cmd = args[0]
+            if cmd == "--version" || cmd == "-V" || cmd == "version" {
+                std.sys.Stdio.write_out("bloodycontext 0.0.9\n")?
+                return 0
+            }
             match cmd {
                 "bench" => {
                     let (_, rep) = bloodycontext.bench.run_full_benchmark_suite()
@@ -141,8 +159,9 @@ pub fn main() -> u8 {
                 }
                 "hook" => {
                     let hook_kind = if args.len() > 1 && !args[1].starts_with("--") { args[1] } else { "post-tool-use" }
+                    let home = std.sys.Env.var("HOME") ?? "."
                     let model = find_flag_value(args, "--model", "anthropic-200k")
-                    let bin = find_flag_value(args, "--bin", "bloodycontext")
+                    let bin = find_flag_value(args, "--bin", resolve_default_bin(home))
                     let raw_in = std.sys.Stdio.read_all_bytes(4_194_304)?.to_str()?
                     let out_json = match hook_kind {
                         "pre-tool-use" => bloodycontext.server.process_pre_tool_use_hook(raw_in, bin)
@@ -153,7 +172,8 @@ pub fn main() -> u8 {
                 }
                 "setup" => {
                     let home = std.sys.Env.var("HOME") ?? "."
-                    let bin = find_flag_value(args, "--bin", "bloodycontext")
+                    let def_bin = resolve_default_bin(home)
+                    let bin = find_flag_value(args, "--bin", def_bin)
                     let dry = has_flag(args, "--dry-run")
                     let rep = bloodycontext.server.setup_harnesses(home, bin, dry)
                     let out = std.json.encode(rep)
@@ -167,7 +187,8 @@ pub fn main() -> u8 {
                 }
                 "doctor" => {
                     let home = std.sys.Env.var("HOME") ?? "."
-                    let bin = find_flag_value(args, "--bin", "./target/bloodycontext")
+                    let def_bin = resolve_default_bin(home)
+                    let bin = find_flag_value(args, "--bin", def_bin)
                     let rep = bloodycontext.server.run_doctor(home, bin)
                     std.sys.Stdio.write_out(bloodycontext.server.format_doctor_report(rep))?
                     if !rep.mcp_ok { return 1 }
