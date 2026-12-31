@@ -106,4 +106,6 @@ pub enum ToolCall {
     RecallMemoryBank { query: str, top_k: u64 }
     BeginSubtask { subtask_id: str, goal: str }
     FinishSubtask { subtask_id: str, outcome: str, keep_resources: Vec<str> }
+    QueryProjectGraph { query: str, active_paths: Vec<str>, top_k: u64 }
+    SyncCodeRipple { target_path: str, symbol: Option<str>, caller_paths: Vec<str>, test_paths: Vec<str> }
 }

@@ -526,6 +526,7 @@ pub enum GraphEdgeKind {
     ImplementsSpec
     TemporalNext
     MentionsEntity
+    CodeRipple
 }
 
 pub fn GraphEdgeKind.tag(k: GraphEdgeKind) -> str {
@@ -545,6 +546,7 @@ pub fn GraphEdgeKind.tag(k: GraphEdgeKind) -> str {
         .ImplementsSpec => "IMPLEMENTS_SPEC"
         .TemporalNext => "TEMPORAL_NEXT"
         .MentionsEntity => "MENTIONS_ENTITY"
+        .CodeRipple => "CODE_RIPPLE"
     }
 }
 
@@ -1559,6 +1561,12 @@ pub enum TurnEvent {
     }
     LoadMemoryBank {
         items: Vec<EpisodicMemoryItem>
+    }
+    SyncCodeRipple {
+        target_path: str
+        symbol: Option<str>
+        caller_paths: Vec<str>
+        test_paths: Vec<str>
     }
 }
 

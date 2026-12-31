@@ -28,18 +28,20 @@ pub fn McpConfig.default() -> McpConfig {
 pub struct McpServer {
     pub config: McpConfig
     pub pool: bloodycontext.cache.PureLruPool<bloodycontext.engine.Engine>
+    pub code_cache: bloodycontext.store.CodeGraphCache
     pub requests_handled: u64
 }
 
 pub fn McpServer.new(config: McpConfig) -> McpServer {
     McpServer {
         pool: bloodycontext.cache.PureLruPool.new(std.num.max(config.max_namespaces, 1))
+        code_cache: bloodycontext.store.CodeGraphCache.new(config.workspace_root)
         config: config.clone()
         requests_handled: 0
     }
 }
 
-/// Complete catalog of all 55 MCP tools (suffixes appended to `config.tool_prefix`).
+/// Complete catalog of all 64 MCP tools (suffixes appended to `config.tool_prefix`).
 pub fn mcp_tool_specs() -> Vec<(str, str)> {
     [
         ("fetch_artifact", "Losslessly fetch full or line-ranged artifact content by 64-hex SHA-256 hash"),
@@ -93,6 +95,8 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("query_temporal_timeline", "Graphiti bi-temporal declarative fact history (active valid facts or full supersession lineage)"),
         ("consolidate_memory", "Run zero-LLM sleep-time consolidation into cross-session episodic MemoryBank (Letta + ACE + SWE-ContextBench)"),
         ("recall_memory_bank", "Recall top-K cross-session fix recipes, decisions, facts, and observations with SE concept expansion"),
+        ("query_project_graph", "Query the cross-session Project ContextGraph (multi-hop linked episodes, CodeRipple & SharedEntity edges, canonical entities)"),
+        ("fuse_code_ripple", "Incrementally refresh the cached static CodeGraph for a file/symbol and fuse 1-hop callers & covering tests into ContextGraph + MemoryBank"),
         ("begin_subtask", "Open a scoped sub-trajectory Context-Folding frame (isolates messy exploration from outer KV prefix)"),
         ("finish_subtask", "Atomically fold a completed subtask into one dense Observation block while preserving kept artifacts"),
         ("read_slice", "O(match) symlink-safe confined file read returning only target line range or exact symbol body"),
@@ -494,6 +498,37 @@ priv fn dispatch_mcp_tool(
             query: json_get_str(args, "query", "")
             top_k: json_get_u64(args, "top_k", 5)
         })
+        "query_project_graph" => eng.execute_tool(.QueryProjectGraph {
+            query: json_get_str(args, "query", "")
+            active_paths: json_get_str_list(args, "active_paths")
+            top_k: json_get_u64(args, "top_k", 5)
+        })
+        "fuse_code_ripple" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let rel = json_get_str(args, "path", "")
+            let sym_s = json_get_str(args, "symbol_name", "")
+            let sym_opt: Option<str> = if sym_s.is_empty() { .None } else { .Some(sym_s) }
+            let hops = json_get_u64(args, "max_hops", 2)
+            try {
+                let rep = srv.code_cache.impact_ripple(jail, rel, sym_opt.clone(), hops)?
+                let callers: Vec<str> = []
+                for imp in rep.impacted_files {
+                    if !imp.is_test && callers.len() < 16 { callers.push(imp.rel_path.clone()) }
+                }
+                let sync_res = eng.ingest(.SyncCodeRipple {
+                    target_path: rep.target_path.clone()
+                    symbol: sym_opt
+                    caller_paths: move callers
+                    test_paths: rep.affected_tests.clone()
+                })
+                let summary = "fused ${sync_res.ssa_kills} links (${rep.impacted_files.len()} impacted, cache_hits=${rep.cache_hits}, reparsed=${rep.files_reparsed})"
+                bloodycontext.tools.ToolOutput.ok_json("fuse_code_ripple", summary, std.json.encode(rep), sync_res.ssa_kills)
+            } catch {
+                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("fuse_code_ripple", "I/O error scanning workspace")
+                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("fuse_code_ripple", msg)
+                e => bloodycontext.tools.ToolOutput.err("fuse_code_ripple", std.text.show(e))
+            }
+        }
         "begin_subtask" => eng.execute_tool(.BeginSubtask {
             subtask_id: json_get_str(args, "subtask_id", "subtask_${eng.turn_index}")
             goal: json_get_str(args, "goal", "")
@@ -553,6 +588,20 @@ priv fn dispatch_mcp_tool(
                         effects: [.Write { key: bloodycontext.ResourceKey.file(res.rel_path), content_hash: move h }]
                         is_error: false, error_signature: .None, reasoning: .None
                     })
+                    // Automatically refresh incremental CodeGraph & fuse 1-hop callers/tests into ContextGraph + MemoryBank!
+                    let rip_opt: Option<bloodycontext.store.ImpactRippleReport> = try { srv.code_cache.impact_ripple(jail, res.rel_path, .None, 2)? }
+                    if rip_opt is .Some(rip) {
+                        let callers: Vec<str> = []
+                        for imp in rip.impacted_files {
+                            if !imp.is_test && callers.len() < 16 { callers.push(imp.rel_path.clone()) }
+                        }
+                        let _ = eng.ingest(.SyncCodeRipple {
+                            target_path: rip.target_path.clone()
+                            symbol: .None
+                            caller_paths: move callers
+                            test_paths: rip.affected_tests.clone()
+                        })
+                    }
                 }
                 bloodycontext.tools.ToolOutput.ok_json("patch_apply", "patched ${res.rel_path} (+${res.lines_added}/-${res.lines_removed})", std.json.encode(res), res.lines_added + res.lines_removed)
             } catch {
@@ -568,7 +617,17 @@ priv fn dispatch_mcp_tool(
             let sym_opt: Option<str> = if sym_s.is_empty() { .None } else { .Some(sym_s) }
             let hops = json_get_u64(args, "max_hops", 3)
             try {
-                let rep = jail.impact_ripple(rel, sym_opt, hops)?
+                let rep = srv.code_cache.impact_ripple(jail, rel, sym_opt.clone(), hops)?
+                let callers: Vec<str> = []
+                for imp in rep.impacted_files {
+                    if !imp.is_test && callers.len() < 16 { callers.push(imp.rel_path.clone()) }
+                }
+                let _ = eng.ingest(.SyncCodeRipple {
+                    target_path: rep.target_path.clone()
+                    symbol: sym_opt
+                    caller_paths: move callers
+                    test_paths: rep.affected_tests.clone()
+                })
                 bloodycontext.tools.ToolOutput.ok_json("impact_ripple", "${rep.impacted_files.len()} impacted files, ${rep.affected_tests.len()} tests", std.json.encode(rep), rep.impacted_files.len())
             } catch {
                 std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("impact_ripple", "I/O error scanning workspace")
@@ -581,7 +640,7 @@ priv fn dispatch_mcp_tool(
             let rel = json_get_str(args, "path", "")
             let lim = json_get_u64(args, "max_results", 8)
             try {
-                let rep = jail.map_code_to_tests(rel, lim)?
+                let rep = srv.code_cache.map_code_to_tests(jail, rel, lim)?
                 bloodycontext.tools.ToolOutput.ok_json("map_code_to_tests", "${rep.tests.len()} test files matched", std.json.encode(rep), rep.tests.len())
             } catch {
                 std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("map_code_to_tests", "I/O error scanning tests")
@@ -958,6 +1017,18 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_prop(mut wp, "dry_run", "boolean", "If true, validate patch without writing disk")
                 reqs.push("path"); reqs.push("unified_diff")
             }
+            "query_project_graph" => {
+                write_schema_prop(mut wp, "query", "string", "Search query across cross-session Project ContextGraph")
+                write_schema_array_prop(mut wp, "active_paths", "string", "Active workspace file paths expanded via CodeRipple edges")
+                write_schema_prop(mut wp, "top_k", "integer", "Maximum cross-session episodes to return")
+                reqs.push("query")
+            }
+            "fuse_code_ripple" => {
+                write_schema_prop(mut wp, "path", "string", "Workspace-relative source path whose callers/tests to fuse")
+                write_schema_prop(mut wp, "symbol_name", "string", "Optional specific symbol name to trace")
+                write_schema_prop(mut wp, "max_hops", "integer", "Maximum reverse-dependency hops (1..=3)")
+                reqs.push("path")
+            }
             "load_okf_dir" | "load_dox_dir" => {
                 write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
                 reqs.push("dir")
@@ -1020,7 +1091,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.0.9")
+                        ws.key("version"); ws.str("0.1.0")
                     }
                 }
             }
@@ -1129,14 +1200,14 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 62 tools, multi-tenant namespace isolation, ContextGraph v10 tools, skills, Specs, DOX drift & workspace tools" {
+test "mcp: 64 tools, multi-tenant namespace isolation, ContextGraph v11 Project Graph & CodeRipple tools" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
         let srv = McpServer.new(McpConfig.default())
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
-        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.0.9")
+        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.0")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        assert list_r is .Some(s) && s.contains("bloodycontext_consolidate_memory") && s.contains("bloodycontext_begin_subtask") && s.contains("bloodycontext_impact_ripple") && s.contains("bloodycontext_trace_to_code") && mcp_tool_specs().len() == 62
+        assert list_r is .Some(s) && s.contains("bloodycontext_query_project_graph") && s.contains("bloodycontext_fuse_code_ripple") && s.contains("bloodycontext_impact_ripple") && mcp_tool_specs().len() == 64
 
         // Ingest real turn into namespace "alpha" using alias `text` (not only `content`), verify namespace "beta" is cleanly isolated!
         let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation","pin":true}}}"#)

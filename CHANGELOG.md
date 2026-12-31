@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.1.0] - 2026-12-31
+
+Major milestone release (**`BloodyContext v11`**, now `EngineConfig.default()`), upgrading BloodyContext from a per-session context compiler to a **Lifelong Project ContextGraph**: indexed `O(deg)` `ContextGraph` + epoch-cached zero-clone `ViewGraph`, graph-linked cross-session `MemoryBank` (`AppliesToScope`, `SharedEntity`, `FixesError`, `Supersedes`, `CodeRipple`), incremental `lstat`-cached static `CodeGraphCache` fused directly into `ContextGraph` + `MemoryBank`, canonical entity alias resolution + natural-language fact supersession, one-command POSIX installer (`install.sh`), and **64 MCP tools** — verified across **70 workloads / 1,165 turns**, **33 ablation layers**, **`40/40` `--release` tests (`0` lint warnings)**, and live MCP/installer E2E verification.
+
+### Added
+- **Indexed `O(deg)` `ContextGraph` & Epoch-Cached Zero-Clone `ViewGraph` (`indexed_project_graph`)** (`pkg/core/graph.blood`, `pkg/core/engine.blood`):
+  - Added `typed_out_idx`, `typed_in_idx`, `superseded_nodes_cache`, `graph_epoch`, collision-free 64-bit node-pair keys, `rebuild_indexes()` on snapshot rehydration, and epoch-keyed per-intent `view_cache` (`ensure_view_graph`) reused zero-clone across MAGMA PPR, PathRAG flow, and PCST Steiner extraction.
+  - `add_typed_edge`, `invalidate_edges_for_node`, and `trace_lineage` now operate in `O(deg(u))` / local neighborhood time instead of scanning all `|E|` edges.
+- **Canonical Entity Alias Lattice & Natural-Language Fact Supersession** (`pkg/core/graph.blood`):
+  - Added `canonicalize_entity_token` (`pg`/`postgres`/`PostgreSQL` -> `postgresql`, `k8s` -> `kubernetes`, `sqlite3` -> `sqlite`, `memcache` -> `memcached`, etc. while preserving crypto identifiers like `Ed25519`/`RS256` verbatim).
+  - Extended declarative extraction to spaced `key = val [unit]` (`timeout = 30 seconds`), `set <k> to <v>`, `<k> is now <v>`, `use <tech> for <k>`, and `bind/listen port <num>`, plus natural negation/contrast supersessions (`dropped/removed X ... use Y`, `no longer using X ... use Y`, `instead of / rather than X ... use Y`, `X -> Y`) and key equivalence (`db` <-> `database`).
+  - Fixed `classify_query_intent` so operational phrases like `"before deploying"` no longer falsely trigger `TemporalEvolution` and suppress Graphiti stale-clause redaction (`W68` Invariant Retention `96.7% -> 100.0%`, Goldi `87.1 -> 89.0`).
+- **Cross-Session Persistent Project ContextGraph** (`pkg/core/governance.blood`, `pkg/store/persistent.blood`):
+  - Upgraded `MemoryBank` with typed cross-session edges (`MemoryEdgeKind.{AppliesToScope, SharedEntity, FixesError, Supersedes, CodeRipple}`), `ScopeRippleLink` active-path expansion, 2-hop graph propagation in `recall_with_mode`, path boilerplate stop-token filtering (`src`/`pkg`/`lib`), `query_project_graph`, and backward-compatible JSON persistence in `memory_bank.json` & `epistemic_state.json`.
+  - Lifts `W67_ProjectGraphCrossSessionRipple` Recall `98.5% -> 100.0%` (`Goldi 88.7 -> 89.0`).
+- **Incremental `CodeGraphCache` + Live `CodeRipple` Fusion (`pkg/store/codegraph.blood`, `pkg/core/types.blood`, `pkg/core/rewrite.blood`, `pkg/server/mcp.blood`)**:
+  - Added `CodeGraphCache` (`lstat` zero-read caching on host filesystems + SHA-256 fallback on virtual `MemFs`) reporting `cache_hits` & `files_reparsed`.
+  - Added 16th typed edge `GraphEdgeKind.CodeRipple`, `TurnEvent.SyncCodeRipple`, lossless `.Crushed` skeleton unfolding in `rewrite.unfold_tool_node`, automatic `.CodeRipple` inheritance across SSA overwrites, and direct-path 1-hop `CodeRipple` L0/L1/Crushed-to-L3 promotion (`W69` Recall `98.7% -> 100.0%`).
+  - Wired `CodeGraphCache` into `McpServer` (auto-fusing on `patch_apply` & `impact_ripple`) and exposed 2 new MCP tools (**64 MCP tools total**): `bloodycontext_query_project_graph` and `bloodycontext_fuse_code_ripple`.
+- **One-Command Installer & CLI Polish (`install.sh`, `pkg/cli/main.blood`)**:
+  - Added POSIX `install.sh` (local/remote build, optional SHA-256-verified `--install-blood`, atomic `~/.local/bin/bloodycontext` install, agent `SKILL.md` installation, idempotent `PATH` setup, `setup`, live `doctor`, `--dry-run`, `--uninstall`, `--purge`), `--version` / `-V`, and smart default binary resolution for `doctor`/`setup`/`hook`.
+- **Frontier Benchmarks (`W67`–`W70`) & 33-Layer Ablations** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/10_lifelong_project_contextgraph_v11_2026.md`):
+  - **`BloodyContext(v11)`** leads all 21 strategies across 70 workloads (`1,165` turns): **`92.9`** Goldi (`92.2` Goldi$), **`100.0%`** Recall, **`100.0%`** Inv%, **`0.0%`** Fault%, **`0.03`** Rot, **`$1.8389`** Cost (`-57.9%` vs `HeadroomCrush`, `-62.8%` vs `KeepAll`, `-64.7%` vs `ObsMask`), **`1,563`** MeanTok, **`0`** Crashes, **`2.09 ms`** p95, and paired exact McNemar **`137–0` vs `ObsMask`** & **`87–0` vs `HeadroomCrush`** (`p = 0.000000`).
+
+---
+
 ## [v0.0.9] - 2026-12-31
 
 Frontier Wave-9 release (**`BloodyContext v10`**, now `EngineConfig.default()`), introducing lifelong cross-session episodic memory with zero-LLM sleep consolidation, scoped sub-trajectory `Context-Folding`, zero-LLM software-engineering concept equivalence + `snake_case` sub-token indexing + Reciprocal Rank Fusion (`RRF`), workspace-wide static call/import ripple graphs (`edit2ripple`, `code2test`, `trace2code`), real external benchmark adapters (`LoCoMo` & `LongMemEval`), and multi-provider proxy support (OpenAI `/v1/responses` & Gemini `generateContent`) — verified across **66 workloads / 1,089 turns**, **32 ablation layers**, **62 MCP tools**, and **`38/38` `--release` tests (`0` lint warnings)**.

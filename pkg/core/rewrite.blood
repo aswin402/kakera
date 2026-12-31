@@ -136,6 +136,24 @@ pub fn unfold_tool_node(
                     updated.token_count = total_t
                     ledger.update_node(move updated)
                 }
+                .Crushed { hash, .. } => {
+                    let .Some(raw) = (try merkle.get(hash)).ok() else { return false }
+                    let toks = est_tokens_str(raw, bpt)
+                    let raw_bytes = raw.len()
+                    let new_span = span.clone()
+                    new_span.outcome = .Full {
+                        hash: hash.clone()
+                        body: move raw
+                        ssa_version: .None
+                        raw_bytes
+                        token_count: toks
+                    }
+                    let total_t = new_span.total_tokens()
+                    let updated = node.clone()
+                    updated.kind = .ToolSpan(move new_span)
+                    updated.token_count = total_t
+                    ledger.update_node(move updated)
+                }
                 _ => false
             }
         }

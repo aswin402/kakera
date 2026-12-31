@@ -61,6 +61,7 @@ pub struct GraphFlags {
     pub gmemory_community_insights: bool = false
     pub graphiti_fact_supersession: bool = false
     pub scoped_context_folding: bool = false
+    pub indexed_project_graph: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -124,6 +125,17 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v11() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v10()
+    FeatureFlags {
+        graph: GraphFlags {
+            indexed_project_graph: true
+            ..f.graph
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v10() -> FeatureFlags {
@@ -403,7 +415,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v10()
+    EngineConfig.bloody_v11()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -444,6 +456,10 @@ pub fn EngineConfig.bloody_v9() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v10() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v10() }
+}
+
+pub fn EngineConfig.bloody_v11() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v11() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

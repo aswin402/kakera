@@ -2046,12 +2046,60 @@ test "governance: DOX QWEN.md + quote-aware shell guard, 2D IFC + UTF-8 secret s
     assert arch == 1
     let rec = mb.recall("login session ttl check", ["src/auth.rs"], 3, 4)
     assert rec.len() == 1 && rec[0].episode_id == 1 && rec[0].support_count == 2
+
+    // 7. Cross-Session Project ContextGraph (`v11`): CodeRipple + SharedEntity multi-hop recall!
+    let pg = MemoryBank.new()
+    let (a1, _) = pg.record_episode("s1", "fix_recipe", "src/auth.rs", "JWT_CLOCK_SKEW", "VerifyJwtToken rejects skewed timestamps unless leeway=30s is configured", ["VerifyJwtToken", "postgresql"], "artifact://a1", 1, 0.85)
+    let (a2, _) = pg.record_episode("s2", "gotcha", "src/db.rs", "PG_POOL_LEAK", "Release postgres connection pool handle on auth timeout", ["pg"], "artifact://a2", 2, 0.80)
+    assert a1 == 1 && a2 == 2
+    // Canonical entity alias `pg` <-> `postgresql` wired SharedEntity edge automatically!
+    let has_shared = for e in pg.edges { if e.kind == .SharedEntity { break true } } else { false }
+    assert has_shared
+    let links = pg.link_code_ripple("src/auth.rs", ["src/gateway.rs"], ["tests/gateway_test.rs"], 3)
+    assert links >= 1
+    // Querying from caller `src/gateway.rs` without mentioning `auth.rs` surfaces Session 1's `src/auth.rs` recipe!
+    let qres = pg.query_project_graph("request check failure", ["src/gateway.rs"], 3, 4)
+    assert !qres.episodes.is_empty() && qres.episodes[0].episode_id == 1
 }
 
 // ============================================================================
-// 8. Cross-Session Episodic & Procedural MemoryBank + Zero-LLM Sleep Consolidation (v10)
+// 8. Cross-Session Project ContextGraph (`MemoryBank` v10 -> Graph-Linked v11)
 //    Inspired by Letta Sleep-time Compute, ACE Evolving Playbooks & SWE-ContextBench
 // ============================================================================
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum MemoryEdgeKind {
+    AppliesToScope
+    SharedEntity
+    FixesError
+    Supersedes
+    CodeRipple
+}
+
+@derive(Copy, Show, std.Json)
+pub struct MemoryGraphEdge {
+    pub from_episode: u64
+    pub to_episode: u64
+    pub kind: MemoryEdgeKind
+    pub weight: f64
+    pub created_epoch: u64
+}
+
+@derive(Show, std.Json)
+pub struct ScopeRippleLink {
+    pub target_scope: str
+    pub linked_scope: str
+    pub weight: f64
+}
+
+@derive(Show, std.Json)
+pub struct ProjectGraphQueryResult {
+    pub episodes: Vec<bloodycontext.EpisodicMemoryItem>
+    pub edges: Vec<MemoryGraphEdge>
+    pub matched_entities: Vec<str>
+    pub total_episodes: u64
+    pub total_edges: u64
+}
 
 @derive(Show, std.Json)
 pub struct ConsolidationReport {
@@ -2066,12 +2114,169 @@ pub struct ConsolidationReport {
 @derive(Show, std.Json)
 pub struct MemoryBank {
     pub items: Vec<bloodycontext.EpisodicMemoryItem>
+    pub edges: Vec<MemoryGraphEdge> = []
+    pub scope_links: Vec<ScopeRippleLink> = []
     pub next_id: u64
     pub consolidation_runs: u64
 }
 
 pub fn MemoryBank.new() -> MemoryBank {
-    MemoryBank { items: [], next_id: 1, consolidation_runs: 0 }
+    MemoryBank { items: [], edges: [], scope_links: [], next_id: 1, consolidation_runs: 0 }
+}
+
+priv fn norm_mem_scope(s: str) -> str {
+    let clean = s.trim().replace("\\", "/")
+    while clean.starts_with("./") { clean = clean[2..clean.len()].clone() }
+    std.text.ascii_lower_str(clean)
+}
+
+priv fn canonical_episode_entities(it: bloodycontext.EpisodicMemoryItem) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for ent in it.entities {
+        let c = bloodycontext.graph.canonicalize_entity_token(ent)
+        if c.len() >= 2 { let _ = out.insert(move c) }
+    }
+    for tok in bloodycontext.info.tokenize_info_terms("${it.title} ${it.body}") {
+        let c = bloodycontext.graph.canonicalize_entity_token(tok)
+        if c.len() >= 4 && (c.contains("_") || c == "postgresql" || c == "sqlite" || c == "redis"
+            || c == "memcached" || c == "kubernetes" || c == "mongodb" || c == "graphql"
+            || c == "ed25519" || c == "rs256" || c == "jwt" || c == "oauth") {
+            let _ = out.insert(move c)
+        }
+    }
+    out
+}
+
+priv fn push_memory_edge(
+    mut mb: MemoryBank,
+    from_ep: u64,
+    to_ep: u64,
+    kind: MemoryEdgeKind,
+    weight: f64,
+    epoch: u64,
+) -> bool {
+    if from_ep == to_ep || from_ep == 0 || to_ep == 0 || weight <= 0.0 { return false }
+    for e in mb.edges {
+        if e.from_episode == from_ep && e.to_episode == to_ep && e.kind == kind { return false }
+    }
+    mb.edges.push(MemoryGraphEdge {
+        from_episode: from_ep
+        to_episode: to_ep
+        kind
+        weight
+        created_epoch: epoch
+    })
+    true
+}
+
+priv fn wire_episode_graph_edges(mut mb: MemoryBank, new_idx: u64, epoch: u64) {
+    if new_idx >= mb.items.len() { return }
+    let ne = mb.items[new_idx].clone()
+    let new_scope = norm_mem_scope(ne.scope)
+    let new_ents = canonical_episode_entities(ne)
+    let new_title_l = std.text.ascii_lower_str(ne.title.trim())
+
+    for i in 0..mb.items.len() {
+        if i == new_idx || mb.items[i].archived { continue }
+        let old = mb.items[i].clone()
+        let old_scope = norm_mem_scope(old.scope)
+        let same_scope = !new_scope.is_empty() && new_scope != "." && new_scope == old_scope
+        if same_scope {
+            let _ = push_memory_edge(mut mb, ne.episode_id, old.episode_id, .AppliesToScope, 1.15, epoch)
+        }
+        let old_ents = canonical_episode_entities(old)
+        let shared: u64 = 0
+        for ent in new_ents.items_view() {
+            if old_ents.contains(ent) { shared += 1 }
+        }
+        if shared >= 1 {
+            let w = std.f64.min(1.0 + 0.15 * shared.to_f64(), 1.60)
+            let _ = push_memory_edge(mut mb, ne.episode_id, old.episode_id, .SharedEntity, w, epoch)
+        }
+        if ne.kind == "fix_recipe" && (old.kind == "gotcha" || old.kind == "observation") && (same_scope || shared >= 1) {
+            let _ = push_memory_edge(mut mb, ne.episode_id, old.episode_id, .FixesError, 1.45, epoch)
+        }
+        if ne.kind == "decision" && old.kind == "decision" && same_scope && !new_title_l.is_empty() {
+            let old_title_l = std.text.ascii_lower_str(old.title.trim())
+            if old_title_l == new_title_l || (old_title_l.len() >= 4 && (new_title_l.contains(old_title_l) || old_title_l.contains(new_title_l))) {
+                let _ = push_memory_edge(mut mb, ne.episode_id, old.episode_id, .Supersedes, 1.35, epoch)
+                mb.items[i].utility_score = std.f64.max(mb.items[i].utility_score * 0.65, 0.20)
+            }
+        }
+        // Check existing static code ripple links between scopes!
+        if !new_scope.is_empty() && !old_scope.is_empty() && new_scope != old_scope {
+            let ripple_hit = false
+            for sl in mb.scope_links {
+                if (sl.target_scope == new_scope && sl.linked_scope == old_scope)
+                    || (sl.target_scope == old_scope && sl.linked_scope == new_scope) {
+                    ripple_hit = true
+                    break
+                }
+            }
+            if ripple_hit {
+                let _ = push_memory_edge(mut mb, ne.episode_id, old.episode_id, .CodeRipple, 1.40, epoch)
+            }
+        }
+    }
+}
+
+/// Fuses static codebase ripple edges (`target_path` <-> `caller_paths`/`test_paths`) into the
+/// Cross-Session Project ContextGraph (`v11`) so editing a caller surfaces callee gotchas/recipes!
+pub fn MemoryBank.link_code_ripple(
+    mut mb: MemoryBank,
+    target_path: str,
+    caller_paths: [str],
+    test_paths: [str],
+    epoch: u64,
+) -> u64 {
+    let t_norm = norm_mem_scope(target_path)
+    if t_norm.is_empty() || t_norm == "." { return 0 }
+    let peers: Vec<(str, f64)> = []
+    for cp in caller_paths {
+        let cn = norm_mem_scope(cp)
+        if !cn.is_empty() && cn != t_norm { peers.push((move cn, 1.35)) }
+    }
+    for tp in test_paths {
+        let tn = norm_mem_scope(tp)
+        if !tn.is_empty() && tn != t_norm { peers.push((move tn, 1.15)) }
+    }
+    let added_links: u64 = 0
+    for (p_norm, w) in peers {
+        let exists = for sl in mb.scope_links {
+            if (sl.target_scope == t_norm && sl.linked_scope == p_norm)
+                || (sl.target_scope == p_norm && sl.linked_scope == t_norm) {
+                break true
+            }
+        } else { false }
+        if !exists && mb.scope_links.len() < 256 {
+            mb.scope_links.push(ScopeRippleLink {
+                target_scope: t_norm.clone()
+                linked_scope: p_norm.clone()
+                weight: w
+            })
+            added_links += 1
+        }
+        // Wire `.CodeRipple` edges between any existing episodes on `t_norm` and `p_norm`!
+        let t_ids: Vec<u64> = []
+        let p_ids: Vec<u64> = []
+        for it in mb.items {
+            if it.archived { continue }
+            let sc = norm_mem_scope(it.scope)
+            if sc == t_norm || sc.ends_with("/$t_norm") || t_norm.ends_with("/$sc") {
+                t_ids.push(it.episode_id)
+            } else if sc == p_norm || sc.ends_with("/$p_norm") || p_norm.ends_with("/$sc") {
+                p_ids.push(it.episode_id)
+            }
+        }
+        for tid in t_ids {
+            for pid in p_ids {
+                if push_memory_edge(mut mb, tid, pid, .CodeRipple, w, epoch) {
+                    added_links += 1
+                }
+            }
+        }
+    }
+    added_links
 }
 
 priv fn episode_token_set(text: str) -> Set<str> {
@@ -2142,6 +2347,7 @@ pub fn MemoryBank.record_episode(
 
     let id = mb.next_id
     mb.next_id += 1
+    let new_idx = mb.items.len()
     let cap_end = clean_body.floor_char_boundary(std.num.min(clean_body.len(), 320))
     mb.items.push(bloodycontext.EpisodicMemoryItem {
         episode_id: id
@@ -2158,6 +2364,7 @@ pub fn MemoryBank.record_episode(
         last_recalled_epoch: epoch
         archived: false
     })
+    wire_episode_graph_edges(mut mb, new_idx, epoch)
     (id, false)
 }
 
@@ -2204,25 +2411,62 @@ pub fn MemoryBank.sleep_decay_and_prune(mut mb: MemoryBank, current_epoch: u64) 
     archived_now
 }
 
-/// Recalls top-K cross-session episodic memories matching `query` + `active_paths` (with SE concept expansion!).
-pub fn MemoryBank.recall(
+/// Recalls top-K cross-session episodic memories matching `query` + `active_paths`.
+/// When `use_project_graph` is true (`v11`), propagates scores 1–2 hops across cross-session
+/// `MemoryBank.edges` (`FixesError`, `CodeRipple`, `SharedEntity`, `AppliesToScope`) AND expands
+/// `active_paths` across static `scope_links` so caller edits surface callee gotchas automatically!
+pub fn MemoryBank.recall_with_mode(
     mut mb: MemoryBank,
     query: str,
     active_paths: [str],
     top_k: u64,
     current_epoch: u64,
+    use_project_graph: bool,
 ) -> Vec<bloodycontext.EpisodicMemoryItem> {
     if mb.items.is_empty() || top_k == 0 { return [] }
-    let q_toks = bloodycontext.info.tokenize_info_terms(query)
+    let q_toks_raw = bloodycontext.info.tokenize_info_terms(query)
+    let q_toks: Vec<str> = []
+    for qt in q_toks_raw {
+        if qt.len() < 3 { continue }
+        let skip = match qt {
+            "src" | "pkg" | "lib" | "app" | "mod" | "bin" | "dir" | "file" | "tests" | "test"
+            | "the" | "and" | "for" | "with" | "from" | "this" | "that" | "are" | "was" | "were"
+            | "why" | "how" | "what" | "when" | "where" | "inside" | "into" | "about" | "after" => true
+            _ => false
+        }
+        if !skip { q_toks.push(qt.clone()) }
+    }
     let con_terms = bloodycontext.info.expand_se_concept_terms(q_toks)
+    let q_canon: Set<str> = Set.new()
+    for qt in q_toks {
+        let c = bloodycontext.graph.canonicalize_entity_token(qt)
+        if c.len() >= 2 { let _ = q_canon.insert(move c) }
+    }
     let norm_paths: Vec<str> = []
-    for p in active_paths { norm_paths.push(std.text.ascii_lower_str(p.replace("\\", "/"))) }
+    for p in active_paths { norm_paths.push(norm_mem_scope(p)) }
 
-    let scored: Vec<(u64, f64)> = []
-    for i in 0..mb.items.len() {
+    // Expand `active_paths` 1-hop across static `CodeRipple` scope_links in Project Graph mode!
+    let ripple_paths: Vec<(str, f64)> = []
+    if use_project_graph && !norm_paths.is_empty() && !mb.scope_links.is_empty() {
+        for np in norm_paths {
+            for sl in mb.scope_links {
+                if np == sl.target_scope || np.ends_with("/${sl.target_scope}") || sl.target_scope.ends_with("/$np") {
+                    ripple_paths.push((sl.linked_scope.clone(), sl.weight))
+                } else if np == sl.linked_scope || np.ends_with("/${sl.linked_scope}") || sl.linked_scope.ends_with("/$np") {
+                    ripple_paths.push((sl.target_scope.clone(), sl.weight))
+                }
+            }
+        }
+    }
+
+    let n = mb.items.len()
+    let id_to_idx: Map<u64, u64> = Map.new()
+    let raw_scores: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
         let it = mb.items[i]
         if it.archived { continue }
-        let hay = std.text.ascii_lower_str("${it.scope} ${it.title} ${it.body} ${std.text.join(it.entities, " ")}")
+        id_to_idx.insert(it.episode_id, i)
+        let hay = std.text.ascii_lower_str("${it.title} ${it.body} ${std.text.join(it.entities, " ")}")
         let sc: f64 = 0.0
         for qt in q_toks {
             if qt.len() >= 3 && hay.contains(qt) { sc += 1.0 }
@@ -2230,12 +2474,68 @@ pub fn MemoryBank.recall(
         for (ct, cw) in con_terms {
             if ct.len() >= 3 && hay.contains(ct) { sc += cw * 0.65 }
         }
-        let sc_low = std.text.ascii_lower_str(it.scope)
-        if !sc_low.is_empty() && sc_low != "." {
-            for np in norm_paths {
-                if np.contains(sc_low) || sc_low.contains(np) { sc += 1.40; break }
+        if use_project_graph {
+            let ents = canonical_episode_entities(it)
+            for qe in q_canon.items_view() {
+                if ents.contains(qe) { sc += 0.90 }
             }
         }
+        let sc_low = norm_mem_scope(it.scope)
+        if !sc_low.is_empty() && sc_low != "." {
+            let dir_scope_hit = false
+            for np in norm_paths {
+                if np.contains(sc_low) || sc_low.contains(np) {
+                    sc += 1.40
+                    dir_scope_hit = true
+                    break
+                }
+            }
+            if !dir_scope_hit && use_project_graph {
+                for (rp, rw) in ripple_paths {
+                    if rp.contains(sc_low) || sc_low.contains(rp) {
+                        sc += 1.15 * rw
+                        break
+                    }
+                }
+            }
+        }
+        raw_scores[i] = sc
+    }
+
+    // Multi-hop graph propagation across `MemoryBank.edges` (`v11` Project ContextGraph)!
+    let prop_scores: Vec<f64> = raw_scores.clone()
+    if use_project_graph && !mb.edges.is_empty() {
+        for _hop in 0..2 {
+            let next_scores = prop_scores.clone()
+            for e in mb.edges {
+                if id_to_idx.lookup(e.from_episode) is .Some(fi) {
+                    if id_to_idx.lookup(e.to_episode) is .Some(ti) {
+                        let decay = match e.kind {
+                            .FixesError => 0.60
+                            .CodeRipple => 0.58
+                            .AppliesToScope => 0.45
+                            .SharedEntity => 0.42
+                            .Supersedes => 0.12
+                        }
+                        if prop_scores[fi] > 0.35 && e.kind != .Supersedes {
+                            next_scores[ti] = std.f64.max(next_scores[ti], prop_scores[ti] + prop_scores[fi] * decay * 0.55)
+                        }
+                        if prop_scores[ti] > 0.35 {
+                            let back_decay = if e.kind == .Supersedes { 0.72 } else { decay * 0.55 }
+                            next_scores[fi] = std.f64.max(next_scores[fi], prop_scores[fi] + prop_scores[ti] * back_decay)
+                        }
+                    }
+                }
+            }
+            prop_scores = move next_scores
+        }
+    }
+
+    let scored: Vec<(u64, f64)> = []
+    for i in 0..n {
+        let it = mb.items[i]
+        if it.archived { continue }
+        let sc = prop_scores[i]
         if sc <= 0.40 { continue }
         let sup_boost = 1.0 + 0.12 * std.f64.ln(1.0 + it.support_count.to_f64())
         let total = sc * std.f64.max(it.utility_score, 0.25) * sup_boost
@@ -2255,6 +2555,52 @@ pub fn MemoryBank.recall(
     out
 }
 
+/// Default `MemoryBank.recall` with Project ContextGraph propagation enabled.
+pub fn MemoryBank.recall(
+    mut mb: MemoryBank,
+    query: str,
+    active_paths: [str],
+    top_k: u64,
+    current_epoch: u64,
+) -> Vec<bloodycontext.EpisodicMemoryItem> {
+    mb.recall_with_mode(query, active_paths, top_k, current_epoch, true)
+}
+
+/// Structured Project ContextGraph query returning matched episodes, linking edges & canonical entities!
+pub fn MemoryBank.query_project_graph(
+    mut mb: MemoryBank,
+    query: str,
+    active_paths: [str],
+    top_k: u64,
+    current_epoch: u64,
+) -> ProjectGraphQueryResult {
+    let eps = mb.recall_with_mode(query, active_paths, top_k, current_epoch, true)
+    let id_set: Set<u64> = Set.new()
+    let ent_set: Set<str> = Set.new()
+    for ep in eps {
+        let _ = id_set.insert(ep.episode_id)
+        for ent in ep.entities {
+            let c = bloodycontext.graph.canonicalize_entity_token(ent)
+            if !c.is_empty() { let _ = ent_set.insert(move c) }
+        }
+    }
+    let rel_edges: Vec<MemoryGraphEdge> = []
+    for e in mb.edges {
+        if id_set.contains(e.from_episode) || id_set.contains(e.to_episode) {
+            rel_edges.push(e)
+        }
+    }
+    let ents_vec: Vec<str> = []
+    for s in ent_set.items_view() { ents_vec.push(s.clone()) }
+    ProjectGraphQueryResult {
+        episodes: move eps
+        edges: move rel_edges
+        matched_entities: move ents_vec
+        total_episodes: mb.active_count()
+        total_edges: mb.edges.len()
+    }
+}
+
 pub fn MemoryBank.active_count(mb: MemoryBank) -> u64 {
     let c: u64 = 0
     for it in mb.items {
@@ -2266,15 +2612,33 @@ pub fn MemoryBank.active_count(mb: MemoryBank) -> u64 {
 pub fn MemoryBank.redact_matching(mut mb: MemoryBank, needle_lower: str) -> u64 {
     if needle_lower.is_empty() { return 0 }
     let removed: u64 = 0
+    let removed_ids: Set<u64> = Set.new()
     let kept: Vec<bloodycontext.EpisodicMemoryItem> = []
     for it in move std.mem.take(mut mb.items) {
         let hay = std.text.ascii_lower_str("${it.scope} ${it.title} ${it.body}")
         if hay.contains(needle_lower) {
+            let _ = removed_ids.insert(it.episode_id)
             removed += 1
         } else {
             kept.push(move it)
         }
     }
     mb.items = move kept
+    if !removed_ids.is_empty() {
+        let kept_e: Vec<MemoryGraphEdge> = []
+        for e in mb.edges {
+            if !removed_ids.contains(e.from_episode) && !removed_ids.contains(e.to_episode) {
+                kept_e.push(e)
+            }
+        }
+        mb.edges = move kept_e
+    }
+    let kept_sl: Vec<ScopeRippleLink> = []
+    for sl in move std.mem.take(mut mb.scope_links) {
+        if !sl.target_scope.contains(needle_lower) && !sl.linked_scope.contains(needle_lower) {
+            kept_sl.push(move sl)
+        }
+    }
+    mb.scope_links = move kept_sl
     removed
 }

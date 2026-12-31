@@ -211,6 +211,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 next_id += 1
             }
             .LoadMemoryBank { .. } => {}
+            .SyncCodeRipple { .. } => {}
             .ToolExecution { tool_name, args_json, raw_output, effects, .. } => {
                 if raw_output.is_empty() && (kind == .KeepAll || kind == .Fixed80Compaction) {
                     crashes += 1

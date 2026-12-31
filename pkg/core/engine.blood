@@ -547,7 +547,7 @@ priv fn wire_v9_typed_edges(
 /// Applies Graphiti bi-temporal declarative fact resolution & non-destructive supersession!
 priv fn apply_graphiti_fact_resolution(mut e: Engine, nid: bloodycontext.NodeId, turn: u64, text: str) {
     if !e.config.flags.graph.graphiti_fact_supersession { return }
-    let fres = e.index.graph.record_facts_from_text(nid.raw, turn, text)
+    let fres = e.index.graph.record_facts_from_text_ex(nid.raw, turn, text, e.config.flags.graph.indexed_project_graph)
     if fres.superseded_nodes.is_empty() { return }
     e.graph_dirty = true
     for old_nid in fres.superseded_nodes {
@@ -1116,6 +1116,64 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
             }
         }
+        .SyncCodeRipple { target_path, symbol, caller_paths, test_paths } => {
+            let links_wired: u64 = 0
+            if e.config.flags.graph.indexed_project_graph {
+                let t_low = std.text.ascii_lower_str(target_path.trim().replace("\\", "/"))
+                let caller_lows: Vec<str> = []
+                for cp in caller_paths {
+                    let cl = std.text.ascii_lower_str(cp.trim().replace("\\", "/"))
+                    if !cl.is_empty() { caller_lows.push(move cl) }
+                }
+                let test_lows: Vec<str> = []
+                for tp in test_paths {
+                    let tl = std.text.ascii_lower_str(tp.trim().replace("\\", "/"))
+                    if !tl.is_empty() { test_lows.push(move tl) }
+                }
+                let t_nodes: Vec<u64> = []
+                let c_nodes: Vec<u64> = []
+                let test_nodes: Vec<u64> = []
+                let active_n = e.ledger_c.ledger.active_nodes()
+                for n in active_n {
+                    if n.marked_dead { continue }
+                    let hay = std.text.ascii_lower_str(n.searchable_text())
+                    if !t_low.is_empty() && hay.contains(t_low) {
+                        t_nodes.push(n.id.raw)
+                    }
+                    for cl in caller_lows {
+                        if hay.contains(cl) { c_nodes.push(n.id.raw); break }
+                    }
+                    for tl in test_lows {
+                        if hay.contains(tl) { test_nodes.push(n.id.raw); break }
+                    }
+                }
+                for tn in t_nodes {
+                    for cn in c_nodes {
+                        if tn != cn {
+                            e.index.graph.add_typed_edge(tn, cn, .CodeRipple, 1.45, turn)
+                            links_wired += 1
+                        }
+                    }
+                    for ttn in test_nodes {
+                        if tn != ttn {
+                            e.index.graph.add_typed_edge(tn, ttn, .CodeRipple, 1.25, turn)
+                            links_wired += 1
+                        }
+                    }
+                }
+                // Also wire cross-session Project ContextGraph static ripple links!
+                if e.config.flags.governance.episodic_memory_bank {
+                    links_wired += e.gov.memory_bank.link_code_ripple(target_path, caller_paths, test_paths, std.num.max(e.user_turn_epoch, 1))
+                }
+                let _ = symbol
+            }
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: links_wired, loop_verdict: .Healthy
+            }
+        }
         .ForgetSemantic { query, reason, dry_run } => {
             let _ = e.forget_semantic(query, reason, dry_run)
             let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
@@ -1607,6 +1665,43 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     }
                 }
             }
+            if e.config.flags.graph.indexed_project_graph && !e.gov.memory_bank.scope_links.is_empty() {
+                // Propagate static `CodeRipple` edges onto newly read/written nodes so SSA edits stay linked to callers & tests!
+                let touched_lows: Vec<str> = []
+                if e.ledger_c.ledger.get_cloned(nid) is .Some(cur_n) {
+                    for rk in cur_n.referenced_resources {
+                        if rk is .File { path, .. } {
+                            let pl = std.text.ascii_lower_str(path.replace("\\", "/"))
+                            if !pl.is_empty() { touched_lows.push(move pl) }
+                        }
+                    }
+                }
+                let linked_peers: Set<str> = Set.new()
+                for tl in touched_lows {
+                    for sl in e.gov.memory_bank.scope_links {
+                        if tl == sl.target_scope || tl.ends_with("/${sl.target_scope}") {
+                            let _ = linked_peers.insert(sl.linked_scope.clone())
+                        } else if tl == sl.linked_scope || tl.ends_with("/${sl.linked_scope}") {
+                            let _ = linked_peers.insert(sl.target_scope.clone())
+                        }
+                    }
+                }
+                if !linked_peers.is_empty() {
+                    for an in e.ledger_c.ledger.active_nodes() {
+                        if an.marked_dead || an.id.raw == nid.raw { continue }
+                        let hit = for ark in an.referenced_resources {
+                            if ark is .File { path: ap, .. } {
+                                let apl = std.text.ascii_lower_str(ap.replace("\\", "/"))
+                                if linked_peers.contains(apl) { break true }
+                            }
+                        } else { false }
+                        if hit {
+                            e.index.graph.add_typed_edge(nid.raw, an.id.raw, .CodeRipple, 1.45, turn)
+                            e.graph_dirty = true
+                        }
+                    }
+                }
+            }
             if e.config.flags.graph.graphiti_fact_supersession && !is_error {
                 let ckind = bloodycontext.transform.classify_content(working_body, tool_name)
                 if ckind == .Config {
@@ -1995,7 +2090,11 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         || e.config.flags.graph.pathrag_hub_dampened_flow
         || e.config.flags.graph.pcst_connected_subgraph
     )
-    let vg_opt: Option<bloodycontext.graph.ViewGraph> = if need_v9_view {
+    let use_cached_vg = need_v9_view && e.config.flags.graph.indexed_project_graph
+    if use_cached_vg {
+        e.index.graph.ensure_view_graph(q_intent)
+    }
+    let vg_opt: Option<bloodycontext.graph.ViewGraph> = if need_v9_view && !use_cached_vg {
         .Some(e.index.graph.build_view_graph(q_intent))
     } else {
         .None
@@ -2006,9 +2105,16 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         for i in tail_start..n_count { seeds.push(active_nodes[i].id.raw) }
         if e.config.flags.graph.magma_multiview_routing {
             let qt_ppr = bloodycontext.info.tokenize_info_terms(q)
-            match vg_opt {
-                .Some(vg) => e.index.graph.magma_multiview_ppr_with_view(vg, seeds, qt_ppr, q_intent)
-                .None => e.index.graph.magma_multiview_ppr(seeds, qt_ppr, q_intent)
+            if use_cached_vg {
+                match e.index.graph.view_cache.get_view(q_intent) {
+                    .Some(entry) => e.index.graph.magma_multiview_ppr_with_view(entry.1, seeds, qt_ppr, q_intent)
+                    .None => e.index.graph.magma_multiview_ppr(seeds, qt_ppr, q_intent)
+                }
+            } else {
+                match vg_opt {
+                    .Some(vg) => e.index.graph.magma_multiview_ppr_with_view(vg, seeds, qt_ppr, q_intent)
+                    .None => e.index.graph.magma_multiview_ppr(seeds, qt_ppr, q_intent)
+                }
             }
         } else if e.config.flags.graph.unified_typed_context_graph {
             let qt_ppr = bloodycontext.info.tokenize_info_terms(q)
@@ -2017,7 +2123,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             e.index.graph.acl_local_push_ppr(seeds, 0.20, 1e-4, 1_500)
         }
     } else { std.OrderedMap.new() }
-    // v9 PathRAG (AAAI 2025/2026) Hub-Dampened Relational Path Flow Propagation (reusing shared `ViewGraph`!):
+    // v9/v11 PathRAG Hub-Dampened Relational Path Flow Propagation (reusing zero-clone cached `ViewGraph`!):
     let pathrag_sem_targets: Map<u64, f64> = Map.new()
     let pathrag_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.graph.pathrag_hub_dampened_flow && n_count > 3 {
         let flow_seeds: std.OrderedMap<u64, f64> = std.OrderedMap.new()
@@ -2042,20 +2148,25 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 flow_seeds.insert(n.id.raw, std.f64.min(std.f64.max(prev, 0.85), 1.0))
             }
         }
-        let (fs, rpaths) = match vg_opt {
-            .Some(vg) => e.index.graph.pathrag_flow_with_view(vg, flow_seeds, 3, 0.76, 0.02)
-            .None => e.index.graph.pathrag_flow(flow_seeds, q_intent, 3, 0.76, 0.02)
+        let (fs, rpaths) = if use_cached_vg {
+            match e.index.graph.view_cache.get_view(q_intent) {
+                .Some(entry) => e.index.graph.pathrag_flow_with_view(entry.1, flow_seeds, 3, 0.76, 0.02)
+                .None => e.index.graph.pathrag_flow(flow_seeds, q_intent, 3, 0.76, 0.02)
+            }
+        } else {
+            match vg_opt {
+                .Some(vg) => e.index.graph.pathrag_flow_with_view(vg, flow_seeds, 3, 0.76, 0.02)
+                .None => e.index.graph.pathrag_flow(flow_seeds, q_intent, 3, 0.76, 0.02)
+            }
         }
-        // Extract high-precision causal/decision multi-hop path targets (`DecidedBecause`, `TriggeredError`,
-        // `FixedBy`, `SkillGuides`, `ImplementsSpec`, or strong `MentionsEntity >= 0.28` — zero hub noise!).
-        // A clean 2-hop semantic causal path (`seed -> Decision -> target`) naturally attenuates by
-        // `alpha * (w / out_w)` per hop (~0.04..0.15), while noisy hubs are pruned below `theta`.
+        // Extract high-precision causal/decision/ripple multi-hop path targets (`DecidedBecause`,
+        // `TriggeredError`, `FixedBy`, `SkillGuides`, `ImplementsSpec`, `CodeRipple`, or `MentionsEntity >= 0.28`).
         for rp in rpaths {
             if rp.flow_score < 0.04 || rp.nodes.len() < 2 || rp.edge_kinds.is_empty() { continue }
             let has_causal_dec = false
             let all_sem = for ek in rp.edge_kinds {
                 if ek == .CausalParent || ek == .TemporalNext || ek == .GoalRequires || ek == .ModifiesResource { break false }
-                if ek == .DecidedBecause || ek == .TriggeredError || ek == .FixedBy || ek == .SkillGuides || ek == .ImplementsSpec {
+                if ek == .DecidedBecause || ek == .TriggeredError || ek == .FixedBy || ek == .SkillGuides || ek == .ImplementsSpec || ek == .CodeRipple {
                     has_causal_dec = true
                 }
             } else { true }
@@ -2126,15 +2237,30 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     let demand_paged_ids: Set<u64> = Set.new()
     let demand_epochs: Set<u64> = Set.new()
     let reloaded_skill_z3 = ""
-    if allow_graph_paging && (has_offloaded_stubs || has_reloadable_skills) && !zero_pressure {
+    if allow_graph_paging && (has_offloaded_stubs || has_reloadable_skills || e.config.flags.graph.indexed_project_graph) && !zero_pressure {
         let unfold_cands: Vec<(u64, f64, u64)> = []
         let skill_reload_ids: Set<u64> = Set.new()
         let matched_node_ids: Set<u64> = Set.new()
+        let direct_path_node_ids: Set<u64> = Set.new()
         let hit_eps: Set<u64> = Set.new()
         let direct_hit_eps: Set<u64> = Set.new()
         let already_u: Set<u64> = Set.new()
         let q_low = std.text.ascii_lower_str(q)
         let min_u_score = if e.config.flags.cache.lastkv_chunk_distill { 0.28 } else { 0.42 }
+        // First pass: identify nodes directly path-hit by the active query so CodeRipple 1-hop pull
+        // works regardless of node order in `active_nodes` (and NEVER fires on distractor turns!).
+        for n in active_nodes {
+            if n.marked_dead { continue }
+            for rk in n.referenced_resources {
+                if rk is .File { path, .. } {
+                    let pl = std.text.ascii_lower_str(path)
+                    if !pl.is_empty() && q_low.contains(pl) {
+                        let _ = direct_path_node_ids.insert(n.id.raw)
+                        break
+                    }
+                }
+            }
+        }
         for n in active_nodes {
             if n.marked_dead { continue }
             let s_b = bm25_s.get_cloned(n.id.raw) ?? 0.0
@@ -2156,18 +2282,56 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 if direct_path_hit { let _ = direct_hit_eps.insert(n.user_turn_epoch) }
             }
             match n.kind {
-                .ToolSpan(sp) if (uncached_horizon || e.config.flags.graph.unified_typed_context_graph) && has_offloaded_stubs => {
-                    let is_pageable = match sp.outcome {
+                .ToolSpan(sp) if (uncached_horizon || e.config.flags.graph.unified_typed_context_graph) => {
+                    let is_stub_pageable = has_offloaded_stubs && match sp.outcome {
                         .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => true
                         _ => false
                     }
-                    if is_pageable {
-                        let s_p: f64 = 0.0
-                        for rk in n.referenced_resources {
-                            let ph = prefetch_map.lookup(rk.display()) ?? 0.0
-                            if ph > s_p { s_p = ph }
+                    let is_crushed_code = match sp.outcome {
+                        .Crushed { .. } => true
+                        _ => false
+                    }
+                    // v11 CodeRipple 1-hop pull: if ANY active caller/test node (`.Full` evicted/L1, `.Crushed`, or `.Stub`)
+                    // is linked via `.CodeRipple` to a directly query-path-hit file, promote it to L3 Full!
+                    let s_rip: f64 = if e.config.flags.graph.indexed_project_graph && !direct_path_node_ids.is_empty() {
+                        let hit_r = false
+                        if e.index.graph.typed_in_idx.get_view(n.id.raw) is .Some(il) {
+                            for eidx in il {
+                                if eidx < e.index.graph.typed_edges.len() {
+                                    let te = e.index.graph.typed_edges[eidx]
+                                    if te.kind == .CodeRipple && te.invalidated_turn is .None && direct_path_node_ids.contains(te.from) {
+                                        hit_r = true; break
+                                    }
+                                }
+                            }
                         }
-                        let s_pr = if e.config.flags.graph.pathrag_hub_dampened_flow
+                        if !hit_r {
+                            if e.index.graph.typed_out_idx.get_view(n.id.raw) is .Some(ol) {
+                                for eidx in ol {
+                                    if eidx < e.index.graph.typed_edges.len() {
+                                        let te = e.index.graph.typed_edges[eidx]
+                                        if te.kind == .CodeRipple && te.invalidated_turn is .None && direct_path_node_ids.contains(te.to) {
+                                            hit_r = true; break
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if hit_r { 0.85 } else { 0.0 }
+                    } else { 0.0 }
+                    if s_rip >= 0.70 && !is_stub_pageable && !is_crushed_code {
+                        // Already `.Full` in DagLedger (was evicted or collapsed to L1 badge) -> promote directly!
+                        let _ = demand_paged_ids.insert(n.id.raw)
+                        let _ = e.evicted_set.remove(n.id.raw)
+                    } else if is_stub_pageable || s_rip >= 0.70 {
+                        let s_p: f64 = 0.0
+                        if is_stub_pageable {
+                            for rk in n.referenced_resources {
+                                let ph = prefetch_map.lookup(rk.display()) ?? 0.0
+                                if ph > s_p { s_p = ph }
+                            }
+                        }
+                        let s_pr = if is_stub_pageable && e.config.flags.graph.pathrag_hub_dampened_flow
                             && (!n.referenced_resources.is_empty() || n.category == .Error) {
                             match pathrag_sem_targets.lookup(n.id.raw) {
                                 .Some(pf) => std.f64.max(pf, 0.62)
@@ -2176,9 +2340,13 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                         } else { 0.0 }
                         // On tight edge windows (`hard_budget <= 8192`), ignore weak ungrounded co-episode noise
                         // (`s_h < 0.55`) when unfolding bulky stubs so distractors never crowd out Decisions!
-                        let eff_h = if hard_budget <= 8_192 && !direct_path_hit && s_b < 0.25 && s_h < 0.65 { 0.0 } else { s_h }
-                        let base_s = std.f64.max(std.f64.max(s_b, eff_h), std.f64.max(s_p, s_pr))
-                        let score = if direct_path_hit { std.f64.max(base_s, 0.95) } else { base_s }
+                        let eff_h = if !is_stub_pageable || (hard_budget <= 8_192 && !direct_path_hit && s_b < 0.25 && s_h < 0.65) { 0.0 } else { s_h }
+                        let base_s = if is_stub_pageable {
+                            std.f64.max(std.f64.max(s_b, eff_h), std.f64.max(std.f64.max(s_p, s_pr), s_rip))
+                        } else {
+                            s_rip
+                        }
+                        let score = if direct_path_hit && is_stub_pageable { std.f64.max(base_s, 0.95) } else { base_s }
                         let req_thresh = if uncached_horizon {
                             if hard_budget <= 8_192 { 0.42 } else { min_u_score }
                         } else { 0.55 }
@@ -2354,9 +2522,16 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             n_prizes.insert(n.id.raw, pr)
             n_toks.insert(n.id.raw, std.num.max(n.active_token_count(), 1))
         }
-        let pcst = match vg_opt {
-            .Some(vg) => e.index.graph.extract_pcst_with_view(vg, n_prizes, n_toks, 6)
-            .None => e.index.graph.extract_pcst_subgraph(n_prizes, n_toks, q_intent, 6)
+        let pcst = if use_cached_vg {
+            match e.index.graph.view_cache.get_view(q_intent) {
+                .Some(entry) => e.index.graph.extract_pcst_with_view(entry.1, n_prizes, n_toks, 6)
+                .None => e.index.graph.extract_pcst_subgraph(n_prizes, n_toks, q_intent, 6)
+            }
+        } else {
+            match vg_opt {
+                .Some(vg) => e.index.graph.extract_pcst_with_view(vg, n_prizes, n_toks, 6)
+                .None => e.index.graph.extract_pcst_subgraph(n_prizes, n_toks, q_intent, 6)
+            }
         }
         for bid in pcst.steiner_bridges { let _ = pcst_bridges.insert(bid) }
     }
@@ -2840,7 +3015,9 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
     if e.config.flags.governance.episodic_memory_bank && !e.gov.memory_bank.items.is_empty() && !q.is_empty() {
-        let recalled_eps = e.gov.memory_bank.recall(q, e.active_paths, 3, e.user_turn_epoch)
+        let recalled_eps = e.gov.memory_bank.recall_with_mode(
+            q, e.active_paths, 3, e.user_turn_epoch, e.config.flags.graph.indexed_project_graph
+        )
         let mb_blk = ""
         for ep in recalled_eps {
             // Strict Zero-Duplication Backstop: skip if the exact episode title/body is already in wire_msgs!
@@ -3748,7 +3925,9 @@ pub fn Engine.execute_tool(
             )
         }
         .RecallMemoryBank { query, top_k } => {
-            let eps = e.gov.memory_bank.recall(query, e.active_paths, std.num.max(top_k, 1), e.user_turn_epoch)
+            let eps = e.gov.memory_bank.recall_with_mode(
+                query, e.active_paths, std.num.max(top_k, 1), e.user_turn_epoch, e.config.flags.graph.indexed_project_graph
+            )
             bloodycontext.tools.ToolOutput.ok_json(
                 "recall_memory_bank",
                 "recalled=${eps.len()}",
@@ -3773,6 +3952,32 @@ pub fn Engine.execute_tool(
                 "finish_subtask",
                 "subtask folded at n${r.node_id.raw} folded_nodes=${r.ssa_kills}",
                 std.json.encode(r), r.token_count
+            )
+        }
+        .QueryProjectGraph { query, active_paths, top_k } => {
+            let merged_paths: Vec<str> = []
+            for p in active_paths { merged_paths.push(p.clone()) }
+            for p in e.active_paths {
+                if !merged_paths.contains(p) { merged_paths.push(p.clone()) }
+            }
+            let res = e.gov.memory_bank.query_project_graph(query, merged_paths, std.num.max(top_k, 1), e.user_turn_epoch)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "query_project_graph",
+                "episodes=${res.episodes.len()} edges=${res.edges.len()} total_edges=${res.total_edges}",
+                std.json.encode(res), res.episodes.len()
+            )
+        }
+        .SyncCodeRipple { target_path, symbol, caller_paths, test_paths } => {
+            let r = e.ingest(.SyncCodeRipple {
+                target_path: target_path.clone()
+                symbol: symbol.clone()
+                caller_paths: caller_paths.clone()
+                test_paths: test_paths.clone()
+            })
+            bloodycontext.tools.ToolOutput.ok_json(
+                "sync_code_ripple",
+                "wired ${r.ssa_kills} code-ripple links for $target_path",
+                std.json.encode(r), r.ssa_kills
             )
         }
     }
@@ -4468,5 +4673,50 @@ test "engine: BloodyContext v10 (Cross-Session MemoryBank, Scoped Context-Foldin
         assert rec_out.ok && rec_out.payload_json.contains("CLOCK_SKEW_GUARD_V10")
         let cm_out = s2.execute_tool(.ConsolidateMemory { session_id: "session_2" })
         assert cm_out.ok && cm_out.payload_json.contains("\"consolidation_runs\"")
+    }
+}
+
+test "engine v11: Lifelong Project ContextGraph (CodeRipple fusion + cross-session multi-hop + NL alias supersession)" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v11())
+        eng.set_system_prompt("BloodyContext v11 Project ContextGraph")
+        let _ = eng.gov.memory_bank.record_episode(
+            "sess_1", "fix_recipe", "src/auth.rs", "AUTH_NONCE_DRIFT",
+            "VerifyJwtToken requires NONCE_LEEWAY_30S_V11 on postgresql session lookups",
+            ["VerifyJwtToken", "postgresql"], "artifact://s1", 1, 0.88
+        )
+        let _ = eng.ingest(.UserMessage {
+            text: "Config: database=pg timeout = 30 seconds. Check gateway dispatch in src/gateway.rs"
+            constraints: ["Keep zero-alloc hot path"]
+            pin: true
+        })
+        let gw_body = "use crate::auth::VerifyJwtToken;\npub fn dispatch() -> bool { VerifyJwtToken() }\n"
+        let _ = eng.ingest(.ToolExecution {
+            call_id: "gw_1", tool_name: "read_file", args_json: "{\"path\":\"src/gateway.rs\"}",
+            raw_output: gw_body, effects: [.Read { key: bloodycontext.ResourceKey.file("src/gateway.rs"), content_hash: bloodycontext.ledger.hash_str(gw_body) }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        // Fuse static CodeRipple linking src/auth.rs -> caller src/gateway.rs
+        let sync_out = eng.execute_tool(.SyncCodeRipple {
+            target_path: "src/auth.rs"
+            symbol: .Some("VerifyJwtToken")
+            caller_paths: ["src/gateway.rs"]
+            test_paths: ["tests/gateway_test.rs"]
+        })
+        assert sync_out.ok
+        // Natural-language alias supersession (`pg` -> `SQLite`, `timeout` -> `90 seconds`)
+        let _ = eng.ingest(.UserMessage {
+            text: "Update: we dropped PostgreSQL and use SQLite now; set timeout to 90 seconds. Why is request dispatch failing?"
+            constraints: []
+            pin: false
+        })
+        let mat = eng.materialize_prompt("Why is request dispatch failing?")
+        let wire = ""
+        for m in mat.wire.messages { wire.push(m.content); wire.push("\n") }
+        // Cross-session Project Graph surfaced Session 1's `src/auth.rs` recipe via `src/gateway.rs` CodeRipple!
+        assert wire.contains("NONCE_LEEWAY_30S_V11")
+        // QueryProjectGraph SDK tool returns linked episode & canonical entities
+        let qpg = eng.execute_tool(.QueryProjectGraph { query: "dispatch failing", active_paths: ["src/gateway.rs"], top_k: 4 })
+        assert qpg.ok && qpg.payload_json.contains("NONCE_LEEWAY_30S_V11")
     }
 }

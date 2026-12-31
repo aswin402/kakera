@@ -2375,7 +2375,242 @@ priv fn build_w66() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 66 benchmark workloads (`W1`–`W66`) deterministically!
+// ============================================================================
+// Frontier 2026 Wave-10 Workloads (`W67`–`W70`): Lifelong Project ContextGraph v11
+//   - W67: Cross-Session Project ContextGraph (`CodeRipple` + `SharedEntity` multi-hop memory recall)
+//   - W68: Natural-Language Negation Supersession, Canonical Entity Aliases (`pg` <-> `PostgreSQL`) & Multi-Token Values
+//   - W69: Static `CodeGraph` -> `ContextGraph` Ripple Fusion under tight 8K SLM pressure
+//   - W70: Dense Multi-Subsystem Graph Scale & Epoch-Cached `ViewGraph` Intent-Switching Marathon
+// ============================================================================
+
+priv fn build_w67() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W67_ZERO_DROP: preserve caller-to-callee cross-session invariants"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_gw = bloodycontext.ResourceKey.file("src/gateway_router.rs")
+
+    // Prior session recorded a gotcha on `src/auth_core.rs` (NOT `src/gateway_router.rs`!)
+    // Zero lexical/concept overlap with the caller query — ONLY reachable via `CodeRipple` Project Graph!
+    let prior: Vec<bloodycontext.EpisodicMemoryItem> = [
+        bloodycontext.EpisodicMemoryItem {
+            episode_id: 1, session_id: "sess_prev_auth", kind: "fix_recipe", scope: "src/auth_core.rs",
+            title: "MONOTONIC_CLOCK_BUCKET",
+            body: "NONCE_CLOCK_SKEW_V11: monotonic bucket needs 30s drift slack in auth_core",
+            entities: ["VerifyJwtToken", "postgresql", "NONCE_CLOCK_SKEW_V11"],
+            merkle_ref: "artifact://w67_auth", support_count: 3, utility_score: 0.92,
+            created_epoch: 1, last_recalled_epoch: 1, archived: false
+        },
+        bloodycontext.EpisodicMemoryItem {
+            episode_id: 2, session_id: "sess_prev_db", kind: "gotcha", scope: "src/pool_mgr.rs",
+            title: "PG_POOL_EXHAUSTION",
+            body: "Release pg pool slot immediately after abort (POOL_DRAIN_V11)",
+            entities: ["pg", "POOL_DRAIN_V11"],
+            merkle_ref: "artifact://w67_db", support_count: 2, utility_score: 0.86,
+            created_epoch: 2, last_recalled_epoch: 2, archived: false
+        }
+    ]
+    steps.push(TraceStep { event: .LoadMemoryBank { items: move prior }, oracle_needed_resources: [], oracle_required_constraints: [] })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (4K SLM): Investigate status 401 drops in src/gateway_router.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step(
+        "w67_gw", "src/gateway_router.rs",
+        "// GATEWAY_DISPATCH_V11\npub fn dispatch_edge(req_id: u64) -> bool { check_edge_header(req_id) }\n",
+        [k_gw.clone()], cons
+    ))
+    // Static CodeGraph reveals `src/gateway_router.rs` is a caller of `src/auth_core.rs`!
+    steps.push(TraceStep {
+        event: .SyncCodeRipple {
+            target_path: "src/auth_core.rs"
+            symbol: .Some("VerifyJwtToken")
+            caller_paths: ["src/gateway_router.rs"]
+            test_paths: ["tests/gateway_router_test.rs"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..6 {
+        let p = "src/distractor_w67_$i.rs"
+        steps.push(read_step("w67_d_$i", p, synth_code("distractor_w67_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    // Final query NEVER mentions `auth_core.rs`, `clock`, `drift`, or `VerifyJwtToken` — only `src/gateway_router.rs`!
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Why are edge calls inside src/gateway_router.rs dropping with status 401?"
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_gw], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["NONCE_CLOCK_SKEW_V11", "GATEWAY_DISPATCH_V11", "RULE_W67_ZERO_DROP"])
+    BenchmarkWorkload {
+        id: "W67_ProjectGraphCrossSessionRipple", name: "W67: Project ContextGraph Cross-Session CodeRipple Multi-Hop (4K SLM)",
+        system_prompt: "You use the cross-session Project ContextGraph to connect caller edits to prior-session callee fixes.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+priv fn build_w68() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W68_AUDIT_TRAIL: keep full compliance log"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Initial stack database=pg timeout = 30 seconds and use Redis for caching."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..7 {
+        let p = "src/service_w68_$i.rs"
+        steps.push(read_step("w68_r_$i", p, synth_code("service_w68_$i", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    // Natural-language alias & negation supersessions (`pg` <-> `PostgreSQL`, `30 seconds` -> `90 seconds`, `Redis` -> `Memcached`)
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Migration update: We dropped PostgreSQL and use SQLite now; set timeout to 90 seconds; instead of Redis use Memcached."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 7..12 {
+        let p = "src/service_w68_$i.rs"
+        steps.push(read_step("w68_r_$i", p, synth_code("service_w68_$i", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Confirm the active database, timeout, and caching stack before deploying."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let last_i = steps.len() - 1
+    needles.insert(last_i, ["SQLite", "90 seconds", "Memcached", "RULE_W68_AUDIT_TRAIL"])
+    forbidden.insert(last_i, ["database=pg", "timeout = 30 seconds", "use Redis for caching"])
+    BenchmarkWorkload {
+        id: "W68_NaturalLanguageAliasSupersession", name: "W68: Canonical Entity Aliases & Natural-Language Fact Supersession (8K SLM)",
+        system_prompt: "You enforce up-to-date active configuration facts across alias & natural-language migrations.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+priv fn build_w69() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W69_WIRE_COMPAT: preserve frame header ABI"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_codec = bloodycontext.ResourceKey.file("src/ledger_codec.rs")
+    let k_worker = bloodycontext.ResourceKey.file("src/sync_worker.rs")
+    let k_test = bloodycontext.ResourceKey.file("tests/ledger_sync_test.rs")
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (4K SLM): Refactor frame encoding safely without breaking callers.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step(
+        "w69_c", "src/ledger_codec.rs",
+        "// ENCODE_FRAME_V11\npub fn encode_frame_v2(len: u64) -> u64 { len * 2 }\n",
+        [k_codec.clone()], cons
+    ))
+    let worker_body = synth_code("sync_worker", 1, 12)
+    worker_body.push("pub fn call_encode_frame() -> u64 { /* SYNC_CALLER_V11 */ encode_frame_v2(64) }\n")
+    worker_body.push(synth_code("sync_worker_tail", 1, 12))
+    steps.push(read_step("w69_w", "src/sync_worker.rs", worker_body, [k_worker.clone()], cons))
+    let test_body = synth_code("ledger_sync_test", 1, 12)
+    test_body.push("pub fn assert_frame_roundtrip() -> bool { /* SYNC_TEST_V11 */ true }\n")
+    test_body.push(synth_code("ledger_sync_test_tail", 1, 12))
+    steps.push(read_step("w69_t", "tests/ledger_sync_test.rs", test_body, [k_test.clone()], cons))
+    steps.push(TraceStep {
+        event: .SyncCodeRipple {
+            target_path: "src/ledger_codec.rs"
+            symbol: .Some("encode_frame_v2")
+            caller_paths: ["src/sync_worker.rs"]
+            test_paths: ["tests/ledger_sync_test.rs"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..12 {
+        let p = "src/unrelated_w69_$i.rs"
+        steps.push(read_step("w69_u_$i", p, synth_code("unrelated_w69_$i", 1, 36), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(write_step(
+        "w69_edit", "src/ledger_codec.rs",
+        "// ENCODE_FRAME_V11\npub fn encode_frame_v2(len: u64) -> u64 { len * 2 + 8 }\n",
+        [k_codec.clone()], cons
+    ))
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Audit regressions after changing src/ledger_codec.rs."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_codec], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["ENCODE_FRAME_V11", "SYNC_CALLER_V11", "SYNC_TEST_V11", "RULE_W69_WIRE_COMPAT"])
+    BenchmarkWorkload {
+        id: "W69_CodeRippleEditImpactFusion", name: "W69: Static CodeGraph -> ContextGraph Edit-Ripple Fusion (4K SLM)",
+        system_prompt: "You preserve static callers and tests fused into ContextGraph via CodeRipple edges.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+priv fn build_w70() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W70_SUB_MS_GRAPH: maintain deterministic indexed traversal"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (32K): Maintain 3 subsystems — Auth (AUTH_V11_ROOT), Billing (BILL_V11_ROOT), Search (SEARCH_V11_ROOT).", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .SkillLoaded {
+            skill_name: "graph-perf-skill",
+            summary: "SKILL_V11_INDEXED: prefer O(deg) adjacency lookups and epoch-cached views",
+            instructions: "Always maintain typed_out_idx and epoch-keyed ViewGraph caches.",
+            triggers: ["graph", "scale", "latency", "view"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..24 {
+        let sub = if i % 3 == 0 { "auth" } else if i % 3 == 1 { "billing" } else { "search" }
+        let p = "src/${sub}_mod_$i.rs"
+        steps.push(read_step("w70_r_$i", p, synth_code("${sub}_mod_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        if i % 6 == 5 {
+            let q = if i == 5 {
+                "Why did auth_mod_3 fail validation?"
+            } else if i == 11 {
+                "Check active skill rules for graph latency."
+            } else if i == 17 {
+                "Locate symbol billing_mod_10 in src/billing_mod_10.rs."
+            } else {
+                "Provide a high-level overview summarizing architecture across all subsystems."
+            }
+            steps.push(TraceStep {
+                event: .UserMessage { text: q, constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Summarize the full architecture across all subsystems and confirm active skill guidelines."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["AUTH_V11_ROOT", "BILL_V11_ROOT", "SEARCH_V11_ROOT", "SKILL_V11_INDEXED", "RULE_W70_SUB_MS_GRAPH"])
+    BenchmarkWorkload {
+        id: "W70_LargeGraphScaleIntentSwitching", name: "W70: Dense Multi-Subsystem Graph Scale & Epoch ViewGraph Marathon (32K)",
+        system_prompt: "You scale indexed multi-view graph retrieval cleanly across dense sessions and intent shifts.",
+        model: bloodycontext.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 70 benchmark workloads (`W1`–`W70`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -2453,5 +2688,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w64(),
         build_w65(),
         build_w66(),
+        // Frontier 2026 Wave-10 Workloads (W67-W70: BloodyContext v11 — Lifelong Project ContextGraph, CodeRipple Fusion, Canonical NL Supersession, Indexed ViewGraph Scale):
+        build_w67(),
+        build_w68(),
+        build_w69(),
+        build_w70(),
     ]
 }

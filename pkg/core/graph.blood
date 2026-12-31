@@ -54,10 +54,17 @@ pub struct ContextGraph {
     pub out_weight: Map<u64, f64>
     pub node_meta: std.OrderedMap<u64, GraphNodeMeta>
     pub typed_edges: Vec<TypedEdge>
+    pub typed_out_idx: Map<u64, Vec<u64>>
+    pub typed_in_idx: Map<u64, Vec<u64>>
+    pub superseded_nodes_cache: Set<u64>
     pub facts: Vec<BitemporalFact>
     pub next_fact_id: u64
     pub cached_insights: Vec<CommunityInsight>
     pub insights_dirty: bool
+    pub graph_epoch: u64
+    pub view_cache: Map<QueryIntent, (u64, ViewGraph)>
+    pub view_cache_hits: u64
+    pub view_cache_misses: u64
 }
 
 pub fn ContextGraph.new() -> ContextGraph {
@@ -66,10 +73,17 @@ pub fn ContextGraph.new() -> ContextGraph {
         out_weight: Map.new()
         node_meta: std.OrderedMap.new()
         typed_edges: []
+        typed_out_idx: Map.new()
+        typed_in_idx: Map.new()
+        superseded_nodes_cache: Set.new()
         facts: []
         next_fact_id: 1
         cached_insights: []
         insights_dirty: false
+        graph_epoch: 1
+        view_cache: Map.new()
+        view_cache_hits: 0
+        view_cache_misses: 0
     }
 }
 
@@ -161,6 +175,12 @@ pub fn ContextGraph.register_typed_node(
     epoch: u64,
 ) {
     g.add_node(node_id)
+    let has_sup = for b in badges {
+        if b == .Superseded { break true }
+    } else { false }
+    if has_sup {
+        let _ = g.superseded_nodes_cache.insert(node_id)
+    }
     g.node_meta.insert(node_id, GraphNodeMeta {
         node_id
         category
@@ -169,10 +189,14 @@ pub fn ContextGraph.register_typed_node(
         turn_index
         epoch
     })
+    g.graph_epoch += 1
 }
 
 /// Dynamically adds a semantic badge to a graph node (A-MEM memory evolution).
 pub fn ContextGraph.add_badge(mut g: ContextGraph, node_id: u64, badge: bloodycontext.ContextBadge) {
+    if badge == .Superseded {
+        let _ = g.superseded_nodes_cache.insert(node_id)
+    }
     if g.node_meta.get_cloned(node_id) is .Some(meta) {
         let exists = for b in meta.badges {
             if b == badge { break true }
@@ -180,12 +204,16 @@ pub fn ContextGraph.add_badge(mut g: ContextGraph, node_id: u64, badge: bloodyco
         if !exists {
             meta.badges.push(badge)
             g.node_meta.insert(node_id, move meta)
+            g.graph_epoch += 1
         }
     }
 }
 
 /// Dynamically removes a badge from a graph node (e.g., `ActiveSkill -> UnloadedSkill`, `ActiveError -> Resolved`).
 pub fn ContextGraph.remove_badge(mut g: ContextGraph, node_id: u64, badge: bloodycontext.ContextBadge) {
+    if badge == .Superseded {
+        let _ = g.superseded_nodes_cache.remove(node_id)
+    }
     if g.node_meta.get_cloned(node_id) is .Some(meta) {
         let kept: Vec<bloodycontext.ContextBadge> = []
         for b in meta.badges {
@@ -193,10 +221,38 @@ pub fn ContextGraph.remove_badge(mut g: ContextGraph, node_id: u64, badge: blood
         }
         meta.badges = move kept
         g.node_meta.insert(node_id, move meta)
+        g.graph_epoch += 1
     }
 }
 
-/// Connects two dots with a typed bitemporal relationship AND updates the weighted PPR adjacency graph!
+/// Rebuilds O(deg) typed-edge adjacency & superseded-node indexes (e.g. after snapshot rehydration).
+pub fn ContextGraph.rebuild_indexes(mut g: ContextGraph) {
+    g.typed_out_idx = Map.new()
+    g.typed_in_idx = Map.new()
+    g.superseded_nodes_cache = Set.new()
+    for i in 0..g.typed_edges.len() {
+        let e = g.typed_edges[i]
+        let out_l = g.typed_out_idx.lookup(e.from) ?? []
+        out_l.push(i)
+        g.typed_out_idx.insert(e.from, move out_l)
+        let in_l = g.typed_in_idx.lookup(e.to) ?? []
+        in_l.push(i)
+        g.typed_in_idx.insert(e.to, move in_l)
+    }
+    for nid in g.node_meta.keys() {
+        if g.node_meta.get_view(nid) is .Some(m) {
+            for b in m.badges {
+                if b == .Superseded {
+                    let _ = g.superseded_nodes_cache.insert(nid)
+                    break
+                }
+            }
+        }
+    }
+    g.graph_epoch += 1
+}
+
+/// Connects two dots with a typed bitemporal relationship in O(deg(from)) AND updates the PPR graph!
 pub fn ContextGraph.add_typed_edge(
     mut g: ContextGraph,
     from: u64,
@@ -207,28 +263,52 @@ pub fn ContextGraph.add_typed_edge(
 ) {
     if from == to || weight <= 0.0 { return }
     g.add_undirected_edge(from, to, weight, 0.95)
-    for i in 0..g.typed_edges.len() {
-        let e = g.typed_edges[i]
-        if e.from == from && e.to == to && e.kind == kind && e.invalidated_turn is .None {
-            return
+    if g.typed_out_idx.get_view(from) is .Some(out_idxs) {
+        for idx in out_idxs {
+            if idx < g.typed_edges.len() {
+                let e = g.typed_edges[idx]
+                if e.to == to && e.kind == kind && e.invalidated_turn is .None {
+                    return
+                }
+            }
         }
     }
+    let edge_idx = g.typed_edges.len()
     g.typed_edges.push(TypedEdge {
         from, to, kind, weight, created_turn: turn, invalidated_turn: .None
     })
+    let out_l = g.typed_out_idx.lookup(from) ?? []
+    out_l.push(edge_idx)
+    g.typed_out_idx.insert(from, move out_l)
+    let in_l = g.typed_in_idx.lookup(to) ?? []
+    in_l.push(edge_idx)
+    g.typed_in_idx.insert(to, move in_l)
     g.insights_dirty = true
+    g.graph_epoch += 1
 }
 
-/// Bitemporally invalidates active typed edges incident to a superseded node (Graphiti semantics),
-/// while preserving permanent causal audit edges (`FixedBy`, `Supersedes`)!
+/// Bitemporally invalidates active typed edges incident to a superseded node in O(deg(node_id))!
+/// Preserves permanent causal audit edges (`FixedBy`, `Supersedes`).
 pub fn ContextGraph.invalidate_edges_for_node(mut g: ContextGraph, node_id: u64, turn: u64) {
-    for i in 0..g.typed_edges.len() {
-        let e = g.typed_edges[i]
-        if (e.from == node_id || e.to == node_id) && e.invalidated_turn is .None
-            && e.kind != .FixedBy && e.kind != .Supersedes {
-            g.typed_edges[i] = TypedEdge { invalidated_turn: .Some(turn), ..e }
-            g.insights_dirty = true
+    let changed = false
+    let idxs: Vec<u64> = []
+    if g.typed_out_idx.get_view(node_id) is .Some(ol) {
+        for idx in ol { idxs.push(idx) }
+    }
+    if g.typed_in_idx.get_view(node_id) is .Some(il) {
+        for idx in il { idxs.push(idx) }
+    }
+    for idx in idxs {
+        if idx >= g.typed_edges.len() { continue }
+        let e = g.typed_edges[idx]
+        if e.invalidated_turn is .None && e.kind != .FixedBy && e.kind != .Supersedes {
+            g.typed_edges[idx] = TypedEdge { invalidated_turn: .Some(turn), ..e }
+            changed = true
         }
+    }
+    if changed {
+        g.insights_dirty = true
+        g.graph_epoch += 1
     }
 }
 
@@ -296,20 +376,44 @@ pub fn ContextGraph.hipporag2_associative_ppr(
     g.acl_local_push_ppr(seeds, 0.22, 1e-4, 1_800)
 }
 
-/// Traces connected dots & typed edges up to `max_hops` away from `root_node` via BFS!
+/// Traces connected dots & typed edges up to `max_hops` away from `root_node` in O(local neighborhood) via indexed BFS!
 pub fn ContextGraph.trace_lineage(g: ContextGraph, root_node: u64, max_hops: u64) -> LineageReport {
     let visited: Set<u64> = Set.new()
     let q: std.VecDeque<(u64, u64)> = std.VecDeque.new()
     let _ = visited.insert(root_node)
     q.push_back((root_node, 0))
     let hops_lim = std.num.min(max_hops, 4)
+    let use_idx = !g.typed_out_idx.is_empty() || !g.typed_in_idx.is_empty()
     while !q.is_empty() {
         let .Some((u, d)) = q.pop_front() else { break }
         if d >= hops_lim { continue }
-        for e in g.typed_edges {
-            if e.invalidated_turn is .Some(_) { continue }
-            if e.from == u && visited.insert(e.to) { q.push_back((e.to, d + 1)) }
-            if e.to == u && visited.insert(e.from) { q.push_back((e.from, d + 1)) }
+        if use_idx {
+            if g.typed_out_idx.get_view(u) is .Some(ol) {
+                for idx in ol {
+                    if idx < g.typed_edges.len() {
+                        let e = g.typed_edges[idx]
+                        if e.invalidated_turn is .None && visited.insert(e.to) {
+                            q.push_back((e.to, d + 1))
+                        }
+                    }
+                }
+            }
+            if g.typed_in_idx.get_view(u) is .Some(il) {
+                for idx in il {
+                    if idx < g.typed_edges.len() {
+                        let e = g.typed_edges[idx]
+                        if e.invalidated_turn is .None && visited.insert(e.from) {
+                            q.push_back((e.from, d + 1))
+                        }
+                    }
+                }
+            }
+        } else {
+            for e in g.typed_edges {
+                if e.invalidated_turn is .Some(_) { continue }
+                if e.from == u && visited.insert(e.to) { q.push_back((e.to, d + 1)) }
+                if e.to == u && visited.insert(e.from) { q.push_back((e.from, d + 1)) }
+            }
         }
     }
     let nodes: Vec<GraphNodeMeta> = []
@@ -319,9 +423,25 @@ pub fn ContextGraph.trace_lineage(g: ContextGraph, root_node: u64, max_hops: u64
         }
     }
     let edges: Vec<TypedEdge> = []
-    for e in g.typed_edges {
-        if e.invalidated_turn is .None && visited.contains(e.from) && visited.contains(e.to) {
-            edges.push(e)
+    if use_idx {
+        let seen_e: Set<u64> = Set.new()
+        for nid in visited.items_view() {
+            if g.typed_out_idx.get_view(nid) is .Some(ol) {
+                for idx in ol {
+                    if idx < g.typed_edges.len() && seen_e.insert(idx) {
+                        let e = g.typed_edges[idx]
+                        if e.invalidated_turn is .None && visited.contains(e.to) {
+                            edges.push(e)
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for e in g.typed_edges {
+            if e.invalidated_turn is .None && visited.contains(e.from) && visited.contains(e.to) {
+                edges.push(e)
+            }
         }
     }
     LineageReport { root_node, nodes: move nodes, edges: move edges }
@@ -427,6 +547,7 @@ pub fn ContextGraph.remove_node(mut g: ContextGraph, u: u64) {
     }
     g.facts = move kept_f
     g.insights_dirty = true
+    g.rebuild_indexes()
     for k in g.adj.keys() {
         if g.adj.get_cloned(k) is .Some(es) {
             let kept: Vec<GraphEdge> = []
@@ -455,7 +576,10 @@ pub fn ContextGraph.purge_matching_facts(mut g: ContextGraph, needle_lower: str)
         if hit { removed += 1 } else { kept.push(move f) }
     }
     g.facts = move kept
-    if removed > 0 { g.insights_dirty = true }
+    if removed > 0 {
+        g.insights_dirty = true
+        g.graph_epoch += 1
+    }
     removed
 }
 
@@ -486,9 +610,10 @@ pub fn classify_query_intent(query: str) -> QueryIntent {
     for k in causal_kws { if ql.contains(k) { causal_s += 2 } }
     if ql.starts_with("why") { causal_s += 2 }
 
-    let temp_kws: [str; 14] = [
-        "changed", "previously", "before ", "after ", "history", "timeline", "latest",
-        "current config", "replaced", "migrated", "switched", "superseded", "originally", "in what order"
+    let temp_kws: [str; 16] = [
+        "changed", "previously", "before we ", "before switching", "before the migration",
+        "used to ", "history", "timeline", "latest", "current config",
+        "replaced", "migrated", "switched", "superseded", "originally", "in what order"
     ]
     for k in temp_kws { if ql.contains(k) { temp_s += 2 } }
     if ql.contains("now use") || ql.contains("updated ") || ql.contains("active config") { temp_s += 2 }
@@ -545,6 +670,7 @@ pub fn magma_edge_alignment(kind: bloodycontext.GraphEdgeKind, intent: QueryInte
             .Supersedes => 0.55
             .TemporalNext => 0.45
             .ToolProduced => 1.15
+            .CodeRipple => 1.85
         }
         .TemporalEvolution => match kind {
             .Supersedes => 2.35
@@ -562,6 +688,7 @@ pub fn magma_edge_alignment(kind: bloodycontext.GraphEdgeKind, intent: QueryInte
             .CoEpisodePeer => 0.80
             .GovernsScope => 0.70
             .SharedHandoff => 0.80
+            .CodeRipple => 1.35
         }
         .SkillSpec => match kind {
             .SkillGuides => 2.35
@@ -579,10 +706,12 @@ pub fn magma_edge_alignment(kind: bloodycontext.GraphEdgeKind, intent: QueryInte
             .ToolProduced => 0.75
             .TemporalNext => 0.55
             .Supersedes => 0.55
+            .CodeRipple => 1.15
         }
         .EntityLookup => match kind {
             .ModifiesResource => 2.25
             .MentionsEntity => 2.15
+            .CodeRipple => 2.10
             .ToolProduced => 1.70
             .SharedHandoff => 1.50
             .ImplementsSpec => 1.35
@@ -603,6 +732,7 @@ pub fn magma_edge_alignment(kind: bloodycontext.GraphEdgeKind, intent: QueryInte
             .ImplementsSpec => 1.85
             .SharedHandoff => 1.65
             .GovernsScope => 1.55
+            .CodeRipple => 1.55
             .FixedBy => 1.35
             .CoEpisodePeer => 1.30
             .SkillGuides => 1.25
@@ -615,6 +745,7 @@ pub fn magma_edge_alignment(kind: bloodycontext.GraphEdgeKind, intent: QueryInte
             .Supersedes => 0.70
         }
         .Balanced => match kind {
+            .CodeRipple => 0.95
             .DecidedBecause => 1.35
             .SkillGuides => 1.35
             .ImplementsSpec => 1.30
@@ -650,12 +781,20 @@ pub struct ViewGraph {
 }
 
 priv fn node_is_superseded(g: ContextGraph, nid: u64) -> bool {
+    if g.superseded_nodes_cache.contains(nid) { return true }
+    if !g.superseded_nodes_cache.is_empty() { return false }
     if g.node_meta.get_view(nid) is .Some(m) {
         for b in m.badges {
             if b == .Superseded { return true }
         }
     }
     false
+}
+
+priv fn pack_node_pair(a: u64, b: u64) -> u64 {
+    let lo = std.num.min(a, b)
+    let hi = std.num.max(a, b)
+    (lo << 32) | (hi & 0xFFFFFFFF)
 }
 
 priv fn vg_intern(mut vg: ViewGraph, u: u64) -> u64 {
@@ -713,18 +852,14 @@ pub fn ContextGraph.build_view_graph(g: ContextGraph, intent: QueryIntent) -> Vi
         let wb = std.f64.max(wf * 0.85, 0.02)
         vg_push_edge(mut vg, te.from, te.to, wf, te.kind)
         vg_push_edge(mut vg, te.to, te.from, wb, te.kind)
-        let p_lo = std.num.min(te.from, te.to)
-        let p_hi = std.num.max(te.from, te.to)
-        let _ = typed_pairs.insert(p_lo * 1_000_003 + p_hi)
+        let _ = typed_pairs.insert(pack_node_pair(te.from, te.to))
     }
 
     if g.typed_edges.len() < 4 {
         for u in g.adj.keys() {
             if g.adj.get_view(u) is .Some(es) {
                 for e in es {
-                    let p_lo = std.num.min(u, e.to)
-                    let p_hi = std.num.max(u, e.to)
-                    if typed_pairs.contains(p_lo * 1_000_003 + p_hi) { continue }
+                    if typed_pairs.contains(pack_node_pair(u, e.to)) { continue }
                     let sup_scale = if only_valid && (node_is_superseded(g, u) || node_is_superseded(g, e.to)) { 0.08 } else { 1.0 }
                     let w = std.f64.max(e.weight * 0.30 * sup_scale, 0.01)
                     vg_push_edge(mut vg, u, e.to, w, .CausalParent)
@@ -733,6 +868,19 @@ pub fn ContextGraph.build_view_graph(g: ContextGraph, intent: QueryIntent) -> Vi
         }
     }
     vg
+}
+
+/// Epoch-cached zero-clone `ViewGraph` builder (`v11`): skips O(|E|) rebuild when `graph_epoch` is unchanged!
+pub fn ContextGraph.ensure_view_graph(mut g: ContextGraph, intent: QueryIntent) {
+    if g.view_cache.get_view(intent) is .Some(entry) {
+        if entry.0 == g.graph_epoch {
+            g.view_cache_hits += 1
+            return
+        }
+    }
+    g.view_cache_misses += 1
+    let vg = g.build_view_graph(intent)
+    g.view_cache.insert(intent, (g.graph_epoch, move vg))
 }
 
 /// MAGMA 4-View Multi-Graph Query-Adaptive Associative PPR using a zero-clone `ViewGraph`.
@@ -1400,11 +1548,12 @@ priv fn trim_fact_punct(s: str) -> str {
 }
 
 priv fn is_valid_fact_value(v: str) -> bool {
-    if v.is_empty() || v.len() > 48 { return false }
-    if v.contains(" ") || v.contains("\n") || v.contains("\t") { return false }
+    if v.is_empty() || v.len() > 64 { return false }
+    if v.contains("\n") || v.contains("\t") { return false }
     let low = std.text.ascii_lower_str(v)
     if low == "the" || low == "a" || low == "an" || low == "is" || low == "to" || low == "for"
-        || low == "and" || low == "or" || low == "with" || low == "from" || low == "in" || low == "on" {
+        || low == "and" || low == "or" || low == "with" || low == "from" || low == "in" || low == "on"
+        || low == "this" || low == "that" || low == "it" || low == "now" || low == "not" || low == "no" {
         return false
     }
     let has_alnum = false
@@ -1417,8 +1566,95 @@ priv fn is_valid_fact_value(v: str) -> bool {
     has_alnum
 }
 
+/// Zero-LLM canonical engineering entity alias resolver (`v11`):
+/// collapses technology aliases (`pg`/`postgres`/`PostgreSQL` -> `postgresql`, `k8s` -> `kubernetes`)
+/// while preserving exact cryptographic/protocol identifiers (`Ed25519`, `RS256`, `HS256`) verbatim!
+pub fn canonicalize_entity_token(raw: str) -> str {
+    let clean = std.text.ascii_lower_str(trim_fact_punct(raw.trim()))
+    match clean {
+        "pg" | "postgres" | "postgresql" | "psql" => "postgresql"
+        "k8s" | "kube" | "kubernetes" => "kubernetes"
+        "ts" | "typescript" => "typescript"
+        "js" | "javascript" => "javascript"
+        "py" | "python3" | "python" => "python"
+        "rs" | "rustlang" | "rust" => "rust"
+        "sqlite3" | "sqlite" => "sqlite"
+        "mongo" | "mongodb" => "mongodb"
+        "redis-server" | "redis" => "redis"
+        "memcache" | "memcached" => "memcached"
+        "gql" | "graphql" => "graphql"
+        "jwt" | "jsonwebtoken" => "jwt"
+        "tls" | "ssl" | "https" => "tls"
+        "oauth2" | "oauth" => "oauth"
+        "rmq" | "rabbitmq" => "rabbitmq"
+        "ddb" | "dynamodb" => "dynamodb"
+        "elasticsearch" => "elasticsearch"
+        "clickhouse" => "clickhouse"
+        _ => clean
+    }
+}
+
+priv fn is_known_tech_entity(raw: str) -> bool {
+    let c = canonicalize_entity_token(raw)
+    match c {
+        "postgresql" | "kubernetes" | "typescript" | "javascript" | "python" | "rust"
+        | "sqlite" | "mongodb" | "redis" | "memcached" | "graphql" | "jwt" | "tls"
+        | "oauth" | "rabbitmq" | "dynamodb" | "elasticsearch" | "clickhouse"
+        | "dragonfly" | "kafka" | "nats" | "mysql" | "mariadb" | "duckdb" | "grpc"
+        | "nginx" | "envoy" | "docker" | "podman" => true
+        _ => false
+    }
+}
+
+priv fn fact_keys_equivalent(a: str, b: str) -> bool {
+    let la = std.text.ascii_lower_str(a)
+    let lb = std.text.ascii_lower_str(b)
+    if la == lb { return true }
+    let ca = match la {
+        "db" | "database" | "db_backend" | "datastore" => "database"
+        "cache" | "caching" | "cache_backend" | "cache_store" => "cache_backend"
+        "port" | "bind_port" | "listen_port" => "port"
+        _ => la
+    }
+    let cb = match lb {
+        "db" | "database" | "db_backend" | "datastore" => "database"
+        "cache" | "caching" | "cache_backend" | "cache_store" => "cache_backend"
+        "port" | "bind_port" | "listen_port" => "port"
+        _ => lb
+    }
+    ca == cb
+}
+
+priv fn is_unit_token(tok: str) -> bool {
+    match std.text.ascii_lower_str(trim_fact_punct(tok)) {
+        "ms" | "s" | "sec" | "secs" | "second" | "seconds"
+        | "min" | "mins" | "minute" | "minutes"
+        | "hr" | "hrs" | "hour" | "hours" | "day" | "days"
+        | "kb" | "mb" | "gb" | "tb" | "bytes"
+        | "tokens" | "attempts" | "retries" | "requests" | "rps" | "workers" | "threads" => true
+        _ => false
+    }
+}
+
+priv fn starts_with_digit(s: str) -> bool {
+    if s.is_empty() { return false }
+    let b = s.byte(0)
+    b >= 48 && b <= 57
+}
+
+priv fn is_cfg_or_domain_key(raw_k: str) -> bool {
+    let lk = std.text.ascii_lower_str(raw_k)
+    raw_k.contains("_") || raw_k.contains("-") || lk == "port" || lk == "host"
+        || lk == "cipher" || lk == "backend" || lk == "engine" || lk == "model"
+        || lk == "database" || lk == "db" || lk == "cache" || lk == "caching"
+        || lk == "timeout" || lk == "ttl" || lk == "retries" || lk == "limit"
+        || lk == "auth" || lk == "queue" || lk == "broker" || lk == "storage"
+}
+
 /// Extracts canonical declarative `(key, value, raw_snippet)` pairs from User/Assistant/Config text.
-pub fn extract_declarative_facts(text: str) -> Vec<(str, str, str)> {
+/// When `enable_nl_aliases` is true (`v11`), also parses spaced `key = val [unit]` and natural clauses
+/// (`set timeout to 90 seconds`, `use Redis for caching`, `bind port 9090`).
+pub fn extract_declarative_facts_ex(text: str, enable_nl_aliases: bool) -> Vec<(str, str, str)> {
     let out: Vec<(str, str, str)> = []
     let seen: Set<str> = Set.new()
     let cap_len = std.num.min(text.len(), 2_048)
@@ -1432,30 +1668,122 @@ pub fn extract_declarative_facts(text: str) -> Vec<(str, str, str)> {
         }
     }
 
-    for i in 0..words.len() {
+    let n = words.len()
+    for i in 0..n {
         let w = words[i]
-        if w.contains("=") && !w.contains("==") && !w.contains("!=") && !w.contains("<=") && !w.contains(">=") && !w.contains("=>") {
+        // 1. Compact `key=val` (+ optional numeric unit token like `timeout=30 seconds` in v11)
+        if w.contains("=") && w != "=" && !w.contains("==") && !w.contains("!=") && !w.contains("<=") && !w.contains(">=") && !w.contains("=>") {
             if (try w.find("=")).ok() is .Some(eq_i) {
                 let raw_k = trim_fact_punct(w[0..eq_i].clone())
                 let raw_v = trim_fact_punct(w[(eq_i + 1)..w.len()].clone())
                 if is_valid_fact_key(raw_k) && is_valid_fact_value(raw_v) {
+                    let full_v = raw_v.clone()
+                    let snip = "$raw_k=$raw_v"
+                    if enable_nl_aliases && starts_with_digit(raw_v) && i + 1 < n && is_unit_token(words[i + 1]) {
+                        let u = trim_fact_punct(words[i + 1])
+                        full_v = "$raw_v $u"
+                        snip = "$raw_k=$raw_v $u"
+                    }
                     let nk = std.text.ascii_lower_str(raw_k)
                     if seen.insert(nk.clone()) {
-                        out.push((move nk, raw_v.clone(), "$raw_k=$raw_v"))
+                        out.push((move nk, move full_v, move snip))
                     }
                 }
             }
         }
-        if w.ends_with(":") && !w.contains("://") && i + 1 < words.len() {
+        // 2. Spaced `key = val [unit]` (`v11`)
+        if enable_nl_aliases && i + 2 < n && words[i + 1] == "=" {
+            let raw_k = trim_fact_punct(w)
+            let raw_v = trim_fact_punct(words[i + 2])
+            if is_valid_fact_key(raw_k) && is_valid_fact_value(raw_v) {
+                let full_v = raw_v.clone()
+                let snip = "$raw_k = $raw_v"
+                if starts_with_digit(raw_v) && i + 3 < n && is_unit_token(words[i + 3]) {
+                    let u = trim_fact_punct(words[i + 3])
+                    full_v = "$raw_v $u"
+                    snip = "$raw_k = $raw_v $u"
+                }
+                let nk = std.text.ascii_lower_str(raw_k)
+                if seen.insert(nk.clone()) {
+                    out.push((move nk, move full_v, move snip))
+                }
+            }
+        }
+        // 3. `key: val [unit]`
+        if w.ends_with(":") && !w.contains("://") && i + 1 < n {
             let raw_k = trim_fact_punct(w[0..(w.len() - 1)].clone())
             let raw_v = trim_fact_punct(words[i + 1])
-            if is_valid_fact_key(raw_k) && is_valid_fact_value(raw_v) && !raw_v.contains("=") {
+            if is_valid_fact_key(raw_k) && is_valid_fact_value(raw_v) && !raw_v.contains("=") && is_cfg_or_domain_key(raw_k) {
+                let full_v = raw_v.clone()
+                let snip = "$raw_k: $raw_v"
+                if enable_nl_aliases && starts_with_digit(raw_v) && i + 2 < n && is_unit_token(words[i + 2]) {
+                    let u = trim_fact_punct(words[i + 2])
+                    full_v = "$raw_v $u"
+                    snip = "$raw_k: $raw_v $u"
+                }
                 let lk = std.text.ascii_lower_str(raw_k)
-                let is_cfg_k = raw_k.contains("_") || raw_k.contains("-") || lk == "port" || lk == "host"
-                    || lk == "cipher" || lk == "backend" || lk == "engine" || lk == "model"
-                if is_cfg_k {
-                    if seen.insert(lk.clone()) {
-                        out.push((move lk, raw_v.clone(), "$raw_k: $raw_v"))
+                if seen.insert(lk.clone()) {
+                    out.push((move lk, move full_v, move snip))
+                }
+            }
+        }
+        if !enable_nl_aliases { continue }
+        // 4. Natural clauses (`v11`): `set <key> to <val> [unit]`, `<key> is now <val> [unit]`, `use <tech> for <key>`
+        let wl = std.text.ascii_lower_str(trim_fact_punct(w))
+        if wl == "set" && i + 3 < n && std.text.ascii_lower_str(trim_fact_punct(words[i + 2])) == "to" {
+            let raw_k = trim_fact_punct(words[i + 1])
+            let raw_v = trim_fact_punct(words[i + 3])
+            if is_valid_fact_key(raw_k) && is_valid_fact_value(raw_v) && is_cfg_or_domain_key(raw_k) {
+                let full_v = raw_v.clone()
+                let snip = "set $raw_k to $raw_v"
+                if starts_with_digit(raw_v) && i + 4 < n && is_unit_token(words[i + 4]) {
+                    let u = trim_fact_punct(words[i + 4])
+                    full_v = "$raw_v $u"
+                    snip = "set $raw_k to $raw_v $u"
+                }
+                let lk = std.text.ascii_lower_str(raw_k)
+                if seen.insert(lk.clone()) {
+                    out.push((move lk, move full_v, move snip))
+                }
+            }
+        }
+        if i + 3 < n && std.text.ascii_lower_str(trim_fact_punct(words[i + 1])) == "is"
+            && std.text.ascii_lower_str(trim_fact_punct(words[i + 2])) == "now" {
+            let raw_k = trim_fact_punct(w)
+            let raw_v = trim_fact_punct(words[i + 3])
+            if is_valid_fact_key(raw_k) && is_valid_fact_value(raw_v) && is_cfg_or_domain_key(raw_k) {
+                let full_v = raw_v.clone()
+                let snip = "$raw_k is now $raw_v"
+                if starts_with_digit(raw_v) && i + 4 < n && is_unit_token(words[i + 4]) {
+                    let u = trim_fact_punct(words[i + 4])
+                    full_v = "$raw_v $u"
+                    snip = "$raw_k is now $raw_v $u"
+                }
+                let lk = std.text.ascii_lower_str(raw_k)
+                if seen.insert(lk.clone()) {
+                    out.push((move lk, move full_v, move snip))
+                }
+            }
+        }
+        if (wl == "use" || wl == "using") && i + 3 < n
+            && std.text.ascii_lower_str(trim_fact_punct(words[i + 2])) == "for" {
+            let raw_v = trim_fact_punct(words[i + 1])
+            let raw_k = trim_fact_punct(words[i + 3])
+            if is_valid_fact_key(raw_k) && is_valid_fact_value(raw_v)
+                && is_cfg_or_domain_key(raw_k) && (is_known_tech_entity(raw_v) || starts_with_digit(raw_v)) {
+                let lk = std.text.ascii_lower_str(raw_k)
+                if seen.insert(lk.clone()) {
+                    out.push((move lk, raw_v.clone(), "$wl $raw_v for $raw_k"))
+                }
+            }
+        }
+        if wl == "port" && i + 1 < n {
+            let raw_v = trim_fact_punct(words[i + 1])
+            if starts_with_digit(raw_v) && raw_v.len() >= 2 && raw_v.len() <= 5 {
+                let prev_l = if i > 0 { std.text.ascii_lower_str(trim_fact_punct(words[i - 1])) } else { "" }
+                if prev_l == "bind" || prev_l == "on" || prev_l == "use" || prev_l == "listen" {
+                    if seen.insert("port") {
+                        out.push(("port", raw_v.clone(), "port $raw_v"))
                     }
                 }
             }
@@ -1464,8 +1792,12 @@ pub fn extract_declarative_facts(text: str) -> Vec<(str, str, str)> {
     out
 }
 
-/// Extracts explicit Graphiti supersession transitions: `(optional_key, old_val, new_val)`.
-pub fn extract_supersession_pairs(text: str) -> Vec<(Option<str>, str, str)> {
+pub fn extract_declarative_facts(text: str) -> Vec<(str, str, str)> {
+    extract_declarative_facts_ex(text, true)
+}
+
+/// Extracts explicit & natural-language Graphiti supersession transitions: `(optional_key, old_val, new_val)`.
+pub fn extract_supersession_pairs_ex(text: str, enable_nl_aliases: bool) -> Vec<(Option<str>, str, str)> {
     let out: Vec<(Option<str>, str, str)> = []
     let cap_len = std.num.min(text.len(), 2_048)
     let sample = text[0..text.floor_char_boundary(cap_len)]
@@ -1521,19 +1853,81 @@ pub fn extract_supersession_pairs(text: str) -> Vec<(Option<str>, str, str)> {
                 out.push((.None, move ov, move nv))
             }
         }
+        if !enable_nl_aliases { continue }
+        // Natural negation/drop patterns (`v11`):
+        if (w == "dropped" || w == "drop" || w == "removed" || w == "remove") && i + 3 < n {
+            let ov = orig[i + 1].clone()
+            if is_valid_fact_value(ov) {
+                let lim = std.num.min(n, i + 7)
+                for j in (i + 2)..lim {
+                    if (low[j] == "use" || low[j] == "using" || low[j] == "adopted" || low[j] == "with" || low[j] == "to") && j + 1 < n {
+                        let nv = orig[j + 1].clone()
+                        if is_valid_fact_value(nv) && canonicalize_entity_token(ov) != canonicalize_entity_token(nv) {
+                            out.push((.None, ov.clone(), move nv))
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if w == "no" && i + 4 < n && low[i + 1] == "longer" && (low[i + 2] == "using" || low[i + 2] == "use") {
+            let ov = orig[i + 3].clone()
+            if is_valid_fact_value(ov) {
+                let lim = std.num.min(n, i + 9)
+                for j in (i + 4)..lim {
+                    if (low[j] == "use" || low[j] == "using" || low[j] == "to" || low[j] == "adopted") && j + 1 < n {
+                        let nv = orig[j + 1].clone()
+                        if is_valid_fact_value(nv) && canonicalize_entity_token(ov) != canonicalize_entity_token(nv) {
+                            out.push((.None, ov.clone(), move nv))
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if ((w == "instead" && i + 3 < n && low[i + 1] == "of")
+            || (w == "rather" && i + 3 < n && low[i + 1] == "than")) {
+            let ov = orig[i + 2].clone()
+            if is_valid_fact_value(ov) {
+                let lim = std.num.min(n, i + 7)
+                for j in (i + 3)..lim {
+                    if (low[j] == "use" || low[j] == "using" || low[j] == "adopt" || low[j] == "pick") && j + 1 < n {
+                        let nv = orig[j + 1].clone()
+                        if is_valid_fact_value(nv) && canonicalize_entity_token(ov) != canonicalize_entity_token(nv) {
+                            out.push((.None, ov.clone(), move nv))
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if i + 2 < n && (orig[i + 1] == "->" || orig[i + 1] == "=>") {
+            let ov = orig[i].clone()
+            let nv = orig[i + 2].clone()
+            if is_valid_fact_value(ov) && is_valid_fact_value(nv)
+                && (is_known_tech_entity(ov) || is_known_tech_entity(nv))
+                && canonicalize_entity_token(ov) != canonicalize_entity_token(nv) {
+                out.push((.None, move ov, move nv))
+            }
+        }
     }
     out
 }
 
+pub fn extract_supersession_pairs(text: str) -> Vec<(Option<str>, str, str)> {
+    extract_supersession_pairs_ex(text, true)
+}
+
 /// Records declarative facts & resolves Graphiti bi-temporal supersessions non-destructively!
-pub fn ContextGraph.record_facts_from_text(
+pub fn ContextGraph.record_facts_from_text_ex(
     mut g: ContextGraph,
     node_id: u64,
     turn: u64,
     text: str,
+    enable_nl_aliases: bool,
 ) -> FactResolutionOutcome {
-    let kv_facts = extract_declarative_facts(text)
-    let trans = extract_supersession_pairs(text)
+    let kv_facts = extract_declarative_facts_ex(text, enable_nl_aliases)
+    let trans = extract_supersession_pairs_ex(text, enable_nl_aliases)
     if kv_facts.is_empty() && trans.is_empty() {
         return FactResolutionOutcome {
             recorded_facts: 0, superseded_fact_ids: [], superseded_nodes: [], fully_superseded_nodes: []
@@ -1547,12 +1941,14 @@ pub fn ContextGraph.record_facts_from_text(
     let recorded_keys: Set<str> = Set.new()
 
     for (fk, fv, snip) in kv_facts {
-        let fv_low = std.text.ascii_lower_str(fv)
+        let fv_cmp = if enable_nl_aliases { canonicalize_entity_token(fv) } else { std.text.ascii_lower_str(fv) }
         for i in 0..g.facts.len() {
+            let key_eq = if enable_nl_aliases { fact_keys_equivalent(g.facts[i].fact_key, fk) } else { g.facts[i].fact_key == fk }
+            let val_cur = if enable_nl_aliases { canonicalize_entity_token(g.facts[i].fact_value) } else { std.text.ascii_lower_str(g.facts[i].fact_value) }
             let is_match = g.facts[i].invalid_at_turn is .None
-                && g.facts[i].fact_key == fk
+                && key_eq
                 && g.facts[i].source_node != node_id
-                && std.text.ascii_lower_str(g.facts[i].fact_value) != fv_low
+                && val_cur != fv_cmp
             if is_match {
                 let old_nid = g.facts[i].source_node
                 let old_fid = g.facts[i].fact_id
@@ -1580,12 +1976,14 @@ pub fn ContextGraph.record_facts_from_text(
 
     for (opt_k, old_v, new_v) in trans {
         let old_low = std.text.ascii_lower_str(old_v)
+        let old_canon = canonicalize_entity_token(old_v)
         let matched_key: Option<str> = opt_k.clone()
         for i in 0..g.facts.len() {
             if g.facts[i].invalid_at_turn is .None && g.facts[i].source_node != node_id {
-                let val_match = std.text.ascii_lower_str(g.facts[i].fact_value) == old_low
+                let fv_low = std.text.ascii_lower_str(g.facts[i].fact_value)
+                let val_match = fv_low == old_low || (enable_nl_aliases && canonicalize_entity_token(g.facts[i].fact_value) == old_canon)
                 let key_match = match opt_k {
-                    .Some(ok) => g.facts[i].fact_key == ok
+                    .Some(ok) => if enable_nl_aliases { fact_keys_equivalent(g.facts[i].fact_key, ok) } else { g.facts[i].fact_key == ok }
                     .None => true
                 }
                 if val_match && key_match {
@@ -1635,6 +2033,9 @@ pub fn ContextGraph.record_facts_from_text(
             fully_sup.push(old_nid)
         }
     }
+    if recorded > 0 || !sup_fids.is_empty() {
+        g.graph_epoch += 1
+    }
 
     FactResolutionOutcome {
         recorded_facts: recorded
@@ -1642,6 +2043,15 @@ pub fn ContextGraph.record_facts_from_text(
         superseded_nodes: move sup_nodes
         fully_superseded_nodes: move fully_sup
     }
+}
+
+pub fn ContextGraph.record_facts_from_text(
+    mut g: ContextGraph,
+    node_id: u64,
+    turn: u64,
+    text: str,
+) -> FactResolutionOutcome {
+    g.record_facts_from_text_ex(node_id, turn, text, true)
 }
 
 /// Records an explicit decision supersession on normalized `topic` -> `choice`.
@@ -2887,4 +3297,45 @@ test "graph: v9 MAGMA multi-view, PathRAG hub dampening, PCST Steiner bridge, G-
     let red = gf.redact_superseded_clauses(1, "MUST_VERIFY_TLS. Setup cache_backend=redis_6379 auth_algo=HS256_LEGACY")
     assert red.contains("MUST_VERIFY_TLS") && !red.contains("redis_6379") && !red.contains("HS256_LEGACY")
     assert gf.purge_matching_facts("dragonfly_6380") == 1
+}
+
+test "graph v11: indexed O(deg) edges, epoch ViewGraph cache, canonical alias & NL supersession" {
+    // 1. Scale & epoch-cached ViewGraph test (400 nodes, 800 edges)
+    let g = ContextGraph.new()
+    for i in 1..401 {
+        g.register_typed_node(i, .CodeArtifact, [], "file_$i.blood", i, 1)
+        if i > 1 { g.add_typed_edge(i - 1, i, .CodeRipple, 1.0, i) }
+        if i > 2 { g.add_typed_edge(i - 2, i, .MentionsEntity, 0.8, i) }
+    }
+    // Duplicate edge check uses O(deg) index cleanly
+    let e_before = g.typed_edges.len()
+    g.add_typed_edge(1, 2, .CodeRipple, 1.0, 405)
+    assert g.typed_edges.len() == e_before
+
+    // Epoch-cached ViewGraph hits without rebuild until mutation
+    g.ensure_view_graph(.CausalDebug)
+    assert g.view_cache_misses == 1 && g.view_cache_hits == 0
+    g.ensure_view_graph(.CausalDebug)
+    assert g.view_cache_hits == 1 && g.view_cache_misses == 1
+    g.add_typed_edge(10, 50, .FixedBy, 1.2, 410)
+    g.ensure_view_graph(.CausalDebug)
+    assert g.view_cache_misses == 2
+    let lin = g.trace_lineage(10, 1)
+    assert lin.nodes.len() >= 4
+
+    // 2. Canonical entity aliases + spaced multi-token values + natural negation supersessions
+    let g2 = ContextGraph.new()
+    g2.register_typed_node(1, .Constraint, [.Turn1Anchor], "Stack config", 1, 1)
+    g2.register_typed_node(2, .Goal, [], "Stack migration", 2, 2)
+    let r1 = g2.record_facts_from_text(1, 1, "database=pg timeout = 30 seconds use Redis for caching")
+    assert r1.recorded_facts == 3
+    let r2 = g2.record_facts_from_text(2, 2, "We dropped PostgreSQL and use SQLite now; set timeout to 90 seconds; instead of Redis use Memcached.")
+    assert r2.superseded_fact_ids.len() == 3 && r2.fully_superseded_nodes.contains(1)
+    assert g2.superseded_nodes_cache.contains(1)
+    let active = g2.query_facts(.None, false, 10)
+    assert active.len() == 3
+    let saw_90s = for f in active { if f.fact_key == "timeout" && f.fact_value == "90 seconds" { break true } } else { false }
+    let saw_sqlite = for f in active { if f.fact_key == "database" && f.fact_value == "SQLite" { break true } } else { false }
+    let saw_mc = for f in active { if f.fact_key == "caching" && f.fact_value == "Memcached" { break true } } else { false }
+    assert saw_90s && saw_sqlite && saw_mc
 }
