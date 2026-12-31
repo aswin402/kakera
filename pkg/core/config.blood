@@ -45,6 +45,7 @@ pub struct GraphFlags {
     pub csa2_dsa_hierarchy: bool = true
     pub hypermem_hypergraph: bool = false
     pub lastkv_cross_depth_feedback: bool = false
+    pub unified_typed_context_graph: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -86,6 +87,7 @@ pub struct OptimizerControlFlags {
     pub utility_credit_and_loop_guards: bool = true
     pub stepkv_coherence: bool = false
     pub lastkv_boundary_blend: bool = false
+    pub unified_mckp_resolution: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -105,6 +107,21 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v5() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v4()
+    FeatureFlags {
+        graph: GraphFlags {
+            unified_typed_context_graph: true
+            ..f.graph
+        }
+        opt: OptimizerControlFlags {
+            unified_mckp_resolution: true
+            ..f.opt
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v4() -> FeatureFlags {
@@ -290,7 +307,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v4()
+    EngineConfig.bloody_v5()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -307,6 +324,10 @@ pub fn EngineConfig.bloody_v3() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v4() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v4() }
+}
+
+pub fn EngineConfig.bloody_v5() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v5() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

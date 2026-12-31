@@ -19,6 +19,9 @@ pub struct CandidateItem {
     pub is_kv_cached: bool
     pub raw_text: str
     pub signals: [f64; 6] // [bm25, graph_ppr, cache_prior, engram, ward_tree, lookahead]
+    pub badge_priority: f64 = 0.0
+    pub badge_anchor_tokens: u64 = 20
+    pub badge_eligible: bool = false
 }
 
 pub struct OptimizeRequest {
@@ -34,6 +37,7 @@ pub struct OptimizeRequest {
     pub use_twilight_nucleus: bool
     pub use_adagres_beta: bool
     pub use_incumbent_hysteresis: bool
+    pub use_mckp_badge_anchors: bool = false
 }
 
 @derive(Show, std.Json)
@@ -56,9 +60,11 @@ pub struct EvictedRankEntry {
 
 pub struct OptimizeResult {
     pub selected_ids: Vec<u64>
+    pub badge_anchor_ids: Vec<u64>
     pub evicted_ids: Vec<u64>
     pub ssd_tier_ids: Vec<u64>
     pub live_tokens: u64
+    pub badge_anchor_tokens: u64
     pub ssd_tokens: u64
     pub beta_star: f64
     pub effective_target_p: f64
@@ -169,7 +175,7 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
         let u = dot_signals(c.signals, req.signal_weights)
         let bridge_bonus = if c.is_articulation_bridge { 0.14 } else { 0.0 }
         let hyst_bonus = if req.use_incumbent_hysteresis && c.is_incumbent && !c.is_dead { 0.08 } else { 0.0 }
-        base_utils.push(u + bridge_bonus + hyst_bonus)
+        base_utils.push(u + bridge_bonus + hyst_bonus + c.badge_priority)
     }
 
     let beta_star = if req.use_adagres_beta { compute_adagres_beta_star(base_utils) } else { 0.35 }
@@ -361,6 +367,48 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
         step += 1
     }
 
+    // Phase 4 (Unified Scale-Invariant Sinha-Zoltners MCKP L1 Badge Anchors):
+    // For non-dead graph-significant nodes that could not fit at L3/L2 (e.g., Turn-1 anchors, unloaded skills,
+    // architectural decisions, or high-centrality code nodes under tight 4K-8K SLM or long-horizon budgets),
+    // retain a ~18-token L1 Graph Badge Anchor (`0.42 * u / badge_toks` marginal slope) so the model keeps
+    // a complete connected memory map without crashing or forgetting Turn 1!
+    let badge_anchor_ids: Vec<u64> = []
+    let badge_anchor_set: Set<u64> = Set.new()
+    let badge_anchor_toks_total: u64 = 0
+    if req.use_mckp_badge_anchors {
+        let badge_cands: Vec<(u64, f64, u64)> = [] // (cand_idx, incremental_slope, anchor_toks)
+        for i in 0..n {
+            let c = req.candidates[i]
+            if selected_set.contains(c.node_id) || c.is_dead || !c.badge_eligible { continue }
+            let atoks = std.num.max(c.badge_anchor_tokens, 8)
+            let slope = (0.42 * std.f64.max(base_utils[i], 0.10)) / atoks.to_f64()
+            badge_cands.push((i, slope, atoks))
+        }
+        badge_cands.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
+        let badge_budget_cap = std.num.min(hard.saturating_sub(64), live_tokens + 160)
+        for bc in badge_cands {
+            if badge_anchor_ids.len() >= 8 { break }
+            let ci = bc.0
+            let atoks = bc.2
+            if live_tokens + badge_anchor_toks_total + atoks <= badge_budget_cap {
+                let nid = req.candidates[ci].node_id
+                let _ = badge_anchor_set.insert(nid)
+                badge_anchor_ids.push(nid)
+                badge_anchor_toks_total += atoks
+                attributions[ci] = NodeAttribution {
+                    node_id: nid
+                    selected: true
+                    in_ssd_tier: false
+                    base_utility: base_utils[ci]
+                    novelty_ratio: 1.0
+                    effective_cost: atoks.to_f64() / std.f64.max(sweet.to_f64(), 1.0)
+                    marginal_gain: bc.1
+                    reason: "mckp_l1_badge_anchor"
+                }
+            }
+        }
+    }
+
     let selected_ids: Vec<u64> = []
     let evicted_ids: Vec<u64> = []
     let ssd_tier_ids: Vec<u64> = []
@@ -370,7 +418,7 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
         if selected_set.contains(c.node_id) {
             selected_ids.push(c.node_id)
             if ssd_set.contains(c.node_id) { ssd_tier_ids.push(c.node_id) }
-        } else {
+        } else if !badge_anchor_set.contains(c.node_id) {
             evicted_ids.push(c.node_id)
             let ranks: [f64; 6] = [
                 c.signals[0] / sig_max[0],
@@ -387,12 +435,14 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
             })
         }
     }
-    let final_u = live_tokens.to_f64() / sweet.to_f64()
+    let final_u = (live_tokens + badge_anchor_toks_total).to_f64() / sweet.to_f64()
     OptimizeResult {
         selected_ids: move selected_ids
+        badge_anchor_ids: move badge_anchor_ids
         evicted_ids: move evicted_ids
         ssd_tier_ids: move ssd_tier_ids
         live_tokens
+        badge_anchor_tokens: badge_anchor_toks_total
         ssd_tokens
         beta_star
         effective_target_p

@@ -83,10 +83,14 @@ pub enum ToolCall {
     UpdateProfile { key: str, value: str, is_static: bool }
     RegisterTtsrRule { id: str, pattern: str, injection_text: str, priority: u64 }
 
-    // 30-34: Progressive Tool Discovery, Subagents, Live Compression, Telemetry & Real DAG Ingestion!
+    // 30-38: Progressive Tool Discovery, Subagents, Live Compression, Telemetry, DAG Ingestion & Unified ContextGraph!
     DiscoverTools { query: str, category: Option<str>, limit: u64 }
     SpawnSubagent { agent_id: str, read_only: bool, write_paths: Vec<str> }
     CompressPayload { payload: str, tool_name: str, query_hint: str, ingest: bool }
     GetStats
     IngestTurn { event: bloodycontext.TurnEvent }
+    InspectContextGraph { max_nodes: u64 }
+    QueryByBadge { badge: bloodycontext.ContextBadge, limit: u64 }
+    TraceNodeLineage { node_id: u64, max_hops: u64 }
+    ManageSkill { action: str, skill_name: str, summary: str, instructions: str, triggers: Vec<str> }
 }

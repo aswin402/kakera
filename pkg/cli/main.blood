@@ -1,11 +1,11 @@
 namespace bloodycontext.cli
 
 // Thin Native Blood CLI Binary (`bloodycontext`) exposing:
-//   - `bench`      : Run full 36-workload x 14-strategy arena + paired McNemar significance
-//   - `ablate`     : Run single-layer controlled ablation matrix across all 36 workloads
-//   - `stress`     : Run adversarial, UTF-8, erasure, and Frontier 2026 stress verification
-//   - `demo-tools` : Interactive demonstration of core SDK tools
-//   - `mcp`        : Start 39-tool MCP JSON-RPC 2.0 stdio server (`--tool-prefix`, `--model`, `--max-namespaces`)
+//   - `bench`      : Run full 40-workload x 15-strategy arena (4K SLM -> 1M LLM) + paired McNemar significance
+//   - `ablate`     : Run single-layer controlled ablation matrix across all 40 workloads
+//   - `stress`     : Run adversarial, UTF-8, erasure, SLM, Skill-Lifecycle & Frontier 2026 stress verification
+//   - `demo-tools` : Interactive demonstration of core SDK + ContextGraph tools
+//   - `mcp`        : Start 43-tool MCP JSON-RPC 2.0 stdio server (`--tool-prefix`, `--model`, `--max-namespaces`)
 //   - `proxy`      : Start native streaming HTTP/1.1 reverse proxy (`--port`, `--upstream`, `--model`, `--admin-token`)
 //   - `eval`       : Symmetric real-trace JSONL replay (`--trace FILE`, `--model PRESET`)
 
@@ -27,10 +27,10 @@ priv fn has_flag(args: [str], flag: str) -> bool {
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
-bloodycontext 0.0.3 — Native Blood 0.0.24 Zero-LLM Context Compiler & Orchestrator
+bloodycontext 0.0.4 — Native Blood 0.0.24 Unified ContextGraph Compiler (4K SLM -> 1M LLM)
 
 USAGE:
-  bloodycontext bench                                      Run 36-workload arena + paired McNemar
+  bloodycontext bench                                      Run 40-workload arena + paired McNemar
   bloodycontext ablate                                     Run single-layer controlled ablations
   bloodycontext stress                                     Run adversarial / UTF-8 / erasure / Frontier 2026 stress checks
   bloodycontext demo-tools                                 Demonstrate SDK tool commands end-to-end
@@ -76,15 +76,15 @@ pub fn main() -> u8 {
                 }
                 "stress" => {
                     let wls = bloodycontext.bench.generate_all_workloads()
-                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
+                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
                     let results: Vec<bloodycontext.bench.StrategyMetrics> = []
                     for idx in stress_idxs {
                         let (m, _) = bloodycontext.bench.run_engine_on_workload(
-                            "BloodyContext(v4)", bloodycontext.EngineConfig.default(), wls[idx]
+                            "BloodyContext(v5)", bloodycontext.EngineConfig.default(), wls[idx]
                         )
                         results.push(move m)
                     }
-                    let txt = "=== BloodyContext Stress Verification (${stress_idxs.len()} High-Risk & Frontier 2026 Workloads) ===\n\n"
+                    let txt = "=== BloodyContext Stress Verification (${stress_idxs.len()} High-Risk, 4K/8K SLM & Frontier 2026 Workloads) ===\n\n"
                     txt.push(bloodycontext.bench.format_leaderboard(results))
                     std.sys.Stdio.write_out(txt)?
                 }

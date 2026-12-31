@@ -143,6 +143,9 @@ pub struct Engine {
     pub last_prompt_bytes: u64
     pub last_query_hint: str
     pub active_paths: Vec<str>
+    pub active_goal_node: Option<bloodycontext.NodeId>
+    pub active_skill_nodes: std.OrderedMap<str, bloodycontext.NodeId>
+    priv skill_unloaded_epoch: Map<u64, u64>
     priv cached_bridges: Set<u64>
     priv graph_dirty: bool
     priv materialized_order: Vec<u64>
@@ -212,6 +215,9 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
         last_prompt_bytes: 0
         last_query_hint: ""
         active_paths: []
+        active_goal_node: .None
+        active_skill_nodes: std.OrderedMap.new()
+        skill_unloaded_epoch: Map.new()
         cached_bridges: Set.new()
         graph_dirty: false
         materialized_order: []
@@ -244,11 +250,15 @@ pub fn Engine.set_system_prompt(mut e: Engine, prompt: str) {
             extracted_symbols: []
             referenced_resources: []
             marked_dead: false
+            category: .System
+            badges: [.Pinned]
+            resolution: .L3Full
         }
         if (try e.ledger_c.ledger.append(move n)).ok() is .Some(nid) {
             let _ = e.live_set.insert(nid.raw)
             let _ = e.gov.trust.register_node(nid, e.system_prompt, bloodycontext.governance.IfcLabel.system())
             e.gov.guard.pin(nid, "system_zone0", "", 0, 1_000_000, true)
+            e.index.graph.register_typed_node(nid.raw, .System, [.Pinned], "system_prompt", 0, 0)
         }
     }
 }
@@ -298,6 +308,23 @@ priv fn index_dag_node(mut e: Engine, node: bloodycontext.DagNode) {
         e.index.hypermem.index_node(nid.raw, node.user_turn_epoch, res_strs, node.extracted_symbols)
     }
     e.index.graph.add_node(nid.raw)
+    if e.config.flags.graph.unified_typed_context_graph {
+        let lbl = match node.kind {
+            .System(_) => "system_prompt"
+            .User { text, .. } => bounded_prefix_str(text, 72)
+            .Assistant { text, .. } => bounded_prefix_str(text, 72)
+            .ToolSpan(sp) => {
+                if !node.referenced_resources.is_empty() {
+                    "${sp.tool_name}:${node.referenced_resources[0].display()}"
+                } else {
+                    sp.tool_name.clone()
+                }
+            }
+            .Fold(f) => f.summary_line.clone()
+            .Skill { skill_name, summary, .. } => "$skill_name: ${bounded_prefix_str(summary, 56)}"
+        }
+        e.index.graph.register_typed_node(nid.raw, node.category, node.badges, lbl, node.turn_index, node.user_turn_epoch)
+    }
     e.analysis.pdg.register_node_turn(nid, node.turn_index)
     if node.parent_id is .Some(pid) {
         e.analysis.pdg.add_edge(pid, nid, .BranchParent, 0.35)
@@ -402,9 +429,129 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         .RecordDecision { scenario, choice, rationale, premises, .. } => {
             let src = if premises.is_empty() { e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0) } else { premises[0] }
             let _ = e.gov.decisions.record_decision(scenario, choice, rationale, turn, src, [])
+            if e.config.flags.graph.unified_typed_context_graph && src.raw > 0 {
+                e.index.graph.add_badge(src.raw, .Verified)
+                if e.active_goal_node is .Some(gid) && gid.raw != src.raw {
+                    e.index.graph.add_typed_edge(gid.raw, src.raw, .DecidedBecause, 1.25, turn)
+                    e.graph_dirty = true
+                }
+                for sk_k in e.active_skill_nodes.keys() {
+                    if e.active_skill_nodes.get_cloned(sk_k) is .Some(sk_id) && sk_id.raw != src.raw {
+                        e.index.graph.add_typed_edge(sk_id.raw, src.raw, .SkillGuides, 1.15, turn)
+                    }
+                }
+            }
             return IngestResult {
                 node_id: src, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .SkillLoaded { skill_name, summary, instructions, triggers } => {
+            let clean_name = skill_name.trim()
+            let clean_sum = bloodycontext.sanitize_utf8(summary)
+            let clean_inst = bloodycontext.sanitize_utf8(instructions)
+            let mh = e.ledger_c.merkle.put(clean_inst)
+            let full_txt = "[SKILL_ACTIVE name=$clean_name ref=${mh.uri()}] $clean_sum\n$clean_inst"
+            let toks = e.sched.ingress.estimate_tokens(full_txt)
+            let syms = bloodycontext.transform.extract_code_identifiers(bounded_prefix_str(clean_inst, 4_096))
+            for tr in triggers {
+                if !syms.contains(tr) { syms.push(tr.clone()) }
+            }
+            let node = bloodycontext.DagNode {
+                id: bloodycontext.NodeId.new(0)
+                parent_id: e.ledger_c.ledger.head()
+                branch_id: e.ledger_c.ledger.active_branch()
+                turn_index: turn
+                user_turn_epoch: e.user_turn_epoch
+                kind: .Skill {
+                    skill_name: clean_name.clone()
+                    summary: clean_sum.clone()
+                    instructions: clean_inst.clone()
+                    merkle_hash: move mh
+                    active: true
+                    triggers: triggers.clone()
+                    token_count: toks
+                }
+                token_count: toks
+                raw_bytes: clean_inst.len()
+                density_rho: fast_density(mut e, clean_inst)
+                causal_parents: []
+                pinned_override: false
+                stability_zone: .Zone2Volatile
+                extracted_symbols: move syms
+                referenced_resources: []
+                marked_dead: false
+                category: .Skill
+                badges: [.ActiveSkill]
+                resolution: .L3Full
+            }
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let _ = e.gov.trust.register_node(nid, full_txt, bloodycontext.governance.IfcLabel.verified_tool())
+            let _ = e.live_set.insert(nid.raw)
+            e.active_skill_nodes.insert(clean_name.clone(), nid)
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
+                index_dag_node(mut e, stored)
+            }
+            if e.config.flags.graph.unified_typed_context_graph {
+                if e.active_goal_node is .Some(gid) {
+                    e.index.graph.add_typed_edge(gid.raw, nid.raw, .GoalRequires, 1.25, turn)
+                    e.graph_dirty = true
+                }
+            }
+            return IngestResult {
+                node_id: nid, turn_index: turn, token_count: toks,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .SkillUnloaded { skill_name, .. } => {
+            let clean_name = skill_name.trim()
+            let target_id: Option<bloodycontext.NodeId> = e.active_skill_nodes.remove(clean_name)
+            let found_id = match target_id {
+                .Some(id) => id
+                .None => {
+                    let scan_id = bloodycontext.NodeId.new(0)
+                    for n in e.ledger_c.ledger.active_nodes() {
+                        if n.kind is .Skill { skill_name: sn, active: true, .. } {
+                            if sn == clean_name { scan_id = n.id; break }
+                        }
+                    }
+                    scan_id
+                }
+            }
+            if found_id.raw > 0 {
+                if e.ledger_c.ledger.get_cloned(found_id) is .Some(sn) {
+                    if sn.kind is .Skill { skill_name: sname, summary, merkle_hash, triggers, .. } {
+                        let badge_txt = "[SKILL_BADGE status=UNLOADED name=$sname ref=${merkle_hash.uri()}] $summary"
+                        let btoks = std.num.max(e.sched.ingress.estimate_tokens(badge_txt), 14)
+                        sn.kind = .Skill {
+                            skill_name: sname.clone()
+                            summary: summary.clone()
+                            instructions: ""
+                            merkle_hash: merkle_hash.clone()
+                            active: false
+                            triggers: triggers.clone()
+                            token_count: btoks
+                        }
+                        sn.token_count = btoks
+                        sn.remove_badge(.ActiveSkill)
+                        sn.add_badge(.UnloadedSkill)
+                        sn.add_badge(.Distilled)
+                        sn.resolution = .L1BadgeAnchor
+                        let _ = e.ledger_c.ledger.update_node(move sn)
+                        e.sched.tito.invalidate(found_id.raw)
+                        e.index.graph.remove_badge(found_id.raw, .ActiveSkill)
+                        e.index.graph.add_badge(found_id.raw, .UnloadedSkill)
+                        e.index.graph.add_badge(found_id.raw, .Distilled)
+                        e.skill_unloaded_epoch.insert(found_id.raw, e.user_turn_epoch)
+                    }
+                }
+            }
+            let ret_id = if found_id.raw > 0 { found_id } else { e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0) }
+            return IngestResult {
+                node_id: ret_id, turn_index: turn, token_count: 0,
+                was_crushed: true, was_spilled: true, quarantined: false, phase_shifted: false,
                 fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
             }
         }
@@ -450,6 +597,10 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
             let toks = e.sched.ingress.estimate_tokens(clean)
             let syms = bloodycontext.transform.extract_code_identifiers(clean)
+            let u_cat: bloodycontext.ContextCategory = if pin || !constraints.is_empty() { .Constraint } else { .Goal }
+            let u_badges: Vec<bloodycontext.ContextBadge> = []
+            if e.user_turn_epoch == 1 { u_badges.push(.Turn1Anchor) }
+            if pin || !constraints.is_empty() { u_badges.push(.Pinned) }
             let node = bloodycontext.DagNode {
                 id: bloodycontext.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
@@ -466,6 +617,9 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 extracted_symbols: move syms
                 referenced_resources: []
                 marked_dead: false
+                category: u_cat
+                badges: move u_badges
+                resolution: .L3Full
             }
             let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
             let scan = e.gov.trust.register_node(nid, clean, bloodycontext.governance.IfcLabel.user())
@@ -473,8 +627,16 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             let _ = e.live_set.insert(nid.raw)
             e.gov.guard.record_user_ask(clean, turn, nid)
             if pin { e.gov.guard.pin(nid, "user_constraint", "", turn, 128, true) }
+            let prev_goal = e.active_goal_node
+            e.active_goal_node = .Some(nid)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
                 index_dag_node(mut e, stored)
+            }
+            if e.config.flags.graph.unified_typed_context_graph {
+                if prev_goal is .Some(pg) {
+                    e.index.graph.add_typed_edge(pg.raw, nid.raw, .CausalParent, 0.70, turn)
+                    e.graph_dirty = true
+                }
             }
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: toks,
@@ -514,12 +676,20 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 extracted_symbols: move syms
                 referenced_resources: []
                 marked_dead: false
+                category: .Thought
+                badges: []
+                resolution: .L3Full
             }
             let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
             let _ = e.gov.trust.register_node(nid, clean, bloodycontext.governance.IfcLabel.verified_tool())
             let _ = e.live_set.insert(nid.raw)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
                 index_dag_node(mut e, stored)
+            }
+            if e.config.flags.graph.unified_typed_context_graph {
+                if e.active_goal_node is .Some(gid) {
+                    e.index.graph.add_typed_edge(gid.raw, nid.raw, .CausalParent, 0.55, turn)
+                }
             }
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: toks,
@@ -642,6 +812,18 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 reasoning: reasoning.clone()
             }
             let total_t = ts.total_tokens()
+            let t_cat: bloodycontext.ContextCategory = if is_error {
+                .Error
+            } else {
+                let has_test = for ef in effects {
+                    if ef is .TestPass { .. } | .TestFail { .. } { break true }
+                } else { false }
+                if has_test { .TestOutcome } else if !ref_res.is_empty() { .CodeArtifact } else { .ToolAction }
+            }
+            let t_badges: Vec<bloodycontext.ContextBadge> = []
+            if is_error { t_badges.push(.ActiveError) }
+            if mut_quar { t_badges.push(.Quarantined) }
+            if t_cat == .TestOutcome && !is_error { t_badges.push(.Verified) }
             let node = bloodycontext.DagNode {
                 id: bloodycontext.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
@@ -658,6 +840,9 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 extracted_symbols: move syms
                 referenced_resources: move ref_res
                 marked_dead: false
+                category: t_cat
+                badges: move t_badges
+                resolution: if mut_spilled { .L2Distilled } else { .L3Full }
             }
             let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
             // Lever 4: Reuse already-computed `scan` instead of scanning raw_output a second time!
@@ -735,6 +920,11 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     .TestPass { target } => {
                         for kid in e.analysis.ssa.record_test_pass(nid, turn, target) {
                             killed_ids.push(kid)
+                            if e.config.flags.graph.unified_typed_context_graph {
+                                e.index.graph.add_typed_edge(kid.raw, nid.raw, .FixedBy, 1.30, turn)
+                                e.index.graph.remove_badge(kid.raw, .ActiveError)
+                                e.index.graph.add_badge(kid.raw, .Resolved)
+                            }
                         }
                     }
                     _ => {}
@@ -749,8 +939,14 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 if e.config.flags.compiler.ssa_kill {
                     if e.ledger_c.ledger.get_cloned(kid) is .Some(kn) {
                         kn.marked_dead = true
+                        kn.add_badge(.Superseded)
                         let _ = e.ledger_c.ledger.update_node(move kn)
                     }
+                }
+                if e.config.flags.graph.unified_typed_context_graph {
+                    e.index.graph.add_typed_edge(nid.raw, kid.raw, .Supersedes, 0.40, turn)
+                    e.index.graph.add_badge(kid.raw, .Superseded)
+                    e.index.graph.invalidate_edges_for_node(kid.raw, turn)
                 }
             }
             if e.analysis.phase_detector.observe_text(bounded_prefix_str(working_body, 2_048)) {
@@ -759,6 +955,20 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
                 index_dag_node(mut e, stored)
+            }
+            // Unified ContextGraph typed edge wiring: link Goal -> Tool, ActiveSkill -> Tool (for automatic
+            // skill reload when returning to this file later!), and Error -> Goal!
+            if e.config.flags.graph.unified_typed_context_graph {
+                if e.active_goal_node is .Some(gid) {
+                    e.index.graph.add_typed_edge(gid.raw, nid.raw, .GoalRequires, 0.75, turn)
+                    e.graph_dirty = true
+                }
+                for sk_k in e.active_skill_nodes.keys() {
+                    if e.active_skill_nodes.get_cloned(sk_k) is .Some(sk_id) {
+                        e.index.graph.add_typed_edge(sk_id.raw, nid.raw, .SkillGuides, 1.35, turn)
+                        e.graph_dirty = true
+                    }
+                }
             }
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: total_t,
@@ -777,6 +987,120 @@ priv fn node_role(n: bloodycontext.DagNode) -> str {
         .Assistant { .. } => "assistant"
         .ToolSpan(_) => "tool"
         .Fold(_) => "assistant"
+        .Skill { .. } => "system"
+    }
+}
+
+/// Computes continuous badge priority boost for Unified ContextGraph nodes (`v5`).
+priv fn compute_badge_priority(n: bloodycontext.DagNode) -> f64 {
+    let p: f64 = match n.category {
+        .Goal => 0.14
+        .Constraint => 0.22
+        .Skill => 0.10
+        .Decision => 0.16
+        .Error => 0.18
+        _ => 0.0
+    }
+    for b in n.badges {
+        match b {
+            .Turn1Anchor => { p += 0.20 }
+            .Pinned => { p += 0.15 }
+            .ActiveSkill => { p += 0.22 }
+            .ActiveError => { p += 0.16 }
+            .Verified => { p += 0.06 }
+            .CrossTurnBridge => { p += 0.08 }
+            _ => {}
+        }
+    }
+    std.f64.min(p, 0.45)
+}
+
+/// Distills bulky reloaded skill instructions to `L2Distilled` resolution when `raw_inst.len() > 600`:
+/// collapses repetitive checklist/example boilerplate via zero-LLM Drain while preserving 100% of unique
+/// rule lines, query-matched lines, and head/tail anchors (full text remains lossless in `MerkleStore`).
+priv fn distill_skill_instructions(raw_inst: str, q_terms: Set<str>, bpt: f64) -> str {
+    if raw_inst.len() <= 600 { return raw_inst.clone() }
+    let h = bloodycontext.ledger.hash_str(raw_inst)
+    let ctx = bloodycontext.transform.CrushContext {
+        hash: move h
+        tool_name: "skill_reload"
+        query_terms: q_terms.clone()
+        active_symbols: Set.new()
+        forward_ref_keys: Map.new()
+        bytes_per_token: bpt
+        target_tokens: 180
+        fidelity_multiplier: 1.0
+        is_direct_resource_read: false
+        density_rho: .None
+    }
+    match bloodycontext.transform.compress_log(raw_inst, ctx) {
+        .Some(c) if c.body.len() < raw_inst.len() => c.body
+        _ => raw_inst.clone()
+    }
+}
+
+/// Restores an unloaded `.Skill` node losslessly from `MerkleStore` back to `L2Distilled`/`L3Full` when activated
+/// by the Unified ContextGraph (either by trigger/name match OR via a `SkillGuides` typed edge!).
+priv fn reload_skill_node(
+    mut ledger: bloodycontext.ledger.DagLedger,
+    merkle: bloodycontext.ledger.MerkleStore,
+    node_id: bloodycontext.NodeId,
+    q_terms: Set<str>,
+    bpt: f64,
+) -> bool {
+    let .Some(n) = ledger.get_cloned(node_id) else { return false }
+    match n.kind {
+        .Skill { skill_name, summary, merkle_hash, active: false, triggers, .. } => {
+            let .Some(raw_inst) = (try merkle.get(merkle_hash)).ok() else { return false }
+            let eff_inst = distill_skill_instructions(raw_inst, q_terms, bpt)
+            let full_txt = "[SKILL_ACTIVE name=$skill_name ref=${merkle_hash.uri()}] $summary\n$eff_inst"
+            let d = std.f64.clamp(bpt, 1.5, 8.0)
+            let toks = std.num.max(std.f64.ceil(full_txt.len().to_f64() / d).to_u64(), 1)
+            let was_dist = eff_inst.len() < raw_inst.len()
+            n.kind = .Skill {
+                skill_name: skill_name.clone()
+                summary: summary.clone()
+                instructions: move eff_inst
+                merkle_hash: merkle_hash.clone()
+                active: true
+                triggers: triggers.clone()
+                token_count: toks
+            }
+            n.token_count = toks
+            n.resolution = if was_dist { .L2Distilled } else { .L3Full }
+            ledger.update_node(move n)
+        }
+        _ => false
+    }
+}
+
+/// Re-collapses an auto-reloaded unloaded skill back to its compact ~20-token L1 badge when no longer demanded.
+priv fn collapse_skill_node(
+    mut ledger: bloodycontext.ledger.DagLedger,
+    node_id: bloodycontext.NodeId,
+    bpt: f64,
+) -> bool {
+    let .Some(n) = ledger.get_cloned(node_id) else { return false }
+    if !n.has_badge(.UnloadedSkill) { return false }
+    match n.kind {
+        .Skill { skill_name, summary, merkle_hash, active: true, triggers, .. } => {
+            let badge_txt = "[SKILL_BADGE status=UNLOADED name=$skill_name ref=${merkle_hash.uri()}] $summary"
+            let d = std.f64.clamp(bpt, 1.5, 8.0)
+            let btoks = std.num.max(std.f64.ceil(badge_txt.len().to_f64() / d).to_u64(), 14)
+            n.kind = .Skill {
+                skill_name: skill_name.clone()
+                summary: summary.clone()
+                instructions: ""
+                merkle_hash: merkle_hash.clone()
+                active: false
+                triggers: triggers.clone()
+                token_count: btoks
+            }
+            n.token_count = btoks
+            n.resolution = .L1BadgeAnchor
+            ledger.update_node(move n)
+        }
+        _ => false
     }
 }
 
@@ -843,14 +1167,47 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     let active_nodes = e.ledger_c.ledger.active_nodes()
     let hard_budget = e.model.usable_window()
     let base_sweet = std.num.min(e.model.effective_window, hard_budget)
-    // HorizonKV (`ashhart/HKV`) + LastKV (`Zefan-Cai/LastKV`) Denning-Adaptive O(1) Local Working Set:
-    // Keep the active 2-3 chunk local HBM working set tight (1.65K base, smoothly expanded only to cover
-    // actively cyclic/re-edited hot resources via SSA version >= 2 or CacheScout hazard >= 0.30) and
-    // transparently demand-page `.Offloaded` and `.Folded` stubs losslessly back from MerkleStore!
+    let bpt = e.sched.controller.bytes_per_token_ema
+
+    // v5 Unified Scale-Invariant Cognitive Budget (SLM 4K -> LLM 1M+, ZERO separate SLM vs LLM branches!):
+    // Parameterized purely by continuous prefix-amortization factor `kappa in [0, 1]` and Denning Active
+    // Working Set `ws_toks` (pinned anchors + active skills + active errors + cyclic/reused resources).
     let uncached_horizon = e.config.flags.cache.horizon_tiered_prefetch
         && !e.model.pricing.supports_prefix_cache
         && !e.model.pricing.supports_portal_visibility
-    let uncached_cap: u64 = if uncached_horizon && e.config.flags.cache.lastkv_chunk_distill {
+    let sweet_spot: u64 = if e.config.flags.opt.unified_mckp_resolution {
+        let kappa: f64 = if !e.model.pricing.supports_prefix_cache && !e.model.pricing.supports_portal_visibility {
+            0.0
+        } else if e.model.pricing.supports_portal_visibility {
+            0.85
+        } else {
+            std.f64.clamp(1.0 - e.model.pricing.discount_ratio(), 0.0, 0.98)
+        }
+        let ws_toks: u64 = 0
+        for n in active_nodes {
+            if n.marked_dead { continue }
+            let is_ws = if n.pinned_override || n.stability_zone == .Zone0Immutable || n.has_badge(.ActiveSkill) || n.has_badge(.ActiveError) {
+                true
+            } else if !n.referenced_resources.is_empty() {
+                for rk in n.referenced_resources {
+                    let d_rk = rk.display()
+                    let mutated = match e.analysis.ssa.resources.get_view(d_rk) {
+                        .Some(st) => st.current_version.raw >= 2
+                        .None => false
+                    }
+                    if mutated || e.sched.survival.imminent_reuse_hazard(d_rk, turn) >= 0.30 {
+                        break true
+                    }
+                } else { false }
+            } else { false }
+            if is_ws { ws_toks += n.active_token_count() }
+        }
+        let floor_cap = std.num.clamp((base_sweet * 38) / 100, 840, 1_500)
+        let amortized = ((0.12 + 0.88 * kappa) * base_sweet.to_f64()).to_u64()
+        // Smooth continuous ceiling: scales cleanly from 4K SLM up to 1M LLM without special-casing!
+        let soft_hi = if kappa < 0.05 { std.num.min(base_sweet, 2_800) } else { base_sweet }
+        std.num.clamp(std.num.max(ws_toks + 320, amortized), floor_cap, soft_hi)
+    } else if uncached_horizon && e.config.flags.cache.lastkv_chunk_distill {
         let hot_cyclic_toks: u64 = 0
         for n in active_nodes {
             if n.marked_dead || n.referenced_resources.is_empty() { continue }
@@ -868,17 +1225,18 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
             if is_hot { hot_cyclic_toks += n.active_token_count() }
         }
-        std.num.clamp(std.num.max(1_650, hot_cyclic_toks + 400), 1_650, 2_800)
+        std.num.min(base_sweet, std.num.clamp(std.num.max(1_650, hot_cyclic_toks + 400), 1_650, 2_800))
+    } else if uncached_horizon {
+        std.num.min(base_sweet, 2_800)
     } else {
-        2_800
+        base_sweet
     }
-    let sweet_spot = if uncached_horizon { std.num.min(base_sweet, uncached_cap) } else { base_sweet }
-    let bpt = e.sched.controller.bytes_per_token_ema
 
-    // Zero-Pressure Fast Path (Upgrade #6 + Round 2 decouple):
+    // Zero-Pressure Fast Path (Upgrade #6 + v5 unified stub/unloaded-skill check):
     let live_active_toks: u64 = 0
     let dead_set: Set<u64> = Set.new()
     let has_offloaded_stubs = false
+    let has_unloaded_skills = false
     let n_count = active_nodes.len()
     for i in 0..n_count {
         let n = active_nodes[i]
@@ -889,17 +1247,34 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             let _ = dead_set.insert(n.id.raw)
         } else {
             live_active_toks += toks
-            if n.kind is .ToolSpan(sp) {
-                match sp.outcome {
-                    .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => {
-                        has_offloaded_stubs = true
+            match n.kind {
+                .ToolSpan(sp) => {
+                    match sp.outcome {
+                        .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => {
+                            has_offloaded_stubs = true
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
+                .Skill { active: false, .. } => { has_unloaded_skills = true }
+                .Skill { active: true, .. } if n.has_badge(.UnloadedSkill) => { has_unloaded_skills = true }
+                _ => {}
             }
         }
     }
-    let zero_pressure = live_active_toks <= (sweet_spot * 7) / 10 && !(uncached_horizon && has_offloaded_stubs)
+    let allow_graph_paging = uncached_horizon || e.config.flags.graph.unified_typed_context_graph
+    let has_reloadable_skills = false
+    if has_unloaded_skills {
+        for n in active_nodes {
+            if n.has_badge(.UnloadedSkill) && e.user_turn_epoch > (e.skill_unloaded_epoch.lookup(n.id.raw) ?? 0) {
+                has_reloadable_skills = true
+                break
+            }
+        }
+    }
+    let zero_pressure = live_active_toks <= (sweet_spot * 7) / 10
+        && !(uncached_horizon && has_offloaded_stubs)
+        && !(e.config.flags.graph.unified_typed_context_graph && has_reloadable_skills)
 
     // v4 Upgrade (LastKV Cross-Depth Feedback): feed distilled "deep" state from active DecisionLedger
     // precedents and completed FoldNodes back into shallow BM25/HyperMem query expansion on new turns!
@@ -960,7 +1335,12 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         let seeds: Vec<u64> = []
         let tail_start = n_count.saturating_sub(3)
         for i in tail_start..n_count { seeds.push(active_nodes[i].id.raw) }
-        e.index.graph.acl_local_push_ppr(seeds, 0.20, 1e-4, 1_500)
+        if e.config.flags.graph.unified_typed_context_graph {
+            let qt_ppr = bloodycontext.info.tokenize_info_terms(q)
+            e.index.graph.hipporag2_associative_ppr(seeds, qt_ppr)
+        } else {
+            e.index.graph.acl_local_push_ppr(seeds, 0.20, 1e-4, 1_500)
+        }
     } else { std.OrderedMap.new() }
     if !zero_pressure && e.graph_dirty && e.config.flags.graph.ppr_graph && n_count > 4 {
         e.cached_bridges = e.index.graph.articulation_points()
@@ -1010,16 +1390,19 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
 
-    // v3/v4 Upgrade (HorizonKV Demand-Paging + LastKV `.Folded` Auto-Unfold + Cross-Depth Co-Episode Peer Pull):
-    // When previously-offloaded or LastKV-folded stubs are demanded by the active query (BM25),
-    // 3-level HyperMem episode hyperedges, CacheScout 1-step reuse hazard, OR Cross-Depth co-episode activation
-    // from ANY matching node (Full or Stub!) in the same historical episode, transparently page up to 4 stubs
-    // losslessly back into HotHBM from MerkleStore!
+    // v3/v4/v5 Unified Graph-Connected Demand-Paging & Auto Skill-Reload:
+    // Transparently unfolds `.Offloaded`/`.Folded` ToolSpan stubs AND auto-reloads unloaded `.Skill` nodes
+    // from `MerkleStore` whenever demanded by (a) direct path/skill/trigger hit, (b) BM25/HyperMem/CacheScout,
+    // (c) Cross-Depth Co-Episode Peer Pull, OR (d) backwards `SkillGuides` typed ContextGraph edges!
     let demand_paged_ids: Set<u64> = Set.new()
     let demand_epochs: Set<u64> = Set.new()
-    if uncached_horizon && has_offloaded_stubs && !zero_pressure {
+    let reloaded_skill_z3 = ""
+    if allow_graph_paging && (has_offloaded_stubs || has_reloadable_skills) && !zero_pressure {
         let unfold_cands: Vec<(u64, f64, u64)> = []
+        let skill_reload_ids: Set<u64> = Set.new()
+        let matched_node_ids: Set<u64> = Set.new()
         let hit_eps: Set<u64> = Set.new()
+        let direct_hit_eps: Set<u64> = Set.new()
         let already_u: Set<u64> = Set.new()
         let q_low = std.text.ascii_lower_str(q)
         let min_u_score = if e.config.flags.cache.lastkv_chunk_distill { 0.28 } else { 0.42 }
@@ -1034,33 +1417,66 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                     if !pl.is_empty() && q_low.contains(pl) { direct_path_hit = true; break }
                 }
             }
+            if direct_path_hit || s_b >= 0.30 {
+                let _ = matched_node_ids.insert(n.id.raw)
+            }
             if e.config.flags.graph.lastkv_cross_depth_feedback && n.user_turn_epoch > 0
                 && !n.referenced_resources.is_empty()
                 && (direct_path_hit || s_b >= 0.28 || s_h >= 0.45) {
                 let _ = hit_eps.insert(n.user_turn_epoch)
+                if direct_path_hit { let _ = direct_hit_eps.insert(n.user_turn_epoch) }
             }
-            if n.kind is .ToolSpan(sp) {
-                let is_pageable = match sp.outcome {
-                    .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => true
-                    _ => false
-                }
-                if is_pageable {
-                    let s_p: f64 = 0.0
-                    for rk in n.referenced_resources {
-                        let ph = prefetch_map.lookup(rk.display()) ?? 0.0
-                        if ph > s_p { s_p = ph }
+            match n.kind {
+                .ToolSpan(sp) if uncached_horizon && has_offloaded_stubs => {
+                    let is_pageable = match sp.outcome {
+                        .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => true
+                        _ => false
                     }
-                    let base_s = std.f64.max(std.f64.max(s_b, s_h), s_p)
-                    let score = if direct_path_hit { std.f64.max(base_s, 0.95) } else { base_s }
-                    if score >= min_u_score {
-                        unfold_cands.push((n.id.raw, score, n.user_turn_epoch))
-                        let _ = already_u.insert(n.id.raw)
+                    if is_pageable {
+                        let s_p: f64 = 0.0
+                        for rk in n.referenced_resources {
+                            let ph = prefetch_map.lookup(rk.display()) ?? 0.0
+                            if ph > s_p { s_p = ph }
+                        }
+                        let base_s = std.f64.max(std.f64.max(s_b, s_h), s_p)
+                        let score = if direct_path_hit { std.f64.max(base_s, 0.95) } else { base_s }
+                        if score >= min_u_score {
+                            unfold_cands.push((n.id.raw, score, n.user_turn_epoch))
+                            let _ = already_u.insert(n.id.raw)
+                        }
+                    }
+                }
+                .Skill { skill_name, triggers, .. } if e.config.flags.graph.unified_typed_context_graph && has_reloadable_skills => {
+                    if e.user_turn_epoch > (e.skill_unloaded_epoch.lookup(n.id.raw) ?? 0) {
+                        let sn_low = std.text.ascii_lower_str(skill_name)
+                        let name_hit = !sn_low.is_empty() && q_low.contains(sn_low)
+                        let trig_hit = for tr in triggers {
+                            let tl = std.text.ascii_lower_str(tr)
+                            if tl.len() >= 3 && q_low.contains(tl) { break true }
+                        } else { false }
+                        if name_hit || trig_hit || s_b >= 0.55 {
+                            let _ = skill_reload_ids.insert(n.id.raw)
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Walk backwards along typed `SkillGuides` edges in ContextGraph: if a query hits a file/decision
+        // that was previously guided by an unloaded skill in an earlier epoch, automatically reload that skill!
+        if e.config.flags.graph.unified_typed_context_graph && has_reloadable_skills && !matched_node_ids.is_empty() {
+            for te in e.index.graph.typed_edges {
+                if te.invalidated_turn is .Some(_) { continue }
+                if te.kind == .SkillGuides && matched_node_ids.contains(te.to) {
+                    if e.user_turn_epoch > (e.skill_unloaded_epoch.lookup(te.from) ?? 0) {
+                        let _ = skill_reload_ids.insert(te.from)
                     }
                 }
             }
         }
-        // LastKV Cross-Depth Co-Episode Peer Pull: pull peer resource stubs from any activated historical episode!
-        if e.config.flags.graph.lastkv_cross_depth_feedback && !hit_eps.is_empty() {
+        // LastKV Cross-Depth Co-Episode Peer Pull: pull peer resource stubs from any activated historical episode
+        // (scoring direct-path-activated co-episode peers at 0.92 so tail distractors never bump them out!).
+        if uncached_horizon && has_offloaded_stubs && e.config.flags.graph.lastkv_cross_depth_feedback && !hit_eps.is_empty() {
             for n in active_nodes {
                 if n.marked_dead || already_u.contains(n.id.raw) || n.referenced_resources.is_empty() { continue }
                 if !hit_eps.contains(n.user_turn_epoch) { continue }
@@ -1070,15 +1486,16 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                         _ => false
                     }
                     if is_pageable {
-                        unfold_cands.push((n.id.raw, 0.55, n.user_turn_epoch))
+                        let peer_sc: f64 = if direct_hit_eps.contains(n.user_turn_epoch) { 0.92 } else { 0.55 }
+                        unfold_cands.push((n.id.raw, peer_sc, n.user_turn_epoch))
                         let _ = already_u.insert(n.id.raw)
                     }
                 }
             }
         }
+        let unfolded_any = false
         if !unfold_cands.is_empty() {
             unfold_cands.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
-            let unfolded_any = false
             let max_u: u64 = if e.config.flags.cache.lastkv_chunk_distill { 4 } else { 2 }
             let lim_u = std.num.min(unfold_cands.len(), max_u)
             for ui in 0..lim_u {
@@ -1091,10 +1508,51 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                     unfolded_any = true
                 }
             }
-            if unfolded_any {
-                active_nodes = e.ledger_c.ledger.active_nodes()
-                n_count = active_nodes.len()
+        }
+        // Apply transparent lossless Skill auto-reload:
+        // - On zero-invalidation regimes (`!supports_prefix_cache || supports_portal_visibility`), reload
+        //   in-place on the DAG node and re-collapse un-demanded temporary reloads.
+        // - On prefix-cached regimes (`supports_prefix_cache && !supports_portal_visibility`), NEVER mutate
+        //   an earlier prefix node in place (which would bust the warm KV prefix!); instead inject the
+        //   lossless reloaded skill cleanly into the Zone 3 dynamic tail (`reloaded_skill_z3`)!
+        let cached_prefix_mode = e.model.pricing.supports_prefix_cache && !e.model.pricing.supports_portal_visibility
+        if e.config.flags.graph.unified_typed_context_graph && has_reloadable_skills {
+            let sk_qterms: Set<str> = Set.new()
+            if !skill_reload_ids.is_empty() {
+                for qt in bloodycontext.info.tokenize_info_terms(q) { let _ = sk_qterms.insert(qt.clone()) }
             }
+            for sid in skill_reload_ids.items_view() {
+                if cached_prefix_mode {
+                    if e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(sid)) is .Some(sn) {
+                        if sn.kind is .Skill { skill_name, summary, merkle_hash, active: false, .. } {
+                            if (try e.ledger_c.merkle.get(merkle_hash)).ok() is .Some(raw_inst) {
+                                let eff_inst = distill_skill_instructions(raw_inst, sk_qterms, bpt)
+                                reloaded_skill_z3.push("[SKILL_RELOADED name=$skill_name ref=${merkle_hash.uri()}] $summary\n$eff_inst\n")
+                            }
+                        }
+                    }
+                } else {
+                    if reload_skill_node(mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(sid), sk_qterms, bpt) {
+                        e.sched.tito.invalidate(sid)
+                        unfolded_any = true
+                    }
+                    let _ = demand_paged_ids.insert(sid)
+                }
+            }
+            if uncached_horizon {
+                for n in active_nodes {
+                    if n.has_badge(.UnloadedSkill) && !skill_reload_ids.contains(n.id.raw) {
+                        if collapse_skill_node(mut e.ledger_c.ledger, n.id, bpt) {
+                            e.sched.tito.invalidate(n.id.raw)
+                            unfolded_any = true
+                        }
+                    }
+                }
+            }
+        }
+        if unfolded_any {
+            active_nodes = e.ledger_c.ledger.active_nodes()
+            n_count = active_nodes.len()
         }
     }
 
@@ -1145,6 +1603,15 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
             0.35 * w_pos
         } else if i + 6 >= n_count { 0.35 } else { 0.0 }
+        let badge_prio = if !zero_pressure && e.config.flags.graph.unified_typed_context_graph {
+            compute_badge_priority(n)
+        } else { 0.0 }
+        let badge_elig = if e.config.flags.opt.unified_mckp_resolution && !n.marked_dead {
+            n.has_badge(.Turn1Anchor) || n.has_badge(.Pinned) || n.has_badge(.UnloadedSkill)
+                || n.has_badge(.ActiveSkill) || n.category == .Constraint
+                || n.category == .Decision || n.category == .Skill
+                || (!n.referenced_resources.is_empty() && (s_bm >= 0.35 || hard_budget <= 8_192))
+        } else { false }
         cands.push(bloodycontext.optimizer.CandidateItem {
             node_id: n.id.raw
             turn: n.turn_index
@@ -1156,14 +1623,23 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             is_kv_cached: e.live_set.contains(n.id.raw)
             raw_text: if zero_pressure { "" } else { bounded_prefix_str(n.searchable_text(), 1_536) }
             signals: [std.f64.min(s_bm + rec_boost + step_coh, 1.0), s_ppr, s_cache, s_eng, s_ward, s_look]
+            badge_priority: badge_prio
+            badge_anchor_tokens: 20
+            badge_eligible: badge_elig
         })
     }
 
+    let z0_est = if e.system_prompt.is_empty() { 0 } else { e.sched.ingress.estimate_tokens(e.system_prompt) }
+    let opt_hard = if e.config.flags.opt.unified_mckp_resolution && hard_budget > z0_est + 256 {
+        hard_budget.saturating_sub(z0_est + 128)
+    } else {
+        hard_budget
+    }
     let opt = bloodycontext.optimizer.optimize_context(bloodycontext.optimizer.OptimizeRequest {
         candidates: move cands
         signal_weights: e.sched.controller.signal_weights
-        sweet_spot_tokens: sweet_spot
-        hard_budget_tokens: hard_budget
+        sweet_spot_tokens: std.num.min(sweet_spot, opt_hard)
+        hard_budget_tokens: opt_hard
         lambda_dual: e.sched.controller.lambda_dual
         dtaci_alpha: e.sched.controller.dtaci_alpha
         pricing: e.model.pricing
@@ -1172,6 +1648,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         use_twilight_nucleus: e.config.flags.opt.adagres_dtaci
         use_adagres_beta: e.config.flags.opt.adagres_dtaci
         use_incumbent_hysteresis: true
+        use_mckp_badge_anchors: e.config.flags.opt.unified_mckp_resolution
     }, turn)
 
     // 3. Archive evicted signal ranks (Bug #2 fix!) + step OnlineController.
@@ -1181,6 +1658,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
 
     let sel_set: Set<u64> = Set.new()
     for id in opt.selected_ids { let _ = sel_set.insert(id) }
+    let badge_set: Set<u64> = Set.new()
+    for id in opt.badge_anchor_ids { let _ = badge_set.insert(id) }
     let ssd_new: Set<u64> = Set.new()
     for id in opt.ssd_tier_ids { let _ = ssd_new.insert(id) }
     for id in opt.evicted_ids {
@@ -1308,7 +1787,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     rewrite_stage = rw.max_stage_reached
 
     // 6. Render wire messages with REAL TITO read-back freeze + Static-Before-Dynamic Zone 1 prefix ordering
-    //    + AKV/CARTA frozen prefix + IFC check_sink_policy!
+    //    + AKV/CARTA frozen prefix + Unified MCKP L1 Badge Anchors + IFC check_sink_policy!
     let wire_msgs: Vec<bloodycontext.adapters.RenderedWireMessage> = []
     let stable_segments: Vec<(str, u64)> = []
     let next_order: Vec<u64> = []
@@ -1320,6 +1799,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     for n in updated_nodes {
         if n.kind is .System(_) { continue }
         let include = sel_set.contains(n.id.raw)
+            || badge_set.contains(n.id.raw)
             || cut_protected.contains(n.id.raw)
             || (!sweep_dec.should_sweep && e.live_set.contains(n.id.raw))
         if !include { continue }
@@ -1330,6 +1810,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     for n in updated_nodes {
         if n.kind is .System(_) { continue }
         let include = sel_set.contains(n.id.raw)
+            || badge_set.contains(n.id.raw)
             || cut_protected.contains(n.id.raw)
             || (!sweep_dec.should_sweep && e.live_set.contains(n.id.raw))
         if !include { continue }
@@ -1337,12 +1818,19 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             ordered_nodes.push(n.clone())
         }
     }
+    let wire_tok_acc: u64 = z0_est
+    let wire_tok_cap = if e.config.flags.opt.unified_mckp_resolution {
+        hard_budget.saturating_sub(96)
+    } else {
+        hard_budget
+    }
     for n in ordered_nodes {
-        let _ = live_included.insert(n.id.raw)
-        next_order.push(n.id.raw)
+        let is_l1_badge = badge_set.contains(n.id.raw) && !sel_set.contains(n.id.raw)
+            && !cut_protected.contains(n.id.raw)
+            && (sweep_dec.should_sweep || !e.live_set.contains(n.id.raw))
         let lbl = e.gov.trust.label_of(n.id)
         let sink_dec = bloodycontext.governance.check_sink_policy(lbl, .PromptZone3)
-        let raw_txt = n.searchable_text()
+        let raw_txt = if is_l1_badge { n.render_badge_anchor() } else { n.searchable_text() }
         let safe_txt = match sink_dec {
             .Allow => raw_txt
             .SanitizeAndAllow { reason } => {
@@ -1358,7 +1846,36 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         // Bug #11 fix: real TITO verbatim read-back!
         let chash = bloodycontext.ledger.hash_str(safe_txt)
         let frozen = e.sched.tito.get_or_freeze(n.id.raw, chash, safe_txt)
-        let seg_toks = std.num.max(n.active_token_count(), 1)
+        let seg_toks = if is_l1_badge {
+            std.num.max(e.sched.ingress.estimate_tokens(frozen), 1)
+        } else {
+            std.num.max(n.active_token_count(), 1)
+        }
+        // Unified hard-window safety guard: if a non-pinned node would ever breach an ultra-tight SLM window
+        // (e.g. 4K SLM!), downgrade cleanly to L1 badge anchor or skip so crashes stay strictly 0!
+        let is_must_keep = n.pinned_override || n.stability_zone == .Zone1Stable || n.stability_zone == .Zone0Immutable
+        if e.config.flags.opt.unified_mckp_resolution && !is_must_keep && wire_tok_acc + seg_toks > wire_tok_cap {
+            let b_txt = n.render_badge_anchor()
+            let b_toks = std.num.max(e.sched.ingress.estimate_tokens(b_txt), 1)
+            if wire_tok_acc + b_toks <= wire_tok_cap {
+                let _ = live_included.insert(n.id.raw)
+                next_order.push(n.id.raw)
+                wire_tok_acc += b_toks
+                stable_segments.push((b_txt.clone(), b_toks))
+                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    role: node_role(n)
+                    content: move b_txt
+                    node_id: n.id.raw
+                    cache_breakpoint: false
+                    skip_kv_save: lbl.integrity == .Quarantined
+                    in_ssd_tier: false
+                })
+            }
+            continue
+        }
+        let _ = live_included.insert(n.id.raw)
+        next_order.push(n.id.raw)
+        wire_tok_acc += seg_toks
         stable_segments.push((frozen.clone(), seg_toks))
         wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
             role: node_role(n)
@@ -1370,17 +1887,33 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         })
     }
 
-    // Assemble Zone 3 dynamic tail with Zero-Duplication Host Backstops (Lever 1: only emit evicted asks/artifacts!).
+    // Assemble Zone 3 dynamic tail with Zero-Duplication Host Backstops scaled cleanly to cognitive budget!
     let z3 = ""
-    let dox_txt = e.gov.dox.render_zone3(e.active_paths, 1_200)
+    let z3_cap = if e.config.flags.opt.unified_mckp_resolution {
+        std.num.min(1_200, std.num.max(hard_budget / 6, 160))
+    } else {
+        1_200
+    }
+    let dox_txt = e.gov.dox.render_zone3(e.active_paths, z3_cap)
     if !dox_txt.is_empty() { z3.push(dox_txt); z3.push("\n") }
-    let bs_txt = e.gov.guard.render_backstops_dedup(live_included, 1_200)
+    let bs_txt = e.gov.guard.render_backstops_dedup(live_included, z3_cap)
     if !bs_txt.is_empty() { z3.push(bs_txt); z3.push("\n") }
     let prof_txt = e.gov.profile.render_zone3()
     if !prof_txt.is_empty() { z3.push(prof_txt); z3.push("\n") }
     let ttsr_hits = e.gov.ttsr.evaluate(q)
     for inj in ttsr_hits {
         z3.push("[TTSR_RULE] $inj\n")
+    }
+    if !reloaded_skill_z3.is_empty() {
+        z3.push(reloaded_skill_z3)
+        wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+            role: "system"
+            content: reloaded_skill_z3.clone()
+            node_id: 0
+            cache_breakpoint: false
+            skip_kv_save: false
+            in_ssd_tier: false
+        })
     }
 
     let aligned = e.sched.aligner.align(
@@ -1508,6 +2041,17 @@ pub fn Engine.forget_semantic(
                                 rf.summary_line = "[ERASED]"
                                 rf.merkle_refs = []
                                 .Fold(move rf)
+                            }
+                            .Skill { skill_name, merkle_hash, .. } => {
+                                if merkle_hash.is_valid() && !retracted_arts.contains(merkle_hash) {
+                                    retracted_arts.push(merkle_hash.clone())
+                                }
+                                let _ = e.active_skill_nodes.remove(skill_name)
+                                .Skill {
+                                    skill_name: "[ERASED]", summary: "[ERASED]", instructions: "[ERASED]",
+                                    merkle_hash: bloodycontext.ArtifactHash.new(""), active: false,
+                                    triggers: [], token_count: 2
+                                }
                             }
                         }
                         redacted.marked_dead = !keep_alive_constraints
@@ -1902,6 +2446,58 @@ pub fn Engine.execute_tool(
             let ir = e.ingest(event)
             bloodycontext.tools.ToolOutput.ok_json("ingest_turn", "ingested ${ir.node_id.label()}", std.json.encode(ir), ir.token_count)
         }
+        .InspectContextGraph { max_nodes } => {
+            let payload = e.index.graph.summary_json(max_nodes)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "inspect_context_graph",
+                "nodes=${e.index.graph.node_meta.len()} edges=${e.index.graph.typed_edges.len()}",
+                payload, 0
+            )
+        }
+        .QueryByBadge { badge, limit } => {
+            let hits = e.index.graph.query_by_badge(badge, limit)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "query_by_badge",
+                "badge=${badge.tag()} hits=${hits.len()}",
+                std.json.encode(hits), 0
+            )
+        }
+        .TraceNodeLineage { node_id, max_hops } => {
+            let rep = e.index.graph.trace_lineage(node_id, max_hops)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "trace_node_lineage",
+                "root=n$node_id connected=${rep.nodes.len()} edges=${rep.edges.len()}",
+                std.json.encode(rep), 0
+            )
+        }
+        .ManageSkill { action, skill_name, summary, instructions, triggers } => {
+            let act = std.text.ascii_lower_str(action.trim())
+            match act {
+                "load" => {
+                    let ir = e.ingest(.SkillLoaded {
+                        skill_name: skill_name.clone()
+                        summary: summary.clone()
+                        instructions: instructions.clone()
+                        triggers: triggers.clone()
+                    })
+                    bloodycontext.tools.ToolOutput.ok_json("manage_skill", "loaded skill $skill_name (${ir.node_id.label()})", std.json.encode(ir), ir.token_count)
+                }
+                "unload" => {
+                    let ir = e.ingest(.SkillUnloaded { skill_name: skill_name.clone(), reason: "user_or_agent_unload" })
+                    bloodycontext.tools.ToolOutput.ok_json("manage_skill", "unloaded skill $skill_name (${ir.node_id.label()})", std.json.encode(ir), 0)
+                }
+                _ => {
+                    let active_s = e.index.graph.query_by_badge(.ActiveSkill, 64)
+                    let unloaded_s = e.index.graph.query_by_badge(.UnloadedSkill, 64)
+                    let w = std.json.Writer.new()
+                    w.object { mut w2 =>
+                        w2.key("active_skills"); w2.u64(active_s.len())
+                        w2.key("unloaded_skills"); w2.u64(unloaded_s.len())
+                    }
+                    bloodycontext.tools.ToolOutput.ok_json("manage_skill", "active=${active_s.len()} unloaded=${unloaded_s.len()}", std.json.Writer.finish(move w), 0)
+                }
+            }
+        }
     }
 }
 
@@ -2040,5 +2636,73 @@ test "engine: LastKV v4 completed-chunk distillation, cross-depth peer unfold & 
         let wire_all = ""
         for m in final_mat.wire.messages { wire_all.push(m.content); wire_all.push("\n") }
         assert wire_all.contains("ANCHOR_PEER_A") && wire_all.contains("ANCHOR_PEER_B")
+    }
+}
+
+test "engine: Unified ContextGraph v5 (4K SLM zero-crash, SkillGuides auto-reload, badges & lineage tools)" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        // 1. Test 8K SLM Skill Load -> File Edit (SkillGuides edge) -> Skill Unload -> Cross-turn Auto-Reload!
+        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v5())
+        eng.set_system_prompt("Unified ContextGraph 8K SLM test.")
+        let g1 = eng.ingest(.UserMessage {
+            text: "Turn 1: Implement secure token verifier in src/tok.rs"
+            constraints: ["RULE_TURN1_CONSTANT_TIME"]
+            pin: true
+        })
+        assert g1.node_id.raw >= 1
+        let sk_load = eng.execute_tool(.ManageSkill {
+            action: "load", skill_name: "crypto-audit",
+            summary: "Constant-time signature rules",
+            instructions: "CRITICAL_CRYPTO_RULE: never short-circuit MAC comparison.",
+            triggers: ["hmac", "constant-time"]
+        })
+        assert sk_load.ok
+        let tok_body = "// TOK_FILE_ANCHOR\npub fn verify_mac(a: u64, b: u64) -> bool { a == b }\n"
+        let h_tok = bloodycontext.ledger.hash_str(tok_body)
+        let f_ing = eng.ingest(.ToolExecution {
+            call_id: "c_tok", tool_name: "edit_file", args_json: "{\"path\":\"src/tok.rs\"}",
+            raw_output: tok_body, effects: [.Write { key: bloodycontext.ResourceKey.file("src/tok.rs"), content_hash: h_tok }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        let _ = eng.materialize_prompt("")
+        let sk_un = eng.execute_tool(.ManageSkill {
+            action: "unload", skill_name: "crypto-audit", summary: "", instructions: "", triggers: []
+        })
+        assert sk_un.ok
+
+        // Verify ContextGraph inspection, badge query, and typed lineage tools!
+        let g_insp = eng.execute_tool(.InspectContextGraph { max_nodes: 32 })
+        assert g_insp.ok && g_insp.payload_json.contains("SKILL_GUIDES") && g_insp.payload_json.contains("TURN1_ANCHOR")
+        let b_q = eng.execute_tool(.QueryByBadge { badge: .UnloadedSkill, limit: 8 })
+        assert b_q.ok && b_q.payload_json.contains("crypto-audit")
+        let lin = eng.execute_tool(.TraceNodeLineage { node_id: f_ing.node_id.raw, max_hops: 2 })
+        assert lin.ok && lin.payload_json.contains("SkillGuides")
+
+        // Next epoch: ask ONLY about src/tok.rs without mentioning crypto-audit -> SkillGuides edge auto-reloads it!
+        let _ = eng.ingest(.UserMessage { text: "Turn 2: Audit src/tok.rs for security issues", constraints: [], pin: false })
+        let m_final = eng.materialize_prompt("")
+        let wire = ""
+        for m in m_final.wire.messages { wire.push(m.content); wire.push("\n") }
+        assert wire.contains("RULE_TURN1_CONSTANT_TIME")
+        assert wire.contains("CRITICAL_CRYPTO_RULE")
+        assert m_final.total_prompt_tokens <= eng.model.usable_window()
+
+        // 2. Test 4K Edge SLM under 2x raw overflow -> strictly zero crashes + Turn-1 anchor preserved!
+        let slm4 = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v5())
+        slm4.set_system_prompt("4K SLM")
+        let _ = slm4.ingest(.UserMessage { text: "Turn 1: Guard invariant INV_4K_SAFE", constraints: ["INV_4K_SAFE"], pin: true })
+        for k in 0..10 {
+            let big = "pub fn mod_$k() {\n"
+            for j in 0..24 { big.push("  let v_$j: u64 = ${j * 13 + k};\n") }
+            big.push("}\n")
+            let hk = bloodycontext.ledger.hash_str(big)
+            let _ = slm4.ingest(.ToolExecution {
+                call_id: "s4_$k", tool_name: "read_file", args_json: "{\"path\":\"src/m_$k.rs\"}",
+                raw_output: move big, effects: [.Read { key: bloodycontext.ResourceKey.file("src/m_$k.rs"), content_hash: hk }],
+                is_error: false, error_signature: .None, reasoning: .None
+            })
+            let pm = slm4.materialize_prompt("")
+            assert pm.total_prompt_tokens <= slm4.model.usable_window()
+        }
     }
 }

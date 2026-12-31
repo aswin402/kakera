@@ -189,7 +189,9 @@ pub fn run_full_benchmark_suite() -> (Vec<StrategyMetrics>, str) needs { bloodyc
         all.push(move m_v2)
         let (m_v3, _) = run_engine_on_workload("BloodyContext(v3)", bloodycontext.EngineConfig.bloody_v3(), wl)
         all.push(move m_v3)
-        let (m_bc, pf_bc) = run_engine_on_workload("BloodyContext(v4)", bloodycontext.EngineConfig.bloody_v4(), wl)
+        let (m_v4, _) = run_engine_on_workload("BloodyContext(v4)", bloodycontext.EngineConfig.bloody_v4(), wl)
+        all.push(move m_v4)
+        let (m_bc, pf_bc) = run_engine_on_workload("BloodyContext(v5)", bloodycontext.EngineConfig.bloody_v5(), wl)
         for p in pf_bc { bc_passes.push(p) }
         all.push(move m_bc)
     }
@@ -211,43 +213,43 @@ pub fn run_full_benchmark_suite() -> (Vec<StrategyMetrics>, str) needs { bloodyc
     }
     let mc6 = mcnemar_exact_p(a6, b6)
 
-    let report = "=== BloodyContext ${workloads.len()}-Workload Benchmark Arena (W1-W26 Parity + W27-W36 Frontier 2026) ===\n\n"
+    let report = "=== BloodyContext ${workloads.len()}-Workload Benchmark Arena (W1-W26 Parity + W27-W40 Frontier & SLM/LLM) ===\n\n"
     report.push(format_leaderboard(all))
     report.push("\nPaired Exact Two-Sided McNemar Significance (across ${bc_passes.len()} turns):\n")
-    report.push("- BloodyContext(v4) vs B3:ObsMask(M=10): wins=${mc3.a_wins} losses=${mc3.b_wins} p=${fmt_f64(mc3.exact_p_value, 6)} sig(p<0.05)=${mc3.significant_at_005}\n")
-    report.push("- BloodyContext(v4) vs B6:HeadroomCrush: wins=${mc6.a_wins} losses=${mc6.b_wins} p=${fmt_f64(mc6.exact_p_value, 6)} sig(p<0.05)=${mc6.significant_at_005}\n")
-    // Per-workload diagnostic spotlight (bottom 8 workloads for BloodyContext(v4))
+    report.push("- BloodyContext(v5) vs B3:ObsMask(M=10): wins=${mc3.a_wins} losses=${mc3.b_wins} p=${fmt_f64(mc3.exact_p_value, 6)} sig(p<0.05)=${mc3.significant_at_005}\n")
+    report.push("- BloodyContext(v5) vs B6:HeadroomCrush: wins=${mc6.a_wins} losses=${mc6.b_wins} p=${fmt_f64(mc6.exact_p_value, 6)} sig(p<0.05)=${mc6.significant_at_005}\n")
+    // Per-workload diagnostic spotlight (bottom 8 workloads for BloodyContext(v5))
     let bc_only: Vec<StrategyMetrics> = []
     for m in all {
-        if m.strategy == "BloodyContext(v4)" { bc_only.push(m.clone()) }
+        if m.strategy == "BloodyContext(v5)" { bc_only.push(m.clone()) }
     }
     bc_only.sort_by { a, b => bloodycontext.cmp_f64_asc(a.goldilocks_score, b.goldilocks_score) }
-    report.push("\nPer-Workload Bottleneck Spotlight (Lowest 8 for BloodyContext-v4):\n")
+    report.push("\nPer-Workload Bottleneck Spotlight (Lowest 8 for BloodyContext-v5):\n")
     for i in 0..std.num.min(8, bc_only.len()) {
         let m = bc_only[i]
         let c_str = fmt_f64(m.total_billed_cost_usd, 4)
         report.push("  ${m.workload_id}: Goldi=${fmt_f64(m.goldilocks_score, 1)} Goldi$=${fmt_f64(m.goldi_cost_score, 1)} KV=${fmt_f64(m.kv_cache_hit_pct, 1)}% Rot=${fmt_f64(m.mean_rot_exposure, 2)} Cost=$$${c_str} Tok=${m.mean_tokens} p95=${fmt_f64(m.p95_latency_ms, 2)}ms\n")
     }
     bc_only.sort_by { a, b => bloodycontext.cmp_f64_desc(a.p95_latency_ms, b.p95_latency_ms) }
-    report.push("\nPer-Workload Latency Spotlight (Slowest 5 for BloodyContext-v4):\n")
+    report.push("\nPer-Workload Latency Spotlight (Slowest 5 for BloodyContext-v5):\n")
     for i in 0..std.num.min(5, bc_only.len()) {
         let m = bc_only[i]
         report.push("  ${m.workload_id}: p95=${fmt_f64(m.p95_latency_ms, 2)}ms Goldi=${fmt_f64(m.goldilocks_score, 1)} Tok=${m.mean_tokens}\n")
     }
-    report.push("\nPer-Workload Delta (BloodyContext-v4 vs v3, nonzero diffs + W35/W36):\n")
+    report.push("\nPer-Workload Delta (BloodyContext-v5 vs v4, nonzero diffs + W37..W40):\n")
     for wl in workloads {
-        let m3_opt: Option<StrategyMetrics> = .None
         let m4_opt: Option<StrategyMetrics> = .None
+        let m5_opt: Option<StrategyMetrics> = .None
         for m in all {
-            if m.workload_id == wl.id && m.strategy == "BloodyContext(v3)" { m3_opt = .Some(m.clone()) }
             if m.workload_id == wl.id && m.strategy == "BloodyContext(v4)" { m4_opt = .Some(m.clone()) }
+            if m.workload_id == wl.id && m.strategy == "BloodyContext(v5)" { m5_opt = .Some(m.clone()) }
         }
-        if m3_opt is .Some(m3) && m4_opt is .Some(m4) {
-            let dc = m4.total_billed_cost_usd - m3.total_billed_cost_usd
-            let dg = m4.goldilocks_score - m3.goldilocks_score
-            let dkv = m4.kv_cache_hit_pct - m3.kv_cache_hit_pct
-            if std.f64.abs(dc) > 0.00005 || std.f64.abs(dg) > 0.05 || std.f64.abs(dkv) > 0.05 || wl.id.starts_with("W35") || wl.id.starts_with("W36") {
-                report.push("  ${wl.id}: v3(G=${fmt_f64(m3.goldilocks_score, 1)} KV=${fmt_f64(m3.kv_cache_hit_pct, 1)}% Cost=$$${fmt_f64(m3.total_billed_cost_usd, 4)} Tok=${m3.mean_tokens} Sw=${m3.sweeps}) -> v4(G=${fmt_f64(m4.goldilocks_score, 1)} KV=${fmt_f64(m4.kv_cache_hit_pct, 1)}% Cost=$$${fmt_f64(m4.total_billed_cost_usd, 4)} Tok=${m4.mean_tokens} Sw=${m4.sweeps})\n")
+        if m4_opt is .Some(m4) && m5_opt is .Some(m5) {
+            let dc = m5.total_billed_cost_usd - m4.total_billed_cost_usd
+            let dg = m5.goldilocks_score - m4.goldilocks_score
+            let dkv = m5.kv_cache_hit_pct - m4.kv_cache_hit_pct
+            if std.f64.abs(dc) > 0.00005 || std.f64.abs(dg) > 0.05 || std.f64.abs(dkv) > 0.05 || wl.id.starts_with("W37") || wl.id.starts_with("W38") || wl.id.starts_with("W39") || wl.id.starts_with("W40") {
+                report.push("  ${wl.id}: v4(G=${fmt_f64(m4.goldilocks_score, 1)} Rec=${fmt_f64(m4.live_recall_pct, 1)}% Cr=${m4.crashes} KV=${fmt_f64(m4.kv_cache_hit_pct, 1)}% Cost=$$${fmt_f64(m4.total_billed_cost_usd, 4)} Tok=${m4.mean_tokens}) -> v5(G=${fmt_f64(m5.goldilocks_score, 1)} Rec=${fmt_f64(m5.live_recall_pct, 1)}% Cr=${m5.crashes} KV=${fmt_f64(m5.kv_cache_hit_pct, 1)}% Cost=$$${fmt_f64(m5.total_billed_cost_usd, 4)} Tok=${m5.mean_tokens})\n")
             }
         }
     }
@@ -257,9 +259,11 @@ pub fn run_full_benchmark_suite() -> (Vec<StrategyMetrics>, str) needs { bloodyc
 /// Runs single-layer controlled ablations disabling one architectural layer at a time!
 pub fn run_ablation_suite() -> str needs { bloodycontext.adapters.PatternMatcher } {
     let workloads = generate_all_workloads()
-    let f_full = bloodycontext.FeatureFlags.bloody_v4()
+    let f_full = bloodycontext.FeatureFlags.bloody_v5()
     let configs: Vec<(str, bloodycontext.FeatureFlags)> = [
-        ("Full(BloodyContext-v4)", f_full),
+        ("Full(BloodyContext-v5)", f_full),
+        ("-Unified_ContextGraph", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { unified_typed_context_graph: false, ..f_full.graph }, ..f_full }),
+        ("-Unified_MCKP_Res", bloodycontext.FeatureFlags { opt: bloodycontext.OptimizerControlFlags { unified_mckp_resolution: false, ..f_full.opt }, ..f_full }),
         ("-LastKV_ChunkDistill", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { lastkv_chunk_distill: false, ..f_full.cache }, ..f_full }),
         ("-LastKV_SharedRent", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { lastkv_shared_rent: false, ..f_full.cache }, ..f_full }),
         ("-LastKV_BoundaryBlend", bloodycontext.FeatureFlags { opt: bloodycontext.OptimizerControlFlags { lastkv_boundary_blend: false, ..f_full.opt }, ..f_full }),
@@ -268,7 +272,6 @@ pub fn run_ablation_suite() -> str needs { bloodycontext.adapters.PatternMatcher
         ("-BayesianPenelope_Cut", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { bayesian_penelope_cut: false, ..f_full.cache }, ..f_full }),
         ("-HorizonCacheScout", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { horizon_tiered_prefetch: false, ..f_full.cache }, ..f_full }),
         ("-HyperMem_Hypergraph", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { hypermem_hypergraph: false, ..f_full.graph }, ..f_full }),
-        ("-StepKV_Coherence", bloodycontext.FeatureFlags { opt: bloodycontext.OptimizerControlFlags { stepkv_coherence: false, ..f_full.opt }, ..f_full }),
         ("-CARTA_SuffixCut", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { carta_suffix_only_cut: false, ..f_full.cache }, ..f_full }),
         ("-METER_FloorGuard", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { meter_prefix_floor_guard: false, ..f_full.cache }, ..f_full }),
         ("-LiveCrush", bloodycontext.FeatureFlags { storage: bloodycontext.StorageFlags { structural_crushing: false, ..f_full.storage }, ..f_full }),
@@ -322,26 +325,26 @@ pub fn run_real_trace_eval(jsonl: str, model_preset: str) -> str needs { bloodyc
     }
     let (m_raw, _) = run_baseline(.KeepAll, wl)
     let (m_head, _) = run_baseline(.HeadroomCrusherOnly, wl)
-    let (m_bc, _) = run_engine_on_workload("BloodyContext(v4)", bloodycontext.EngineConfig.bloody_v4(), wl)
+    let (m_bc, _) = run_engine_on_workload("BloodyContext(v5)", bloodycontext.EngineConfig.bloody_v5(), wl)
     let out = "=== Real-Trace JSONL Eval (${wl.steps.len()} turns, model=${wl.model.model_id}) ===\n\n"
     out.push(format_leaderboard([m_raw, m_head, m_bc]))
     out
 }
 
-test "bench: 36 workloads generated, BloodyContext(v4) beats B0..B6 with 0 crashes & symmetric eval works" {
+test "bench: 40 workloads generated, BloodyContext(v5) beats B0..B6 across 4K SLM -> 1M LLM with 0 crashes" {
     provide { bloodycontext.adapters.PatternMatcher.Literal } {
         let wls = generate_all_workloads()
-        assert wls.len() == 36
-        // Spot-check W1, W2, W6, W11, W25, W27, W31..W36 head-to-head!
-        let check_ids: Vec<u64> = [0, 1, 5, 10, 24, 26, 30, 31, 32, 33, 34, 35]
+        assert wls.len() == 40
+        // Spot-check W1, W2, W6, W11, W25, W27, W31..W40 (including 4K/8K SLM & Skill Lifecycle!)
+        let check_ids: Vec<u64> = [0, 1, 5, 10, 24, 26, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
         for idx in check_ids {
             let wl = wls[idx]
-            let (m_bc, _) = run_engine_on_workload("BloodyContext(v4)", bloodycontext.EngineConfig.bloody_v4(), wl)
+            let (m_bc, _) = run_engine_on_workload("BloodyContext(v5)", bloodycontext.EngineConfig.bloody_v5(), wl)
             assert m_bc.crashes == 0
             assert m_bc.goldilocks_score > 80.0
         }
         let sample_jsonl = "{\"role\":\"user\",\"content\":\"Check logs\"}\n{\"role\":\"tool\",\"tool_name\":\"run_test\",\"content\":\"error[E0308]: mismatch\"}\n"
         let eval_out = run_real_trace_eval(sample_jsonl, "anthropic-200k")
-        assert eval_out.contains("BloodyContext(v4)")
+        assert eval_out.contains("BloodyContext(v5)")
     }
 }

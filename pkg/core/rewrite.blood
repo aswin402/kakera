@@ -24,11 +24,12 @@ pub struct RewriteStats {
     pub strong_normalization_ok: bool
 }
 
-/// Ordinal resolution rank for Theorem 6.2 Strong Normalization: Full(2) > Crushed(1) > Stub(0).
+/// Ordinal resolution rank for Theorem 6.2 Strong Normalization: Full(2) > Crushed(1) > Stub/UnloadedSkill(0).
 pub fn node_resolution_rank(n: bloodycontext.DagNode) -> u64 {
     match n.kind {
         .ToolSpan(span) => span.outcome.resolution_rank()
         .Fold(_) => 0
+        .Skill { active, .. } => if active { 2 } else { 0 }
         _ => 2
     }
 }

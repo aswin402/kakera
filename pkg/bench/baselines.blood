@@ -154,6 +154,28 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 })
                 next_id += 1
             }
+            .SkillLoaded { skill_name, summary, instructions, .. } => {
+                let txt = "[SKILL $skill_name] $summary\n$instructions"
+                items.push(BaselineItem {
+                    id: next_id, is_tool: true, masked: false,
+                    tokens: est_b_tokens(txt),
+                    content_hash: bloodycontext.ledger.hash_str(txt).hex,
+                    rendered_text: move txt,
+                    resources: ["skill:$skill_name"], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
+                })
+                next_id += 1
+            }
+            .SkillUnloaded { skill_name, .. } => {
+                let tag = "skill:$skill_name"
+                for i in 0..items.len() {
+                    if !items[i].masked && items[i].resources.contains(tag) {
+                        items[i].masked = true
+                        items[i].tokens = 14
+                        items[i].rendered_text = "[skill $skill_name unloaded]"
+                        items[i].content_hash = "unloaded_$skill_name"
+                    }
+                }
+            }
             .ToolExecution { tool_name, args_json, raw_output, effects, .. } => {
                 if raw_output.is_empty() && (kind == .KeepAll || kind == .Fixed80Compaction) {
                     crashes += 1

@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.0.4] - 2026-12-31
+
+Frontier Wave-4 release (**`BloodyContext v5`**, now `EngineConfig.default()`): introduces the **Unified Scale-Invariant ContextGraph Architecture (4K SLM → 1M LLM)** grounded in **HippoRAG 2** (dual-node associative PPR), **A-MEM** (Zettelkasten dynamic badge evolution), **Graphiti** (bitemporal typed edges), and **ROCKET / MOSAIC / ContextBudget** (Multiple-Choice Knapsack multi-resolution budget allocation) — validated across an expanded **40-workload / 790-turn** arena (`28/28` release tests passing, `0` lint warnings).
+
+### Added
+- **First-Class ContextGraph Categories, Badges, Bitemporal Typed Edges & Skill Lifecycle** (`pkg/core/types.blood`, `pkg/core/graph.blood`, `pkg/core/engine.blood`):
+  - Added `ContextCategory` (11 semantic classes), `ContextBadge` (11 dynamic A-MEM marks: `Turn1Anchor`, `Pinned`, `Verified`, `ActiveSkill`, `UnloadedSkill`, `ActiveError`, `Resolved`, `Distilled`, `CrossTurnBridge`, `Quarantined`, `Superseded`), `GraphEdgeKind` (10 bitemporal relationships: `GoalRequires`, `SkillGuides`, `ToolProduced`, `ModifiesResource`, `TriggeredError`, `FixedBy`, `DecidedBecause`, `Supersedes`, `CoEpisodePeer`, `CausalParent`), and `ResolutionLevel` (`L0Archived`, `L1BadgeAnchor`, `L2Distilled`, `L3Full`).
+  - Added `NodeKind.Skill`, `TurnEvent.SkillLoaded`, and `TurnEvent.SkillUnloaded`: loading a skill connects `Goal --[GoalRequires]--> Skill` and automatically links `Skill --[SkillGuides]--> Tool/File/Decision`; unloading collapses it to a ~18-token `[SKILL_BADGE status=UNLOADED]` dot (`L1BadgeAnchor`) while preserving its full text losslessly in `MerkleStore` and auto-reloading at `L2Distilled` resolution on future epochs (in-place on uncached models and into Zone 3 on prefix-cached models with zero KV-prefix invalidation!).
+  - Added `ContextGraph.hipporag2_associative_ppr(...)`, `query_by_badge(...)`, `query_by_category(...)`, `trace_lineage(...)`, and `summary_json(...)`.
+- **Unified Scale-Invariant 4-Level MCKP Resolution Compiler (Zero SLM vs LLM Split)** (`pkg/core/optimizer.blood`, `pkg/core/engine.blood`, `pkg/core/config.blood`):
+  - Replaced separate uncached/SLM heuristics with ONE continuous cognitive budget equation parameterized by prefix-amortization factor $\kappa \in [0, 1]$ and Denning Active Working Set $W_{\text{ws}}$, spanning 4K edge SLMs through 1M frontier LLMs identically.
+  - Added Phase-4 **Sinha-Zoltners Greedy Incremental-Slope MCKP** `L1BadgeAnchor` allocation (`DagNode.render_badge_anchor()`) plus wire-level hard-budget clamping so even 4,096-token edge SLMs maintain complete Turn-1 → Turn-12 memory awareness with strictly `0` crashes.
+- **4 New ContextGraph SDK & MCP Tools (38 Pure SDK / 43 MCP Tools Total)** (`pkg/core/tools.blood`, `pkg/core/engine.blood`, `pkg/server/mcp.blood`):
+  - Added `inspect_context_graph`, `query_by_badge`, `trace_node_lineage`, and `manage_skill` (`load` / `unload` / `list`).
+- **2 New Edge-SLM Model Presets (22 Presets Total) & 4 New Workloads (`W37`–`W40`)** (`pkg/core/types.blood`, `pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/04_unified_contextgraph_slm_llm_2026.md`):
+  - Added `ModelSpec.slm_4k()` (`4,096` window) and `ModelSpec.slm_8k()` (`8,192` window).
+  - Added `W37_Slm4kTurn1Recall`, `W38_Slm8kSkillLifecycle`, `W39_ContextGraphMultiHop`, and `W40_ScaleInvariantParity` (mid-session `8K SLM → 128K LastKV` handoff).
+
+### Benchmarks (`BloodyContext v5` vs `v4` / Baselines on 40 Workloads, 790 Turns, Native `--release`)
+- **Goldilocks Score:** **`95.1`** (`94.4` Cost-Adjusted **`Goldi$`** — highest of all 15 strategies) and the **ONLY strategy achieving `100.0%` Recall** across all 40 workloads (`0.0%` Fault%, `0.01` Rot, `100.0%` Inv%, `52.3%` KVHit%, `0` crashes vs `6` crashes on `KeepAll`, `5` on `ObsMask`, `5` on `HeadroomCrush`).
+- **Total Billed Cost:** **`$1.1454`** — lowest of all 15 strategies (**4.1% cheaper** than `v4` `$1.1945`, **10.8% cheaper** than `v3` `$1.2839`, **23.0% cheaper** than `v2` `$1.4877`, **58.9% cheaper** than `HeadroomCrush` `$2.7883`, **65.3% cheaper** than `KeepAll` `$3.3054`, **69.2% cheaper** than `ObsMask` `$3.7134`).
+- **Key Per-Workload Wins (`v5` vs `v4`, Zero Regressions):** `W37_Slm4kTurn1Recall` (`+2.2` Goldi `86.4 → 88.6`, `-40.6%` cost, `916` MeanTok, `0` crashes), `W38_Slm8kSkillLifecycle` (`+0.7` Goldi `88.5 → 89.2`, `100.0%` recall, `-3.9%` cost), `W39_ContextGraphMultiHop` (`+0.5` Goldi `94.1 → 94.6`, `100.0%` recall), `W28_KvFlowSte` (`-14.6%` cost), `W26_Lookahead` (`-13.3%` cost), `W36_CompletedChunkFold` (`-9.5%` cost).
+- **Tail Latency:** **`1.16 ms` p95** (`2.66×` faster than Rust LATTICE `3.09 ms`; 37/40 workloads `< 1.00 ms`).
+- **Paired Exact McNemar (790 turns):** Statistically significant with **ZERO losses** against BOTH baselines — vs `B3:ObsMask(M=10)`: **`wins=65, losses=0, p=0.000000`**; vs `B6:HeadroomCrush`: **`wins=12, losses=0, p=0.000488`**!
+- **Controlled Ablations:** All 15 architectural layers proven strictly positive.
+
+---
+
 ## [v0.0.3] - 2026-12-31
 
 Frontier Wave-3 release (**`BloodyContext v4`**, now `EngineConfig.default()`), translating architectural insights from **[`Zefan-Cai/LastKV`](https://github.com/Zefan-Cai/LastKV)** (*"Last Layer KV Cache is All You Need"*, UW–Madison & Adobe Research) into five zero-LLM, deterministic context-compiler upgrades validated across an expanded **36-workload / 731-turn** arena (`27/27` release tests passing, `0` lint warnings).

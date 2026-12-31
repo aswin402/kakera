@@ -35,7 +35,7 @@ pub fn McpServer.new(config: McpConfig) -> McpServer {
     }
 }
 
-/// Complete catalog of all 39 MCP tools (suffixes appended to `config.tool_prefix`).
+/// Complete catalog of all 43 MCP tools (suffixes appended to `config.tool_prefix`).
 pub fn mcp_tool_specs() -> Vec<(str, str)> {
     [
         ("fetch_artifact", "Losslessly fetch full or line-ranged artifact content by 64-hex SHA-256 hash"),
@@ -73,7 +73,11 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("spawn_subagent", "Spawn a ReadOnly (default-deny) or ScopedWriter (single-writer lock) subagent"),
         ("compress_payload", "Zero-LLM structural compression (JSON/Drain log/Diff/Tabular/Config/Code) with optional DAG ingest"),
         ("get_stats", "Return live EngineStats telemetry for this namespace"),
-        ("ingest_turn", "Ingest a real User, Assistant, or ToolExecution turn into the namespace DagLedger"),
+        ("ingest_turn", "Ingest a real User, Assistant, ToolExecution, or Skill turn into the namespace DagLedger"),
+        ("inspect_context_graph", "Inspect the Unified ContextGraph (categories, badges, active/unloaded skills, typed edges)"),
+        ("query_by_badge", "Query all ContextGraph nodes carrying a semantic badge (Turn1Anchor, ActiveSkill, UnloadedSkill, ActiveError, Verified)"),
+        ("trace_node_lineage", "Trace typed edges connecting a node back to its Turn-1 Goal, guiding Skill, File, Error, and Decision"),
+        ("manage_skill", "Load, unload, or list first-class ContextGraph skills with automatic L1 badge collapse and demand reload"),
         ("load_okf_dir", "Symlink-safe OKF §6.2 directory loader and validator"),
         ("export_okf_dir", "Symlink-safe atomic OKF directory exporter"),
         ("load_dox_dir", "Symlink-safe directory walker registering all 6 DOX contract files incl. QWEN.md"),
@@ -349,6 +353,41 @@ priv fn dispatch_mcp_tool(
             }
             eng.execute_tool(.IngestTurn { event: move ev })
         }
+        "inspect_context_graph" => {
+            eng.execute_tool(.InspectContextGraph { max_nodes: json_get_u64(args, "max_nodes", 64) })
+        }
+        "query_by_badge" => {
+            let b_str = std.text.ascii_lower_str(json_get_str(args, "badge", "turn1_anchor"))
+            let badge: bloodycontext.ContextBadge = match b_str {
+                "pinned" => .Pinned
+                "verified" => .Verified
+                "active_skill" | "activeskill" => .ActiveSkill
+                "unloaded_skill" | "unloadedskill" => .UnloadedSkill
+                "active_error" | "activeerror" => .ActiveError
+                "resolved" => .Resolved
+                "distilled" => .Distilled
+                "bridge" | "cross_turn_bridge" => .CrossTurnBridge
+                "quarantined" => .Quarantined
+                "superseded" => .Superseded
+                _ => .Turn1Anchor
+            }
+            eng.execute_tool(.QueryByBadge { badge, limit: json_get_u64(args, "limit", 32) })
+        }
+        "trace_node_lineage" => {
+            eng.execute_tool(.TraceNodeLineage {
+                node_id: json_get_u64(args, "node_id", 1)
+                max_hops: json_get_u64(args, "max_hops", 3)
+            })
+        }
+        "manage_skill" => {
+            eng.execute_tool(.ManageSkill {
+                action: json_get_str(args, "action", "list")
+                skill_name: json_get_str(args, "skill_name", "")
+                summary: json_get_str(args, "summary", "")
+                instructions: json_get_str(args, "instructions", "")
+                triggers: json_get_str_list(args, "triggers")
+            })
+        }
         "load_okf_dir" => {
             let dir = json_get_str(args, "dir", ".")
             let (_, rep) = bloodycontext.store.load_okf_bundle_safe(dir, 256, 262_144)
@@ -552,22 +591,27 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 39 tools, multi-tenant namespace isolation, real DAG ingest_turn + compact_focus" {
+test "mcp: 43 tools, multi-tenant namespace isolation, real DAG ingest_turn + ContextGraph skills" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
         let srv = McpServer.new(McpConfig.default())
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
         assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        assert list_r is .Some(s) && s.contains("bloodycontext_ingest_turn") && mcp_tool_specs().len() == 39
+        assert list_r is .Some(s) && s.contains("bloodycontext_ingest_turn") && s.contains("bloodycontext_inspect_context_graph") && mcp_tool_specs().len() == 43
 
         // Ingest real turn into namespace "alpha", verify namespace "beta" is cleanly isolated!
         let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","content":"Fix Ed25519 signature validation"}}}"#)
         assert ing_r is .Some(s) && !s.contains("\"isError\":true")
 
+        let sk_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"bloodycontext_manage_skill","arguments":{"namespace":"alpha","action":"load","skill_name":"rust-crypto","summary":"Constant-time Ed25519 verification","instructions":"Always use constant-time verify."}}}"#)
+        assert sk_r is .Some(sks) && !sks.contains("\"isError\":true")
+        let gr_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"bloodycontext_inspect_context_graph","arguments":{"namespace":"alpha"}}}"#)
+        assert gr_r is .Some(grs) && grs.contains("SKILL") && grs.contains("ACTIVE_SKILL")
+
         let st_a = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"alpha"}}}"#)
         let st_b = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"beta"}}}"#)
-        assert st_a is .Some(sa) && sa.contains("total_nodes\\\":1")
+        assert st_a is .Some(sa) && sa.contains("total_nodes\\\":2")
         assert st_b is .Some(sb) && sb.contains("total_nodes\\\":0")
     }
 }

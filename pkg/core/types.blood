@@ -402,6 +402,118 @@ pub fn FoldNode.render_text(f: FoldNode) -> str {
     out
 }
 
+/// First-class semantic category for every node in the Unified ContextGraph (SLM + LLM).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ContextCategory {
+    System
+    Goal
+    Constraint
+    Skill
+    ToolAction
+    CodeArtifact
+    Thought
+    Decision
+    Error
+    TestOutcome
+    Milestone
+}
+
+pub fn ContextCategory.tag(c: ContextCategory) -> str {
+    match c {
+        .System => "SYSTEM"
+        .Goal => "GOAL"
+        .Constraint => "CONSTRAINT"
+        .Skill => "SKILL"
+        .ToolAction => "TOOL"
+        .CodeArtifact => "CODE"
+        .Thought => "THOUGHT"
+        .Decision => "DECISION"
+        .Error => "ERROR"
+        .TestOutcome => "TEST"
+        .Milestone => "MILESTONE"
+    }
+}
+
+/// Composable dynamic badges/marks evolved over time (A-MEM Zettelkasten memory evolution).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ContextBadge {
+    Turn1Anchor
+    Pinned
+    Verified
+    ActiveSkill
+    UnloadedSkill
+    ActiveError
+    Resolved
+    Distilled
+    CrossTurnBridge
+    Quarantined
+    Superseded
+}
+
+pub fn ContextBadge.tag(b: ContextBadge) -> str {
+    match b {
+        .Turn1Anchor => "TURN1_ANCHOR"
+        .Pinned => "PINNED"
+        .Verified => "VERIFIED"
+        .ActiveSkill => "ACTIVE_SKILL"
+        .UnloadedSkill => "UNLOADED_SKILL"
+        .ActiveError => "ACTIVE_ERROR"
+        .Resolved => "RESOLVED"
+        .Distilled => "DISTILLED"
+        .CrossTurnBridge => "BRIDGE"
+        .Quarantined => "QUARANTINED"
+        .Superseded => "SUPERSEDED"
+    }
+}
+
+/// Typed directed relationship connecting dots inside the Unified ContextGraph (HippoRAG 2 + Graphiti).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum GraphEdgeKind {
+    GoalRequires
+    SkillGuides
+    ToolProduced
+    ModifiesResource
+    TriggeredError
+    FixedBy
+    DecidedBecause
+    Supersedes
+    CoEpisodePeer
+    CausalParent
+}
+
+pub fn GraphEdgeKind.tag(k: GraphEdgeKind) -> str {
+    match k {
+        .GoalRequires => "GOAL_REQUIRES"
+        .SkillGuides => "SKILL_GUIDES"
+        .ToolProduced => "TOOL_PRODUCED"
+        .ModifiesResource => "MODIFIES_RESOURCE"
+        .TriggeredError => "TRIGGERED_ERROR"
+        .FixedBy => "FIXED_BY"
+        .DecidedBecause => "DECIDED_BECAUSE"
+        .Supersedes => "SUPERSEDES"
+        .CoEpisodePeer => "CO_EPISODE_PEER"
+        .CausalParent => "CAUSAL_PARENT"
+    }
+}
+
+/// Unified 4-level continuous resolution ladder shared identically by 4K SLMs and 1M LLMs!
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ResolutionLevel {
+    L0Archived
+    L1BadgeAnchor
+    L2Distilled
+    L3Full
+}
+
+pub fn ResolutionLevel.tag(r: ResolutionLevel) -> str {
+    match r {
+        .L0Archived => "L0_ARCHIVED"
+        .L1BadgeAnchor => "L1_BADGE"
+        .L2Distilled => "L2_DISTILLED"
+        .L3Full => "L3_FULL"
+    }
+}
+
 /// Algebraic node variants in the trajectory DAG.
 @derive(Show, std.Json)
 pub enum NodeKind {
@@ -418,6 +530,15 @@ pub enum NodeKind {
     }
     ToolSpan(ToolSpan)
     Fold(FoldNode)
+    Skill {
+        skill_name: str
+        summary: str
+        instructions: str
+        merkle_hash: ArtifactHash
+        active: bool
+        triggers: Vec<str>
+        token_count: u64
+    }
 }
 
 /// Stratified prefix stability zone (Zone 0 immutable -> Zone 2 volatile).
@@ -428,7 +549,7 @@ pub enum StabilityZone {
     Zone2Volatile
 }
 
-/// Node stored inside the immutable trajectory DAG.
+/// Node stored inside the immutable trajectory DAG & Unified ContextGraph.
 @derive(Show, std.Json)
 pub struct DagNode {
     pub id: NodeId
@@ -446,6 +567,78 @@ pub struct DagNode {
     pub extracted_symbols: Vec<str>
     pub referenced_resources: Vec<ResourceKey>
     pub marked_dead: bool
+    pub category: ContextCategory = .ToolAction
+    pub badges: Vec<ContextBadge> = []
+    pub resolution: ResolutionLevel = .L3Full
+}
+
+pub fn DagNode.has_badge(n: DagNode, b: ContextBadge) -> bool {
+    for x in n.badges {
+        if x == b { return true }
+    }
+    false
+}
+
+pub fn DagNode.add_badge(mut n: DagNode, b: ContextBadge) {
+    if !n.has_badge(b) {
+        n.badges.push(b)
+    }
+}
+
+pub fn DagNode.remove_badge(mut n: DagNode, b: ContextBadge) {
+    let kept: Vec<ContextBadge> = []
+    for x in n.badges {
+        if x != b { kept.push(x) }
+    }
+    n.badges = move kept
+}
+
+/// Renders a ~16-24 token ultra-compact L1 Graph Badge Anchor so even 4K SLMs keep a complete connected
+/// memory map from Turn 1..N with lossless Merkle pointers and exact symbols/resources!
+pub fn DagNode.render_badge_anchor(n: DagNode) -> str {
+    let badge_tags: Vec<str> = []
+    for b in n.badges { badge_tags.push(b.tag()) }
+    let bstr = if badge_tags.is_empty() { "NONE" } else { std.text.join(badge_tags, ",") }
+    let out = "[NODE ${n.id.label()} | ${n.category.tag()} | BADGES:$bstr | ep=${n.user_turn_epoch}"
+    match n.kind {
+        .Skill { skill_name, summary, merkle_hash, active, .. } => {
+            let st = if active { "ACTIVE" } else { "UNLOADED" }
+            out.push(" | skill=$skill_name($st) | ref=${merkle_hash.uri()}] $summary")
+        }
+        .ToolSpan(ts) => {
+            let h = ts.outcome.hash_view()
+            out.push(" | tool=${ts.tool_name} | ref=${h.uri()}")
+            if !n.referenced_resources.is_empty() {
+                out.push(" | res=${n.referenced_resources[0].display()}")
+            }
+            if !n.extracted_symbols.is_empty() {
+                let lim = std.num.min(n.extracted_symbols.len(), 5)
+                let syms: Vec<str> = []
+                for i in 0..lim { syms.push(n.extracted_symbols[i].clone()) }
+                out.push(" | syms=${std.text.join(syms, ",")}")
+            }
+            out.push("]")
+        }
+        .User { text, constraints, .. } => {
+            let lim = text.floor_char_boundary(std.num.min(text.len(), 96))
+            out.push("] ${text[0..lim]}")
+            if !constraints.is_empty() {
+                out.push(" | RULES: ${std.text.join(constraints, "; ")}")
+            }
+        }
+        .Assistant { text, .. } => {
+            let lim = text.floor_char_boundary(std.num.min(text.len(), 96))
+            out.push("] ${text[0..lim]}")
+        }
+        .Fold(f) => {
+            out.push(" | region=${f.region_id}] ${f.summary_line}")
+        }
+        .System(s) => {
+            let lim = s.floor_char_boundary(std.num.min(s.len(), 96))
+            out.push("] ${s[0..lim]}")
+        }
+    }
+    out
 }
 
 pub fn DagNode.searchable_text(n: DagNode) -> str {
@@ -461,6 +654,14 @@ pub fn DagNode.searchable_text(n: DagNode) -> str {
         .Assistant { text, .. } => text.clone()
         .ToolSpan(ts) => "${ts.tool_name} ${ts.canonical_args_json} ${ts.outcome.render_text()}"
         .Fold(f) => f.render_text()
+        .Skill { skill_name, summary, instructions, merkle_hash, active, triggers, .. } => {
+            if active {
+                "[SKILL_ACTIVE name=$skill_name ref=${merkle_hash.uri()}] $summary\n$instructions"
+            } else {
+                let trig = if triggers.is_empty() { "" } else { " triggers=${std.text.join(triggers, ",")}" }
+                "[SKILL_BADGE status=UNLOADED name=$skill_name ref=${merkle_hash.uri()}$trig] $summary"
+            }
+        }
     }
 }
 
@@ -506,6 +707,15 @@ pub fn DagNode.searchable_prefix_bytes(n: DagNode, max_bytes: u64) -> Vec<u8> {
             let rendered = f.render_text()
             push_bytes_capped(mut out, rendered, max_bytes)
         }
+        .Skill { skill_name, summary, instructions, active, .. } => {
+            push_bytes_capped(mut out, skill_name, max_bytes)
+            push_bytes_capped(mut out, " ", max_bytes)
+            push_bytes_capped(mut out, summary, max_bytes)
+            if active && out.len() < max_bytes {
+                push_bytes_capped(mut out, "\n", max_bytes)
+                push_bytes_capped(mut out, instructions, max_bytes)
+            }
+        }
     }
     std.bytes.Bytes.into_vec(move out)
 }
@@ -514,6 +724,7 @@ pub fn DagNode.active_token_count(n: DagNode) -> u64 {
     match n.kind {
         .ToolSpan(ts) => ts.total_tokens()
         .Fold(f) => f.token_count
+        .Skill { token_count, .. } => token_count
         _ => n.token_count
     }
 }
@@ -521,6 +732,7 @@ pub fn DagNode.active_token_count(n: DagNode) -> u64 {
 pub fn DagNode.is_full_tool_span(n: DagNode) -> bool {
     match n.kind {
         .ToolSpan(ts) => ts.is_full()
+        .Skill { active, .. } => active
         _ => false
     }
 }
@@ -1097,6 +1309,22 @@ pub fn ModelSpec.lastkv_128k() -> ModelSpec {
     }
 }
 
+pub fn ModelSpec.slm_4k() -> ModelSpec {
+    ModelSpec {
+        model_id: "local-slm-4k", provider: .Generic,
+        nominal_window: 4_096, max_output_tokens: 768, effective_window: 2_200,
+        pricing: ProviderPricing.uncached_api()
+    }
+}
+
+pub fn ModelSpec.slm_8k() -> ModelSpec {
+    ModelSpec {
+        model_id: "local-slm-8k", provider: .Generic,
+        nominal_window: 8_192, max_output_tokens: 1_024, effective_window: 4_096,
+        pricing: ProviderPricing.uncached_api()
+    }
+}
+
 pub fn ModelSpec.usable_window(m: ModelSpec) -> u64 {
     let base = m.nominal_window.saturating_sub(m.max_output_tokens)
     let safety = std.num.max(base / 50, 256)
@@ -1125,6 +1353,8 @@ pub fn ModelSpec.from_preset(name: str) -> ModelSpec {
         "lmcache-blend" | "cacheblend" => ModelSpec.lmcache_blend_128k()
         "portal" | "portal-128k" => ModelSpec.portal_128k()
         "lastkv" | "lastkv-128k" | "lastkv-qwen4" | "lastkv-vllm" => ModelSpec.lastkv_128k()
+        "slm-4k" | "local-4k" | "phi-4k" | "qwen-4k" => ModelSpec.slm_4k()
+        "slm-8k" | "local-8k" | "llama-8k" | "qwen-8k" => ModelSpec.slm_8k()
         _ => ModelSpec.anthropic_200k()
     }
 }
@@ -1199,6 +1429,16 @@ pub enum TurnEvent {
         width: u32
         height: u32
         raw_payload: str
+    }
+    SkillLoaded {
+        skill_name: str
+        summary: str
+        instructions: str
+        triggers: Vec<str>
+    }
+    SkillUnloaded {
+        skill_name: str
+        reason: str
     }
 }
 

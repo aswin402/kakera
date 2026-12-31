@@ -19,16 +19,269 @@ pub struct GraphEdge {
     pub confidence: f64
 }
 
+/// Typed, bitemporal directed edge inside the Unified ContextGraph (HippoRAG 2 + Graphiti).
+@derive(Copy, Show, std.Json)
+pub struct TypedEdge {
+    pub from: u64
+    pub to: u64
+    pub kind: bloodycontext.GraphEdgeKind
+    pub weight: f64
+    pub created_turn: u64
+    pub invalidated_turn: Option<u64>
+}
+
+/// First-class categorized & badged node descriptor in the Unified ContextGraph (A-MEM evolution).
+@derive(Show, std.Json)
+pub struct GraphNodeMeta {
+    pub node_id: u64
+    pub category: bloodycontext.ContextCategory
+    pub badges: Vec<bloodycontext.ContextBadge>
+    pub label: str
+    pub turn_index: u64
+    pub epoch: u64
+}
+
+/// Connected lineage subgraph report returned by `trace_lineage` / `TraceNodeLineage`.
+@derive(Show, std.Json)
+pub struct LineageReport {
+    pub root_node: u64
+    pub nodes: Vec<GraphNodeMeta>
+    pub edges: Vec<TypedEdge>
+}
+
 pub struct ContextGraph {
     pub adj: std.OrderedMap<u64, Vec<GraphEdge>>
     pub out_weight: Map<u64, f64>
+    pub node_meta: std.OrderedMap<u64, GraphNodeMeta>
+    pub typed_edges: Vec<TypedEdge>
 }
 
 pub fn ContextGraph.new() -> ContextGraph {
     ContextGraph {
         adj: std.OrderedMap.new()
         out_weight: Map.new()
+        node_meta: std.OrderedMap.new()
+        typed_edges: []
     }
+}
+
+/// Registers or updates a categorized, badged node in the Unified ContextGraph.
+pub fn ContextGraph.register_typed_node(
+    mut g: ContextGraph,
+    node_id: u64,
+    category: bloodycontext.ContextCategory,
+    badges: Vec<bloodycontext.ContextBadge>,
+    label: str,
+    turn_index: u64,
+    epoch: u64,
+) {
+    g.add_node(node_id)
+    g.node_meta.insert(node_id, GraphNodeMeta {
+        node_id
+        category
+        badges: badges.clone()
+        label: label.clone()
+        turn_index
+        epoch
+    })
+}
+
+/// Dynamically adds a semantic badge to a graph node (A-MEM memory evolution).
+pub fn ContextGraph.add_badge(mut g: ContextGraph, node_id: u64, badge: bloodycontext.ContextBadge) {
+    if g.node_meta.get_cloned(node_id) is .Some(meta) {
+        let exists = for b in meta.badges {
+            if b == badge { break true }
+        } else { false }
+        if !exists {
+            meta.badges.push(badge)
+            g.node_meta.insert(node_id, move meta)
+        }
+    }
+}
+
+/// Dynamically removes a badge from a graph node (e.g., `ActiveSkill -> UnloadedSkill`, `ActiveError -> Resolved`).
+pub fn ContextGraph.remove_badge(mut g: ContextGraph, node_id: u64, badge: bloodycontext.ContextBadge) {
+    if g.node_meta.get_cloned(node_id) is .Some(meta) {
+        let kept: Vec<bloodycontext.ContextBadge> = []
+        for b in meta.badges {
+            if b != badge { kept.push(b) }
+        }
+        meta.badges = move kept
+        g.node_meta.insert(node_id, move meta)
+    }
+}
+
+/// Connects two dots with a typed bitemporal relationship AND updates the weighted PPR adjacency graph!
+pub fn ContextGraph.add_typed_edge(
+    mut g: ContextGraph,
+    from: u64,
+    to: u64,
+    kind: bloodycontext.GraphEdgeKind,
+    weight: f64,
+    turn: u64,
+) {
+    if from == to || weight <= 0.0 { return }
+    g.add_undirected_edge(from, to, weight, 0.95)
+    for i in 0..g.typed_edges.len() {
+        let e = g.typed_edges[i]
+        if e.from == from && e.to == to && e.kind == kind && e.invalidated_turn is .None {
+            return
+        }
+    }
+    g.typed_edges.push(TypedEdge {
+        from, to, kind, weight, created_turn: turn, invalidated_turn: .None
+    })
+}
+
+/// Bitemporally invalidates active typed edges incident to a superseded node (Graphiti semantics).
+pub fn ContextGraph.invalidate_edges_for_node(mut g: ContextGraph, node_id: u64, turn: u64) {
+    for i in 0..g.typed_edges.len() {
+        let e = g.typed_edges[i]
+        if (e.from == node_id || e.to == node_id) && e.invalidated_turn is .None {
+            g.typed_edges[i] = TypedEdge { invalidated_turn: .Some(turn), ..e }
+        }
+    }
+}
+
+/// Queries all graph nodes carrying a given semantic badge (e.g., `Turn1Anchor`, `ActiveSkill`, `UnloadedSkill`).
+pub fn ContextGraph.query_by_badge(g: ContextGraph, badge: bloodycontext.ContextBadge, limit: u64) -> Vec<GraphNodeMeta> {
+    let out: Vec<GraphNodeMeta> = []
+    for nid in g.node_meta.keys() {
+        if out.len() >= limit { break }
+        if g.node_meta.get_view(nid) is .Some(m) {
+            let hit = for b in m.badges {
+                if b == badge { break true }
+            } else { false }
+            if hit { out.push(m.to_owned()) }
+        }
+    }
+    out
+}
+
+/// Queries all graph nodes belonging to a given semantic category.
+pub fn ContextGraph.query_by_category(g: ContextGraph, category: bloodycontext.ContextCategory, limit: u64) -> Vec<GraphNodeMeta> {
+    let out: Vec<GraphNodeMeta> = []
+    for nid in g.node_meta.keys() {
+        if out.len() >= limit { break }
+        if g.node_meta.get_view(nid) is .Some(m) {
+            if m.category == category { out.push(m.to_owned()) }
+        }
+    }
+    out
+}
+
+/// HippoRAG-2 Style Dual-Seed Associative PPR over the Unified Typed ContextGraph:
+/// Seeds simultaneously from (1) tail recent nodes, (2) query-matched typed node labels, and
+/// (3) active anchor badges (`Turn1Anchor`, `ActiveSkill`, `ActiveError`) so Turn-1 goals, guiding skills,
+/// modified files, errors, and decisions stay associatively connected in O(1/eps) local push time!
+pub fn ContextGraph.hipporag2_associative_ppr(
+    g: ContextGraph,
+    tail_seeds: [u64],
+    query_terms: [str],
+) -> std.OrderedMap<u64, f64> {
+    let seeds: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    for s in tail_seeds {
+        if seen.insert(s) { seeds.push(s) }
+    }
+    let q_low: Vec<str> = []
+    for qt in query_terms {
+        if qt.len() >= 3 { q_low.push(std.text.ascii_lower_str(qt)) }
+    }
+    for nid in g.node_meta.keys() {
+        if g.node_meta.get_view(nid) is .Some(m) {
+            let has_anchor = for b in m.badges {
+                if b == .Turn1Anchor || b == .ActiveSkill || b == .ActiveError { break true }
+            } else { false }
+            let label_hit = if !q_low.is_empty() && !m.label.is_empty() {
+                let ll = std.text.ascii_lower_str(m.label)
+                for qt in q_low {
+                    if ll.contains(qt) { break true }
+                } else { false }
+            } else { false }
+            if (has_anchor || label_hit) && seen.insert(nid) {
+                seeds.push(nid)
+            }
+        }
+    }
+    g.acl_local_push_ppr(seeds, 0.22, 1e-4, 1_800)
+}
+
+/// Traces connected dots & typed edges up to `max_hops` away from `root_node` via BFS!
+pub fn ContextGraph.trace_lineage(g: ContextGraph, root_node: u64, max_hops: u64) -> LineageReport {
+    let visited: Set<u64> = Set.new()
+    let q: std.VecDeque<(u64, u64)> = std.VecDeque.new()
+    let _ = visited.insert(root_node)
+    q.push_back((root_node, 0))
+    let hops_lim = std.num.min(max_hops, 4)
+    while !q.is_empty() {
+        let .Some((u, d)) = q.pop_front() else { break }
+        if d >= hops_lim { continue }
+        for e in g.typed_edges {
+            if e.invalidated_turn is .Some(_) { continue }
+            if e.from == u && visited.insert(e.to) { q.push_back((e.to, d + 1)) }
+            if e.to == u && visited.insert(e.from) { q.push_back((e.from, d + 1)) }
+        }
+    }
+    let nodes: Vec<GraphNodeMeta> = []
+    for nid in visited.items_view() {
+        if g.node_meta.get_view(nid) is .Some(m) {
+            nodes.push(m.to_owned())
+        }
+    }
+    let edges: Vec<TypedEdge> = []
+    for e in g.typed_edges {
+        if e.invalidated_turn is .None && visited.contains(e.from) && visited.contains(e.to) {
+            edges.push(e)
+        }
+    }
+    LineageReport { root_node, nodes: move nodes, edges: move edges }
+}
+
+/// Compact JSON summary of the Unified ContextGraph (nodes, categories, badges, active typed edges).
+pub fn ContextGraph.summary_json(g: ContextGraph, max_nodes: u64) -> str {
+    let w = std.json.Writer.new()
+    w.object { mut w2 =>
+        w2.key("total_nodes"); w2.u64(g.node_meta.len())
+        w2.key("total_typed_edges"); w2.u64(g.typed_edges.len())
+        w2.key("nodes")
+        w2.array { mut wa =>
+            let cnt: u64 = 0
+            for nid in g.node_meta.keys() {
+                if cnt >= max_nodes { break }
+                if g.node_meta.get_view(nid) is .Some(m) {
+                    wa.object { mut wn =>
+                        wn.key("node_id"); wn.u64(m.node_id)
+                        wn.key("category"); wn.str(m.category.tag())
+                        wn.key("label"); wn.str(m.label)
+                        wn.key("turn"); wn.u64(m.turn_index)
+                        wn.key("epoch"); wn.u64(m.epoch)
+                        wn.key("badges")
+                        wn.array { mut wb =>
+                            for b in m.badges { wb.str(b.tag()) }
+                        }
+                    }
+                    cnt += 1
+                }
+            }
+        }
+        w2.key("active_edges")
+        w2.array { mut we =>
+            let ecnt: u64 = 0
+            for e in g.typed_edges {
+                if e.invalidated_turn is .Some(_) { continue }
+                if ecnt >= max_nodes * 2 { break }
+                we.object { mut wo =>
+                    wo.key("from"); wo.u64(e.from)
+                    wo.key("to"); wo.u64(e.to)
+                    wo.key("kind"); wo.str(e.kind.tag())
+                    wo.key("turn"); wo.u64(e.created_turn)
+                }
+                ecnt += 1
+            }
+        }
+    }
+    std.json.Writer.finish(move w)
 }
 
 pub fn ContextGraph.add_node(mut g: ContextGraph, u: u64) {
@@ -73,6 +326,12 @@ pub fn ContextGraph.add_directed_edge(mut g: ContextGraph, u: u64, v: u64, weigh
 pub fn ContextGraph.remove_node(mut g: ContextGraph, u: u64) {
     let _ = g.adj.remove(u)
     let _ = g.out_weight.remove(u)
+    let _ = g.node_meta.remove(u)
+    let kept_te: Vec<TypedEdge> = []
+    for e in g.typed_edges {
+        if e.from != u && e.to != u { kept_te.push(e) }
+    }
+    g.typed_edges = move kept_te
     for k in g.adj.keys() {
         if g.adj.get_cloned(k) is .Some(es) {
             let kept: Vec<GraphEdge> = []
