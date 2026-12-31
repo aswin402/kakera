@@ -62,6 +62,8 @@ pub struct GraphFlags {
     pub graphiti_fact_supersession: bool = false
     pub scoped_context_folding: bool = false
     pub indexed_project_graph: bool = false
+    pub basinkv_dual_sphere: bool = false
+    pub graphrag_drift_claims: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -125,6 +127,18 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v12() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v11()
+    FeatureFlags {
+        graph: GraphFlags {
+            basinkv_dual_sphere: true
+            graphrag_drift_claims: true
+            ..f.graph
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v11() -> FeatureFlags {
@@ -415,7 +429,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v11()
+    EngineConfig.bloody_v12()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -460,6 +474,10 @@ pub fn EngineConfig.bloody_v10() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v11() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v11() }
+}
+
+pub fn EngineConfig.bloody_v12() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v12() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

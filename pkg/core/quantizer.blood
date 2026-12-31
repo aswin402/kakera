@@ -381,6 +381,181 @@ pub fn spherical_cap_noise_floor(dim: u64, candidate_count: u64) -> f64 {
     std.f64.clamp(std.f64.sqrt(2.0 * std.f64.ln(k) / d), 0.05, 0.95)
 }
 
+// ============================================================================
+// BasinKV / OasisKV (2026) Dual-Subspace SphereIndex + Shrunk-Box Quest Math
+//   - Subspace A (dims  0..32): Entity / Identifier / Path / Error subspace (`r_ent`)
+//   - Subspace B (dims 32..64): Semantic / Concept / Topic subspace (`r_sem`)
+//   - Exact orthogonal 32-pt FWHT per subspace + true Euclidean centroid & radii!
+// ============================================================================
+
+priv fn fwht_32_half(mut v: [f64; 64], offset: u64) {
+    let h: u64 = 1
+    while h < 32 {
+        let i: u64 = 0
+        while i < 32 {
+            for j in i..(i + h) {
+                let a = offset + j
+                let b = offset + j + h
+                let x = v[a]
+                let y = v[b]
+                v[a] = x + y
+                v[b] = x - y
+            }
+            i += h * 2
+        }
+        h *= 2
+    }
+    let scale = 0.17677669529663687 // 1 / sqrt(32)
+    for i in 0..32 { v[offset + i] *= scale }
+}
+
+/// 3-Round dual-subspace Rademacher + orthonormal FWHT-32 keeping dims `0..32` and `32..64` strictly orthogonal!
+pub fn rotate_dual_fwht_3round(input: [f64; 64]) -> [f64; 64] {
+    let v = input
+    let round_seeds: [u64; 3] = [0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9, 0x94D049BB133111EB]
+    for r in 0..3 {
+        let bits = std.rand.splitmix_word(round_seeds[r], r + 17)
+        for i in 0..64 {
+            if ((bits >> i) & 1) != 0 { v[i] = -v[i] }
+        }
+        fwht_32_half(mut v, 0)
+        fwht_32_half(mut v, 32)
+    }
+    v
+}
+
+/// Projects entity/identifier features into dims `0..32` and semantic/concept features into dims `32..64`.
+pub fn sketch_dual_subspace_64(ent_feats: [(u32, f64)], sem_feats: [(u32, f64)]) -> ([f64; 64], f64) {
+    let v: [f64; 64] = [0.0; 64]
+    for (fid, w) in ent_feats {
+        let h = std.hash.mix64(fid.to_u64() ^ 0xD1B54A32D192ED03)
+        let bucket = h & 31
+        let sign = if ((h >> 5) & 1) == 0 { 1.0 } else { -1.0 }
+        v[bucket] += sign * w
+    }
+    for (fid, w) in sem_feats {
+        let h = std.hash.mix64(fid.to_u64() ^ 0xA24BAED4963EE407)
+        let bucket = 32 + (h & 31)
+        let sign = if ((h >> 5) & 1) == 0 { 1.0 } else { -1.0 }
+        v[bucket] += sign * w
+    }
+    let sq: f64 = 0.0
+    for i in 0..64 { sq += v[i] * v[i] }
+    let norm = std.f64.sqrt(sq)
+    if norm > 1e-12 {
+        for i in 0..64 { v[i] /= norm }
+    }
+    (v, norm)
+}
+
+/// Encodes an ALREADY-rotated 64-D unit vector directly into `QuantizedB4` without double-rotating!
+pub fn encode_b4_rotated(rot: [f64; 64], norm: f64) -> QuantizedB4 {
+    let packed: [u8; 32] = [0; 32]
+    let dot_rx: f64 = 0.0
+    let hat_sq: f64 = 0.0
+    for i in 0..32 {
+        let lo = quantize_scalar_b4(rot[2 * i])
+        let hi = quantize_scalar_b4(rot[2 * i + 1])
+        packed[i] = (lo & 0x0F) | ((hi & 0x0F) << 4)
+        let c0 = B4_CENTROIDS[lo.to_u64()]
+        let c1 = B4_CENTROIDS[hi.to_u64()]
+        dot_rx += rot[2 * i] * c0 + rot[2 * i + 1] * c1
+        hat_sq += c0 * c0 + c1 * c1
+    }
+    let hat_norm = std.f64.sqrt(std.f64.max(hat_sq, 1e-12))
+    let corr = if dot_rx > 1e-9 { hat_norm / dot_rx } else { 1.0 }
+    QuantizedB4 { packed, norm, rabitq_corr: std.f64.clamp(corr, 0.5, 2.0) }
+}
+
+/// Reconstructs the unit-normalized rotated 64-D vector directly from compact 32-byte `QuantizedB4`.
+pub fn dequantize_b4(doc: QuantizedB4) -> [f64; 64] {
+    let v: [f64; 64] = [0.0; 64]
+    let sq: f64 = 0.0
+    for i in 0..32 {
+        let byte = doc.packed[i]
+        let c0 = B4_CENTROIDS[(byte & 0x0F).to_u64()]
+        let c1 = B4_CENTROIDS[((byte >> 4) & 0x0F).to_u64()]
+        v[2 * i] = c0
+        v[2 * i + 1] = c1
+        sq += c0 * c0 + c1 * c1
+    }
+    let n = std.f64.sqrt(sq)
+    if n > 1e-12 {
+        for i in 0..64 { v[i] /= n }
+    }
+    v
+}
+
+/// Reconstructs the unit-normalized rotated 64-D vector directly from cold 16-byte `QuantizedB2`.
+pub fn dequantize_b2(doc: QuantizedB2) -> [f64; 64] {
+    let v: [f64; 64] = [0.0; 64]
+    let sq: f64 = 0.0
+    for i in 0..16 {
+        let byte = doc.packed[i]
+        for sub in 0..4 {
+            let code = ((byte >> (sub * 2).to_u8()) & 0x03).to_u64()
+            let c = B2_CENTROIDS[code]
+            v[i * 4 + sub] = c
+            sq += c * c
+        }
+    }
+    let n = std.f64.sqrt(sq)
+    if n > 1e-12 {
+        for i in 0..64 { v[i] /= n }
+    }
+    v
+}
+
+/// Computes the TRUE rotated mean centroid `mu`, dual-subspace Euclidean bounding radii `(r_ent, r_sem)`,
+/// and mean squared dispersion `var` for BasinKV SphereIndex block/parent construction!
+pub fn compute_dual_sphere_bounds(vecs: [[f64; 64]]) -> ([f64; 64], f64, f64, f64) {
+    let mu: [f64; 64] = [0.0; 64]
+    if vecs.is_empty() { return (mu, 0.0, 0.0, 0.0) }
+    let inv_n = 1.0 / vecs.len().to_f64()
+    for vec in vecs {
+        for d in 0..64 { mu[d] += vec[d] * inv_n }
+    }
+    let msq: f64 = 0.0
+    for d in 0..64 { msq += mu[d] * mu[d] }
+    let mnorm = std.f64.sqrt(msq)
+    let mu_unit: [f64; 64] = [0.0; 64]
+    if mnorm > 1e-12 {
+        for d in 0..64 { mu_unit[d] = mu[d] / mnorm }
+    }
+    let r_ent: f64 = 0.0
+    let r_sem: f64 = 0.0
+    let var_sum: f64 = 0.0
+    for vec in vecs {
+        let de: f64 = 0.0
+        for d in 0..32 {
+            let diff = vec[d] - mu_unit[d]
+            de += diff * diff
+        }
+        let ds: f64 = 0.0
+        for d in 32..64 {
+            let diff = vec[d] - mu_unit[d]
+            ds += diff * diff
+        }
+        let re = std.f64.sqrt(de)
+        let rs = std.f64.sqrt(ds)
+        if re > r_ent { r_ent = re }
+        if rs > r_sem { r_sem = rs }
+        var_sum += de + ds
+    }
+    (mu_unit, std.f64.min(r_ent, 1.5), std.f64.min(r_sem, 1.5), var_sum * inv_n)
+}
+
+/// BasinKV Dual-Subspace SphereIndex + Shrunk-Box Quest (`alpha=0.25`) optimistic upper bound:
+/// `score(q, b) = cos(q_rot, mu_b) + beta * alpha * (||q_ent|| * r_ent + ||q_sem|| * r_sem)`.
+pub fn dual_sphere_radius_bonus(q_rot: [f64; 64], r_ent: f64, r_sem: f64, beta: f64, shrunk_alpha: f64) -> f64 {
+    let qe_sq: f64 = 0.0
+    for d in 0..32 { qe_sq += q_rot[d] * q_rot[d] }
+    let qs_sq: f64 = 0.0
+    for d in 32..64 { qs_sq += q_rot[d] * q_rot[d] }
+    let raw = beta * shrunk_alpha * (std.f64.sqrt(qe_sq) * r_ent + std.f64.sqrt(qs_sq) * r_sem)
+    std.f64.clamp(raw, 0.0, 0.35)
+}
+
 test "quantizer: FeatureInterner scrub, ZeroFnBitSignature popcount, 3-round FWHT + b4/b2 RaBitQ" {
     let fi = FeatureInterner.new()
     let id1 = fi.intern("jwt_verify")
@@ -406,4 +581,16 @@ test "quantizer: FeatureInterner scrub, ZeroFnBitSignature popcount, 3-round FWH
     assert na > 0.0 && cosine_b4(q_rot, qb4) > cosine_b4(q_rot, qc4) + 0.35
     assert cosine_b2(q_rot, qb2) > cosine_b2(q_rot, qc2) + 0.20
     assert spherical_cap_noise_floor(64, 100) > 0.3
+
+    // BasinKV Dual-Subspace SphereIndex centroid + Euclidean radii proof:
+    let (v1, n1) = sketch_dual_subspace_64([(10, 2.0)], [(100, 1.0)])
+    let (v2, n2) = sketch_dual_subspace_64([(20, 2.0)], [(200, 1.0)])
+    let r1 = rotate_dual_fwht_3round(v1)
+    let r2 = rotate_dual_fwht_3round(v2)
+    let (mu, r_ent, r_sem, var) = compute_dual_sphere_bounds([r1, r2])
+    let q_mu = encode_b4_rotated(mu, (n1 + n2) * 0.5)
+    // True mean centroid scores well on BOTH member v1 AND member v2 (unlike naive first-leaf proxy!)
+    assert cosine_b4(r1, q_mu) > 0.35 && cosine_b4(r2, q_mu) > 0.35
+    assert r_ent > 0.1 && r_sem > 0.1 && var > 0.05
+    assert dual_sphere_radius_bonus(r2, r_ent, r_sem, 0.22, 0.25) > 0.01
 }

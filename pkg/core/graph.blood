@@ -59,8 +59,12 @@ pub struct ContextGraph {
     pub superseded_nodes_cache: Set<u64>
     pub facts: Vec<BitemporalFact>
     pub next_fact_id: u64
+    pub claims: Vec<ContextClaim>
+    pub next_claim_id: u64
     pub cached_insights: Vec<CommunityInsight>
     pub insights_dirty: bool
+    pub cached_comm_tree: Vec<CommunityTreeNode>
+    pub comm_tree_dirty: bool
     pub graph_epoch: u64
     pub view_cache: Map<QueryIntent, (u64, ViewGraph)>
     pub view_cache_hits: u64
@@ -78,8 +82,12 @@ pub fn ContextGraph.new() -> ContextGraph {
         superseded_nodes_cache: Set.new()
         facts: []
         next_fact_id: 1
+        claims: []
+        next_claim_id: 1
         cached_insights: []
         insights_dirty: false
+        cached_comm_tree: []
+        comm_tree_dirty: false
         graph_epoch: 1
         view_cache: Map.new()
         view_cache_hits: 0
@@ -140,6 +148,72 @@ pub struct CommunityInsight {
     pub key_badges: Vec<str>
     pub insight_digest: str
     pub conductance: f64
+}
+
+/// GraphRAG Structured Verification Claim / Covariate status (`v12`).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ClaimStatus {
+    Confirmed
+    Refuted
+    Suspected
+    Superseded
+}
+
+pub fn ClaimStatus.tag(s: ClaimStatus) -> str {
+    match s {
+        .Confirmed => "CONFIRMED"
+        .Refuted => "REFUTED"
+        .Suspected => "SUSPECTED"
+        .Superseded => "SUPERSEDED"
+    }
+}
+
+/// First-class GraphRAG Claim / Covariate attached to a subject & Merkle evidence (`v12`).
+@derive(Show, std.Json)
+pub struct ContextClaim {
+    pub claim_id: u64
+    pub subject: str
+    pub claim_type: str
+    pub predicate: str
+    pub status: ClaimStatus
+    pub source_node: u64
+    pub valid_from_turn: u64
+    pub updated_turn: u64
+    pub evidence_ref: str
+}
+
+/// Multi-level Hierarchical Leiden Community Tree node for GraphRAG Dynamic Community Selection (`v12`).
+@derive(Show, std.Json)
+pub struct CommunityTreeNode {
+    pub comm_id: u64
+    pub level: u64
+    pub parent_id: Option<u64>
+    pub child_ids: Vec<u64>
+    pub member_nodes: Vec<u64>
+    pub exemplar_node: u64
+    pub key_entities: Vec<str>
+    pub key_phrases: Vec<str>
+    pub summary_digest: str
+    pub conductance: f64
+}
+
+/// Scored node entry returned by `drift_search` (JSON-serializable struct).
+@derive(Copy, Show, std.Json)
+pub struct DriftRankedNode {
+    pub node_id: u64
+    pub score: f64
+}
+
+/// Result returned by zero-LLM DRIFT Search (Global Primer -> Local Follow-Up + LazyGraphRAG Budgeted Deepening).
+@derive(Show, std.Json)
+pub struct DriftSearchResult {
+    pub intent: QueryIntent
+    pub selected_communities: Vec<CommunityTreeNode>
+    pub pruned_subtrees: u64
+    pub primer_followups: Vec<str>
+    pub ranked_nodes: Vec<DriftRankedNode>
+    pub bridge_nodes: Vec<u64>
+    pub relevance_tests_used: u64
 }
 
 /// Graphiti Bi-Temporal Declarative Fact record supporting non-destructive supersession & point-in-time audit.
@@ -284,6 +358,7 @@ pub fn ContextGraph.add_typed_edge(
     in_l.push(edge_idx)
     g.typed_in_idx.insert(to, move in_l)
     g.insights_dirty = true
+    g.comm_tree_dirty = true
     g.graph_epoch += 1
 }
 
@@ -308,6 +383,7 @@ pub fn ContextGraph.invalidate_edges_for_node(mut g: ContextGraph, node_id: u64,
     }
     if changed {
         g.insights_dirty = true
+        g.comm_tree_dirty = true
         g.graph_epoch += 1
     }
 }
@@ -546,7 +622,13 @@ pub fn ContextGraph.remove_node(mut g: ContextGraph, u: u64) {
         if f.source_node != u && f.superseded_by_node != .Some(u) { kept_f.push(move f) }
     }
     g.facts = move kept_f
+    let kept_c: Vec<ContextClaim> = []
+    for cl in move std.mem.take(mut g.claims) {
+        if cl.source_node != u { kept_c.push(move cl) }
+    }
+    g.claims = move kept_c
     g.insights_dirty = true
+    g.comm_tree_dirty = true
     g.rebuild_indexes()
     for k in g.adj.keys() {
         if g.adj.get_cloned(k) is .Some(es) {
@@ -576,8 +658,17 @@ pub fn ContextGraph.purge_matching_facts(mut g: ContextGraph, needle_lower: str)
         if hit { removed += 1 } else { kept.push(move f) }
     }
     g.facts = move kept
+    let kept_c: Vec<ContextClaim> = []
+    for cl in move std.mem.take(mut g.claims) {
+        let chit = std.text.ascii_lower_str(cl.subject).contains(needle_lower)
+            || std.text.ascii_lower_str(cl.predicate).contains(needle_lower)
+            || std.text.ascii_lower_str(cl.claim_type).contains(needle_lower)
+        if chit { removed += 1 } else { kept_c.push(move cl) }
+    }
+    g.claims = move kept_c
     if removed > 0 {
         g.insights_dirty = true
+        g.comm_tree_dirty = true
         g.graph_epoch += 1
     }
     removed
@@ -1486,6 +1577,605 @@ pub fn ContextGraph.build_community_insights(mut g: ContextGraph) -> Vec<Communi
     g.cached_insights = out.clone()
     g.insights_dirty = false
     out
+}
+
+// ============================================================================
+// 1B-v12. Microsoft GraphRAG Zero-LLM Adaptations (`v12`):
+//   - LazyGraphRAG: Multi-Word Technical Noun-Phrase Extraction & Budgeted Iterative Deepening
+//   - Hierarchical Leiden Tree (3 levels) + Top-Down Dynamic Community Selection (Tree Pruning)
+//   - DRIFT Search: Global Community Primer -> Deterministic Bridge Follow-Ups -> Local MAGMA/PathRAG
+//   - Structured Verification Claims / Covariates (`Confirmed | Refuted | Suspected | Superseded`)
+// ============================================================================
+
+priv fn is_domain_phrase_word(w: str) -> bool {
+    match w {
+        "clock" | "skew" | "rate" | "limit" | "limiter" | "connection" | "pool"
+        | "token" | "expiry" | "expiration" | "session" | "store" | "schema" | "migration"
+        | "cache" | "invalidation" | "prefix" | "memory" | "leak" | "circuit" | "breaker"
+        | "backoff" | "jitter" | "retry" | "policy" | "dead" | "letter" | "queue"
+        | "lock" | "contention" | "load" | "balancer" | "health" | "check" | "batch" | "size"
+        | "query" | "plan" | "state" | "machine" | "access" | "control" | "audit" | "trail"
+        | "write" | "ahead" | "hot" | "path" | "ring" | "buffer" | "frame" | "header"
+        | "auth" | "gateway" | "billing" | "ledger" | "worker" | "thread" | "async" | "task"
+        | "index" | "scan" | "shard" | "replica" | "failover" | "timeout" | "budget"
+        | "signature" | "nonce" | "cipher" | "rotation" | "key" | "secret" | "vault"
+        | "rollback" | "branch" | "snapshot" | "compaction" | "eviction" | "cold" | "tier"
+        | "ripple" | "impact" | "graph" | "bridge" | "community" | "claim" | "drift" => true
+        _ => false
+    }
+}
+
+priv fn is_phrase_stop(w: str) -> bool {
+    if w.len() < 3 { return true }
+    match w {
+        "the" | "and" | "for" | "with" | "from" | "this" | "that" | "into" | "onto"
+        | "are" | "was" | "were" | "been" | "have" | "has" | "had" | "will" | "would"
+        | "could" | "should" | "must" | "never" | "always" | "about" | "after" | "before"
+        | "under" | "over" | "when" | "where" | "which" | "what" | "why" | "how"
+        | "turn" | "step" | "file" | "line" | "code" | "user" | "using" | "used"
+        | "make" | "made" | "keep" | "check" | "only" | "also" | "just" | "more"
+        | "some" | "each" | "all" | "any" | "our" | "your" | "their" | "them" | "then" => true
+        _ => false
+    }
+}
+
+/// LazyGraphRAG-style zero-LLM technical noun-phrase extractor (`O(n)`):
+/// extracts space-separated 2-word engineering domain concepts (`"clock skew"`, `"connection pool"`,
+/// `"rate limiter"`, `"token expiry"`, etc.) that single-token `CamelCase`/`snake_case` parsers miss!
+pub fn extract_noun_phrases(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let cap = text.floor_char_boundary(std.num.min(text.len(), 2_560))
+    let sample = text[0..cap]
+    for raw_ln in sample.lines() {
+        let words: Vec<str> = []
+        for raw_w in raw_ln.split(" ") {
+            let clean = std.text.ascii_lower_str(trim_fact_punct(raw_w.trim()))
+            if clean.len() >= 3 && clean.len() <= 24 {
+                let all_alpha = for bi in 0..clean.len() {
+                    let b = clean.byte(bi)
+                    if !((b >= 97 && b <= 122) || b == 45) { break false }
+                } else { true }
+                if all_alpha { words.push(move clean) } else { words.push("") }
+            } else {
+                words.push("")
+            }
+        }
+        let n = words.len()
+        if n < 2 { continue }
+        for i in 0..(n - 1) {
+            if out.len() >= 12 { return out }
+            let a = words[i]
+            let b = words[i + 1]
+            if a.is_empty() || b.is_empty() || a == b { continue }
+            if is_phrase_stop(a) || is_phrase_stop(b) { continue }
+            if is_domain_phrase_word(a) || is_domain_phrase_word(b) {
+                let ca = canonicalize_entity_token(a)
+                let cb = canonicalize_entity_token(b)
+                let phr = "$ca $cb"
+                if seen.insert(phr.clone()) {
+                    out.push(move phr)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Records or updates a structured GraphRAG Claim / Covariate on `subject`, non-destructively
+/// superseding any conflicting active claim on the same `(subject, claim_type)`!
+pub fn ContextGraph.record_claim(
+    mut g: ContextGraph,
+    subject: str,
+    claim_type: str,
+    predicate: str,
+    status: ClaimStatus,
+    source_node: u64,
+    turn: u64,
+    evidence_ref: str,
+) -> u64 {
+    let norm_sub = if subject.contains("/") || subject.contains(".") {
+        std.text.ascii_lower_str(subject.trim().replace("\\", "/"))
+    } else {
+        canonicalize_entity_token(subject)
+    }
+    let norm_type = std.text.ascii_lower_str(claim_type.trim())
+    let clean_pred = predicate.trim()
+    if norm_sub.is_empty() || clean_pred.is_empty() { return 0 }
+
+    let superseded_nodes: Vec<u64> = []
+    for i in 0..g.claims.len() {
+        let cur = g.claims[i].clone()
+        if cur.status == .Superseded { continue }
+        if cur.subject == norm_sub && cur.claim_type == norm_type {
+            if cur.status == status && std.text.ascii_lower_str(cur.predicate) == std.text.ascii_lower_str(clean_pred) {
+                g.claims[i].updated_turn = turn
+                if !evidence_ref.is_empty() { g.claims[i].evidence_ref = evidence_ref.clone() }
+                return cur.claim_id
+            }
+            g.claims[i].status = .Superseded
+            g.claims[i].updated_turn = turn
+            if cur.source_node != source_node && source_node > 0 && cur.source_node > 0 {
+                superseded_nodes.push(cur.source_node)
+            }
+        }
+    }
+    for old_nid in superseded_nodes {
+        g.add_typed_edge(source_node, old_nid, .Supersedes, 1.35, turn)
+    }
+    let cid = g.next_claim_id
+    g.next_claim_id += 1
+    g.claims.push(ContextClaim {
+        claim_id: cid
+        subject: move norm_sub
+        claim_type: move norm_type
+        predicate: clean_pred.clone()
+        status
+        source_node
+        valid_from_turn: turn
+        updated_turn: turn
+        evidence_ref: evidence_ref.clone()
+    })
+    g.graph_epoch += 1
+    cid
+}
+
+/// Queries structured GraphRAG Claims filtered by optional `subject` substring and optional `status` tag.
+pub fn ContextGraph.query_claims(
+    g: ContextGraph,
+    subject_opt: Option<str>,
+    status_opt: Option<str>,
+    limit: u64,
+) -> Vec<ContextClaim> {
+    let sub_l = match subject_opt {
+        .Some(s) => std.text.ascii_lower_str(s.trim())
+        .None => ""
+    }
+    let st_l = match status_opt {
+        .Some(s) => std.text.ascii_lower_str(s.trim())
+        .None => ""
+    }
+    let lim = std.num.max(limit, 1)
+    let out: Vec<ContextClaim> = []
+    let i = g.claims.len()
+    while i > 0 && out.len() < lim {
+        i -= 1
+        let cl = g.claims[i]
+        if st_l.is_empty() && cl.status == .Superseded { continue }
+        if !st_l.is_empty() && st_l != "all" && std.text.ascii_lower_str(cl.status.tag()) != st_l { continue }
+        if !sub_l.is_empty() && !cl.subject.contains(sub_l) && !std.text.ascii_lower_str(cl.predicate).contains(sub_l) { continue }
+        out.push(cl.clone())
+    }
+    out
+}
+
+priv fn summarize_tree_community(
+    g: ContextGraph,
+    comm_id: u64,
+    level: u64,
+    parent_id: Option<u64>,
+    members: Vec<u64>,
+    conductance: f64,
+) -> CommunityTreeNode {
+    let best_ex = if members.is_empty() { 0 } else { members[0] }
+    let best_ex_score: f64 = -1.0
+    let ent_seen: Set<str> = Set.new()
+    let ents: Vec<str> = []
+    let phr_seen: Set<str> = Set.new()
+    let phrs: Vec<str> = []
+    let lbl_parts: Vec<str> = []
+
+    for mid in members {
+        if node_is_superseded(g, mid) { continue }
+        if g.node_meta.get_view(mid) is .Some(m) {
+            let ex_s: f64 = match m.category {
+                .Decision => 2.8
+                .Constraint => 2.5
+                .Spec => 2.2
+                .Error => 2.0
+                .Goal => 1.8
+                .Skill => 1.6
+                .Observation => 1.5
+                _ => 1.0
+            }
+            if ex_s > best_ex_score {
+                best_ex_score = ex_s
+                best_ex = mid
+            }
+            if !m.label.is_empty() {
+                if lbl_parts.len() < 3 { lbl_parts.push(m.label.clone()) }
+                for tok in bloodycontext.info.tokenize_info_terms(m.label) {
+                    if tok.len() >= 4 {
+                        let c = canonicalize_entity_token(tok)
+                        if ent_seen.insert(c.clone()) && ents.len() < 12 {
+                            ents.push(move c)
+                        }
+                    }
+                }
+                for np in extract_noun_phrases(m.label) {
+                    if phr_seen.insert(np.clone()) && phrs.len() < 8 {
+                        phrs.push(np.clone())
+                    }
+                }
+            }
+        }
+    }
+    let digest = "[L$level:C$comm_id nodes=${members.len()} ex=n$best_ex] ${std.text.join(lbl_parts, " | ")}"
+    CommunityTreeNode {
+        comm_id
+        level
+        parent_id
+        child_ids: []
+        member_nodes: members.clone()
+        exemplar_node: best_ex
+        key_entities: move ents
+        key_phrases: move phrs
+        summary_digest: move digest
+        conductance
+    }
+}
+
+/// Builds a 3-Level Hierarchical Leiden Community Tree (`L0` coarse `0.55` -> `L1` mid `1.25` -> `L2` fine `2.20`)
+/// cached until `g.comm_tree_dirty`!
+pub fn ContextGraph.build_hierarchical_communities(mut g: ContextGraph) -> Vec<CommunityTreeNode> {
+    if !g.comm_tree_dirty && !g.cached_comm_tree.is_empty() {
+        return g.cached_comm_tree.clone()
+    }
+    let c0 = g.detect_leiden_communities(0.55)
+    let c1 = g.detect_leiden_communities(1.25)
+    let c2 = g.detect_leiden_communities(2.20)
+    let tree: Vec<CommunityTreeNode> = []
+    let next_cid: u64 = 1
+
+    // Map node_id -> L0 tree index & L1 tree index for O(1) parent assignment!
+    let node_to_l0: Map<u64, u64> = Map.new()
+    for c in c0 {
+        if c.members.is_empty() { continue }
+        let idx = tree.len()
+        let cid = next_cid
+        next_cid += 1
+        for m in c.members { node_to_l0.insert(m, idx) }
+        tree.push(summarize_tree_community(g, cid, 0, .None, c.members.clone(), c.conductance))
+    }
+
+    let node_to_l1: Map<u64, u64> = Map.new()
+    for c in c1 {
+        if c.members.is_empty() { continue }
+        // Find majority-overlap L0 parent
+        let votes: Map<u64, u64> = Map.new()
+        let best_p: Option<u64> = .None
+        let best_v: u64 = 0
+        for m in c.members {
+            if node_to_l0.lookup(m) is .Some(pidx) {
+                let v = (votes.lookup(pidx) ?? 0) + 1
+                votes.insert(pidx, v)
+                if v > best_v { best_v = v; best_p = .Some(pidx) }
+            }
+        }
+        let pid_opt: Option<u64> = match best_p { .Some(pidx) => .Some(tree[pidx].comm_id), .None => .None }
+        let idx = tree.len()
+        let cid = next_cid
+        next_cid += 1
+        for m in c.members { node_to_l1.insert(m, idx) }
+        tree.push(summarize_tree_community(g, cid, 1, pid_opt, c.members.clone(), c.conductance))
+        if best_p is .Some(pidx) {
+            tree[pidx].child_ids.push(cid)
+        }
+    }
+
+    for c in c2 {
+        if c.members.is_empty() { continue }
+        let votes: Map<u64, u64> = Map.new()
+        let best_p: Option<u64> = .None
+        let best_v: u64 = 0
+        for m in c.members {
+            if node_to_l1.lookup(m) is .Some(pidx) {
+                let v = (votes.lookup(pidx) ?? 0) + 1
+                votes.insert(pidx, v)
+                if v > best_v { best_v = v; best_p = .Some(pidx) }
+            }
+        }
+        let pid_opt: Option<u64> = match best_p { .Some(pidx) => .Some(tree[pidx].comm_id), .None => .None }
+        let cid = next_cid
+        next_cid += 1
+        tree.push(summarize_tree_community(g, cid, 2, pid_opt, c.members.clone(), c.conductance))
+        if best_p is .Some(pidx) {
+            tree[pidx].child_ids.push(cid)
+        }
+    }
+
+    g.cached_comm_tree = tree.clone()
+    g.comm_tree_dirty = false
+    tree
+}
+
+priv fn score_community_node(
+    c: CommunityTreeNode,
+    q_toks: [str],
+    q_concepts: [(str, f64)],
+    q_phrases: [str],
+) -> f64 {
+    let hay = std.text.ascii_lower_str("${c.summary_digest} ${std.text.join(c.key_entities, " ")} ${std.text.join(c.key_phrases, " ")}")
+    let sc: f64 = 0.0
+    for qt in q_toks {
+        if qt.len() >= 3 {
+            let cq = canonicalize_entity_token(qt)
+            if hay.contains(qt) || hay.contains(cq) { sc += 1.0 }
+        }
+    }
+    for (ct, cw) in q_concepts {
+        if ct.len() >= 3 && hay.contains(ct) { sc += cw * 0.55 }
+    }
+    for qp in q_phrases {
+        if hay.contains(qp) { sc += 1.65 }
+    }
+    if sc <= 0.0 { return 0.0 }
+    let norm_den = std.f64.max(q_toks.len().to_f64() * 0.65 + 1.0, 1.5)
+    std.f64.clamp(sc / norm_den, 0.0, 2.0)
+}
+
+/// Microsoft GraphRAG Top-Down Dynamic Community Selection (zero-LLM hierarchical tree pruning):
+/// evaluates L0 roots first, prunes irrelevant subtrees (`< threshold`), and drills down ONLY
+/// into relevant children up to `max_level`!
+pub fn ContextGraph.dynamic_select_communities(
+    mut g: ContextGraph,
+    query: str,
+    max_communities: u64,
+    max_level: u64,
+    threshold: f64,
+    keep_parent: bool,
+) -> (Vec<CommunityTreeNode>, u64) {
+    let tree = g.build_hierarchical_communities()
+    if tree.is_empty() { return ([], 0) }
+
+    let id_to_idx: Map<u64, u64> = Map.new()
+    for i in 0..tree.len() { id_to_idx.insert(tree[i].comm_id, i) }
+
+    let q_toks = bloodycontext.info.tokenize_info_terms(query)
+    let q_concepts = bloodycontext.info.expand_se_concept_terms(q_toks)
+    let q_phrases = extract_noun_phrases(query)
+    let intent = classify_query_intent(query)
+    let max_l = std.num.min(max_level, 2)
+    let eff_thresh = if intent == .GlobalSynthesis { threshold * 0.35 } else { threshold }
+
+    let selected: Vec<(u64, f64)> = []
+    let pruned: u64 = 0
+    let queue: std.VecDeque<u64> = std.VecDeque.new()
+    for i in 0..tree.len() {
+        if tree[i].level == 0 { queue.push_back(i) }
+    }
+
+    while queue.pop_front() is .Some(idx) {
+        let node = tree[idx]
+        let sc = score_community_node(node, q_toks, q_concepts, q_phrases)
+        let keep = sc >= eff_thresh || (intent == .GlobalSynthesis && node.level == 0 && node.member_nodes.len() >= 2)
+        if !keep {
+            pruned += 1 + node.child_ids.len()
+            continue
+        }
+        let drilled = false
+        if node.level < max_l && !node.child_ids.is_empty() {
+            for cid in node.child_ids {
+                if id_to_idx.lookup(cid) is .Some(cidx) {
+                    queue.push_back(cidx)
+                    drilled = true
+                }
+            }
+        }
+        if !drilled || keep_parent {
+            selected.push((idx, sc + (if node.level == 0 { 0.05 } else { 0.12 })))
+        }
+    }
+
+    // Fallback: if strict threshold pruned everything, keep top-2 highest-degree L0 roots cleanly.
+    if selected.is_empty() {
+        for i in 0..tree.len() {
+            if tree[i].level == 0 {
+                selected.push((i, tree[i].member_nodes.len().to_f64() * 0.01))
+            }
+        }
+    }
+    selected.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+    let lim = std.num.min(std.num.max(max_communities, 1), selected.len())
+    let out: Vec<CommunityTreeNode> = []
+    for i in 0..lim {
+        out.push(tree[selected[i].0].clone())
+    }
+    (move out, pruned)
+}
+
+/// Zero-LLM DRIFT Search (Global Primer -> Deterministic Bridge Follow-Ups -> Local MAGMA/PathRAG)
+/// combined with LazyGraphRAG Relevance-Budgeted Best-First x Breadth-First Iterative Deepening (`v12`)!
+pub fn ContextGraph.drift_search(
+    mut g: ContextGraph,
+    query: str,
+    max_communities: u64,
+    max_depth: u64,
+    budget_nodes: u64,
+) -> DriftSearchResult {
+    let intent = classify_query_intent(query)
+    let budget = std.num.clamp(budget_nodes, 4, 128)
+
+    // Phase 1 (Global Primer): Dynamic Community Selection across 3-level Leiden tree!
+    let (sel_comms, pruned) = g.dynamic_select_communities(query, max_communities, max_depth, 0.22, true)
+
+    // Extract deterministic follow-up bridge queries from selected communities + unresolved Claims!
+    let followups: Vec<str> = []
+    let fu_seen: Set<str> = Set.new()
+    let primer_seeds: Vec<u64> = []
+    let direct_match_seeds: Vec<u64> = []
+    let seed_seen: Set<u64> = Set.new()
+    let tests_used: u64 = 0
+    let q_toks = bloodycontext.info.tokenize_info_terms(query)
+    let q_phrases = extract_noun_phrases(query)
+
+    for c in sel_comms {
+        if c.exemplar_node > 0 && seed_seen.insert(c.exemplar_node) {
+            primer_seeds.push(c.exemplar_node)
+        }
+        // Seed any member inside selected communities whose label directly matches a query noun phrase
+        // or >= 2 query tokens (so bridge/observation nodes are seeded even when a Constraint is exemplar)!
+        for mid in c.member_nodes {
+            if g.node_meta.get_view(mid) is .Some(mm) {
+                let ml = std.text.ascii_lower_str(mm.label)
+                let phr_hit = for qp in q_phrases {
+                    if ml.contains(qp) { break true }
+                } else { false }
+                let tok_hits: u64 = 0
+                if !phr_hit {
+                    for qt in q_toks {
+                        if qt.len() >= 4 && ml.contains(qt) { tok_hits += 1 }
+                    }
+                }
+                if phr_hit || tok_hits >= 2 {
+                    direct_match_seeds.push(mid)
+                    if seed_seen.insert(mid) { primer_seeds.push(mid) }
+                }
+            }
+        }
+        for phr in c.key_phrases {
+            if fu_seen.insert(phr.clone()) && followups.len() < 8 { followups.push(phr.clone()) }
+        }
+        for ent in c.key_entities {
+            if fu_seen.insert(ent.clone()) && followups.len() < 12 { followups.push(ent.clone()) }
+        }
+    }
+    // Enrich follow-ups with any active Claims matching query terms!
+    for cl in g.claims {
+        if cl.status == .Superseded { continue }
+        let hit = for qt in q_toks {
+            if qt.len() >= 3 && (cl.subject.contains(qt) || std.text.ascii_lower_str(cl.predicate).contains(qt)) {
+                break true
+            }
+        } else { false }
+        if hit && cl.source_node > 0 && seed_seen.insert(cl.source_node) {
+            primer_seeds.push(cl.source_node)
+        }
+    }
+
+    // Phase 2 (Local Follow-Up + LazyGraphRAG Breadth-First x Best-First Budgeted Traversal):
+    g.ensure_view_graph(intent)
+    let augmented_terms: Vec<str> = []
+    for qt in q_toks { augmented_terms.push(qt.clone()) }
+    for fu in followups {
+        for ft in bloodycontext.info.tokenize_info_terms(fu) {
+            if ft.len() >= 3 && augmented_terms.len() < 28 { augmented_terms.push(ft.clone()) }
+        }
+    }
+
+    let ppr_scores: std.OrderedMap<u64, f64> = if g.view_cache.get_view(intent) is .Some(entry) {
+        g.magma_multiview_ppr_with_view(entry.1, primer_seeds, augmented_terms, intent)
+    } else {
+        g.magma_multiview_ppr(primer_seeds, augmented_terms, intent)
+    }
+
+    let flow_seeds: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    for s in primer_seeds { flow_seeds.insert(s, 0.90) }
+    for k in ppr_scores.keys() {
+        let sc = ppr_scores.get_cloned(k) ?? 0.0
+        if sc >= 0.30 && flow_seeds.len() < 12 {
+            let prev = flow_seeds.get_cloned(k) ?? 0.0
+            if sc > prev { flow_seeds.insert(k, sc) }
+        }
+    }
+    let (flow_scores, rpaths) = if g.view_cache.get_view(intent) is .Some(entry) {
+        g.pathrag_flow_with_view(entry.1, flow_seeds, 3, 0.76, 0.02)
+    } else {
+        g.pathrag_flow(flow_seeds, intent, 3, 0.76, 0.02)
+    }
+
+    // LazyGraphRAG budgeted breadth-first sweep over selected communities + best-first ranking!
+    let candidate_scores: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    // 1. Breadth-first round-robin across selected communities (guarantees multi-community coverage!)
+    let max_m: u64 = 0
+    for c in sel_comms {
+        if c.member_nodes.len() > max_m { max_m = c.member_nodes.len() }
+    }
+    for round in 0..max_m {
+        if tests_used >= budget { break }
+        for c in sel_comms {
+            if tests_used >= budget { break }
+            if round < c.member_nodes.len() {
+                let nid = c.member_nodes[round]
+                if node_is_superseded(g, nid) && intent != .TemporalEvolution { continue }
+                tests_used += 1
+                let sp = ppr_scores.get_cloned(nid) ?? 0.0
+                let sf = flow_scores.get_cloned(nid) ?? 0.0
+                let ex_b = if nid == c.exemplar_node { 0.25 } else { 0.0 }
+                let comb = std.f64.clamp(0.55 * sp + 0.45 * sf + ex_b, 0.0, 1.5)
+                let prev = candidate_scores.get_cloned(nid) ?? 0.0
+                if comb > prev { candidate_scores.insert(nid, comb) }
+            }
+        }
+    }
+    // 2. Best-first expansion into highest-flow local neighbors + 1-hop LazyGraphRAG entity/phrase bridges!
+    let bridge_set: Set<u64> = Set.new()
+    let bridges: Vec<u64> = []
+    for ds in direct_match_seeds {
+        if g.typed_in_idx.get_view(ds) is .Some(il) {
+            for eidx in il {
+                if eidx < g.typed_edges.len() {
+                    let te = g.typed_edges[eidx]
+                    if te.invalidated_turn is .None && (te.kind == .MentionsEntity || te.kind == .DecidedBecause || te.kind == .CodeRipple) {
+                        if !node_is_superseded(g, te.from) {
+                            let prev = candidate_scores.get_cloned(te.from) ?? 0.0
+                            if 0.82 > prev { candidate_scores.insert(te.from, 0.82) }
+                            if bridge_set.insert(te.from) { bridges.push(te.from) }
+                        }
+                    }
+                }
+            }
+        }
+        if g.typed_out_idx.get_view(ds) is .Some(ol) {
+            for eidx in ol {
+                if eidx < g.typed_edges.len() {
+                    let te = g.typed_edges[eidx]
+                    if te.invalidated_turn is .None && (te.kind == .MentionsEntity || te.kind == .DecidedBecause || te.kind == .CodeRipple) {
+                        if !node_is_superseded(g, te.to) {
+                            let prev = candidate_scores.get_cloned(te.to) ?? 0.0
+                            if 0.82 > prev { candidate_scores.insert(te.to, 0.82) }
+                            if bridge_set.insert(te.to) { bridges.push(te.to) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for rp in rpaths {
+        for pi in 0..rp.nodes.len() {
+            let nid = rp.nodes[pi]
+            if tests_used < budget && !candidate_scores.contains(nid) {
+                tests_used += 1
+                candidate_scores.insert(nid, std.f64.max(rp.flow_score, ppr_scores.get_cloned(nid) ?? 0.0))
+            }
+            if pi > 0 && pi + 1 < rp.nodes.len() && bridge_set.insert(nid) {
+                bridges.push(nid)
+            }
+        }
+    }
+
+    let ranked: Vec<DriftRankedNode> = []
+    for nid in candidate_scores.keys() {
+        ranked.push(DriftRankedNode { node_id: nid, score: candidate_scores.get_cloned(nid) ?? 0.0 })
+    }
+    ranked.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.score, b.score)
+        if c != .Equal { c } else { a.node_id.cmp(b.node_id) }
+    }
+    if ranked.len() > 16 { ranked = ranked.slice(0, 16) }
+
+    DriftSearchResult {
+        intent
+        selected_communities: move sel_comms
+        pruned_subtrees: pruned
+        primer_followups: move followups
+        ranked_nodes: move ranked
+        bridge_nodes: move bridges
+        relevance_tests_used: tests_used
+    }
 }
 
 // ============================================================================
@@ -2619,6 +3309,7 @@ pub enum BlockTier {
 pub struct WardLeaf {
     pub node_id: u64
     pub turn: u64
+    pub branch_gen: u64
     pub sig: bloodycontext.info.ZeroFnBitSignature
     pub q4: Option<bloodycontext.info.QuantizedB4>
     pub q2: Option<bloodycontext.info.QuantizedB2>
@@ -2626,7 +3317,7 @@ pub struct WardLeaf {
     pub variance: f64
 }
 
-/// Closed contiguous block of leaves with a compact quantized summary centroid + `SphereIndex` radius.
+/// Closed contiguous block of leaves with true WHT mean centroid + BasinKV Dual-Subspace `SphereIndex` radii.
 pub struct WardBlock {
     pub block_id: u64
     pub leaf_ids: Vec<u64>
@@ -2637,23 +3328,27 @@ pub struct WardBlock {
     pub q2: Option<bloodycontext.info.QuantizedB2>
     pub tier: BlockTier
     pub sphere_radius: f64
+    pub r_ent: f64
+    pub r_sem: f64
     pub variance_nlsa: f64
 }
 
-/// Internal Ward tree node aggregating 2..4 child blocks for sublinear O(log |V|) beam traversal.
+/// Internal Ward tree node aggregating 2..4 child blocks with true mean centroid & dual-subspace radii.
 pub struct WardParent {
     pub parent_id: u64
     pub child_block_ids: Vec<u64>
     pub sig: bloodycontext.info.ZeroFnBitSignature
     pub q4: bloodycontext.info.QuantizedB4
     pub sphere_radius: f64
+    pub r_ent: f64
+    pub r_sem: f64
 }
 
-/// 3-Region Closed-Block WardTree fixing Bug #9:
+/// 3-Region Closed-Block WardTree with BasinKV Dual-Subspace `SphereIndex` + `d_ring_lo` Rollback Guard:
 /// - HotTail leaves remain exact/warm (`WarmB4`),
-/// - Warm closed blocks use `QuantizedB4` (32B),
-/// - Cold blocks (`ColdB2`) GENUINELY drop `q4` (setting `q4 = .None`) and retain only `q2` (16B) + `sig`,
-/// - Queries beam-prune via `WardParent` -> top-beam `WardBlock` -> leaves in O(log |V|) with 1-ULP co-fetch!
+/// - Warm closed blocks use true WHT mean centroids (`QuantizedB4`, 32B) + orthogonal `(r_ent, r_sem)` radii,
+/// - Cold blocks (`ColdB2`) GENUINELY drop `q4` and retain `q2` (16B) + `sig`,
+/// - `ring_lo_turn` + `active_branch_gen` enforce BasinKV `d_ring_lo` stale-rollback exclusion!
 pub struct ClosedBlockWardTree {
     pub interner: bloodycontext.info.FeatureInterner
     pub leaves: std.OrderedMap<u64, WardLeaf>
@@ -2667,9 +3362,21 @@ pub struct ClosedBlockWardTree {
     priv next_parent_id: u64
     pub online_kl_baseline: f64
     pub cold_compactions: u64
+    pub active_branch_gen: u64
+    pub ring_lo_turn: u64
+    pub dual_sphere_mode: bool
 }
 
 pub fn ClosedBlockWardTree.new(block_size: u64, hot_tail_cap: u64, warm_block_cap: u64) -> ClosedBlockWardTree {
+    ClosedBlockWardTree.new_with_mode(block_size, hot_tail_cap, warm_block_cap, true)
+}
+
+pub fn ClosedBlockWardTree.new_with_mode(
+    block_size: u64,
+    hot_tail_cap: u64,
+    warm_block_cap: u64,
+    dual_sphere_mode: bool,
+) -> ClosedBlockWardTree {
     ClosedBlockWardTree {
         interner: bloodycontext.info.FeatureInterner.new()
         leaves: std.OrderedMap.new()
@@ -2683,7 +3390,75 @@ pub fn ClosedBlockWardTree.new(block_size: u64, hot_tail_cap: u64, warm_block_ca
         next_parent_id: 1
         online_kl_baseline: 0.15
         cold_compactions: 0
+        active_branch_gen: 1
+        ring_lo_turn: 0
+        dual_sphere_mode
     }
+}
+
+priv fn is_entity_like_term(raw: str) -> bool {
+    if raw.contains("_") || raw.contains("/") || raw.contains(".") || raw.contains("::") { return true }
+    let has_upper = false
+    let has_digit = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b >= 65 && b <= 90 { has_upper = true }
+        if b >= 48 && b <= 57 { has_digit = true }
+    }
+    has_upper || has_digit
+}
+
+priv fn text_to_dual_features(
+    mut fi: bloodycontext.info.FeatureInterner,
+    text: str,
+) -> (Vec<(u32, f64)>, Vec<(u32, f64)>, bloodycontext.info.ZeroFnBitSignature) {
+    let ent_counts: Map<u32, u64> = Map.new()
+    let sem_counts: Map<u32, u64> = Map.new()
+    let ent_ids: Vec<u32> = []
+    let sem_ids: Vec<u32> = []
+    let all_ids: Vec<u32> = []
+    let all_seen: Set<u32> = Set.new()
+
+    // Extract case-preserving identifier/path/error tokens into Entity Subspace A (dims 0..32)
+    for raw_ln in text.lines() {
+        for raw_w in raw_ln.split(" ") {
+            let t = trim_fact_punct(raw_w.trim())
+            if t.len() >= 3 && is_entity_like_term(t) {
+                let low = std.text.ascii_lower_str(t)
+                let id = fi.intern(low)
+                let prev = ent_counts.lookup(id) ?? 0
+                if prev == 0 { ent_ids.push(id) }
+                ent_counts.insert(id, prev + 1)
+                if all_seen.insert(id) { all_ids.push(id) }
+            }
+        }
+    }
+    // Extract normalized semantic terms + SE concept stems into Semantic Subspace B (dims 32..64)
+    let toks = bloodycontext.info.tokenize_info_terms(text)
+    for t in toks {
+        let id = fi.intern(t)
+        let prev = sem_counts.lookup(id) ?? 0
+        if prev == 0 { sem_ids.push(id) }
+        sem_counts.insert(id, prev + 1)
+        if all_seen.insert(id) { all_ids.push(id) }
+        if t.contains("_") {
+            let ep = ent_counts.lookup(id) ?? 0
+            if ep == 0 { ent_ids.push(id) }
+            ent_counts.insert(id, ep + 1)
+        }
+    }
+    let ent_feats: Vec<(u32, f64)> = Vec.with_capacity(ent_ids.len())
+    for id in ent_ids {
+        let tf = (ent_counts.lookup(id) ?? 1).to_f64()
+        ent_feats.push((id, 1.15 + std.f64.ln(tf)))
+    }
+    let sem_feats: Vec<(u32, f64)> = Vec.with_capacity(sem_ids.len())
+    for id in sem_ids {
+        let tf = (sem_counts.lookup(id) ?? 1).to_f64()
+        sem_feats.push((id, 1.0 + std.f64.ln(tf)))
+    }
+    let sig = bloodycontext.info.ZeroFnBitSignature.from_feature_ids(all_ids)
+    (move ent_feats, move sem_feats, sig)
 }
 
 priv fn text_to_features(mut fi: bloodycontext.info.FeatureInterner, text: str) -> (Vec<(u32, f64)>, bloodycontext.info.ZeroFnBitSignature) {
@@ -2719,7 +3494,7 @@ priv fn score_leaf_q(q_rot: [f64; 64], q_sig: bloodycontext.info.ZeroFnBitSignat
     std.f64.clamp((0.68 * std.f64.max(vec_sim, 0.0) + 0.32 * bit_sim) * var_att, 0.0, 1.0)
 }
 
-priv fn score_block_q(q_rot: [f64; 64], q_sig: bloodycontext.info.ZeroFnBitSignature, blk: WardBlock) -> f64 {
+priv fn score_block_q(q_rot: [f64; 64], q_sig: bloodycontext.info.ZeroFnBitSignature, blk: WardBlock, dual_sphere: bool) -> f64 {
     let vec_sim = match blk.q4 {
         .Some(q4) => bloodycontext.info.cosine_b4(q_rot, q4)
         .None => match blk.q2 {
@@ -2728,8 +3503,12 @@ priv fn score_block_q(q_rot: [f64; 64], q_sig: bloodycontext.info.ZeroFnBitSigna
         }
     }
     let bit_sim = bloodycontext.info.ZeroFnBitSignature.jaccard(q_sig, blk.sig)
-    // SphereIndex optimistic upper bound: add bounded radius bonus so true hits inside the sphere aren't pruned.
-    let sphere_bonus = std.f64.min(blk.sphere_radius * 0.25, 0.20)
+    // BasinKV Dual-Subspace SphereIndex + Shrunk-Box Quest (`alpha=0.25`, `beta=0.22`) upper bound!
+    let sphere_bonus = if dual_sphere && (blk.r_ent > 0.0 || blk.r_sem > 0.0) {
+        bloodycontext.info.dual_sphere_radius_bonus(q_rot, blk.r_ent, blk.r_sem, 0.22, 0.25)
+    } else {
+        std.f64.min(blk.sphere_radius * 0.25, 0.20)
+    }
     // HCA hierarchical attenuation gently penalizes very diffuse clusters.
     let hca = 1.0 / (1.0 + 0.12 * blk.variance_nlsa)
     std.f64.clamp((0.65 * std.f64.max(vec_sim, 0.0) + 0.35 * bit_sim + sphere_bonus) * hca, 0.0, 1.0)
@@ -2744,7 +3523,10 @@ priv fn rebuild_parents(mut wt: ClosedBlockWardTree) {
         let end = std.num.min(i + 4, bids.len())
         let cids: Vec<u64> = []
         let sig = bloodycontext.info.ZeroFnBitSignature.empty()
-        let first_q4: Option<bloodycontext.info.QuantizedB4> = .None
+        let child_vecs: Vec<[f64; 64]> = []
+        let norm_sum: f64 = 0.0
+        let max_re: f64 = 0.0
+        let max_rs: f64 = 0.0
         let max_r: f64 = 0.0
         for j in i..end {
             let bid = bids[j]
@@ -2752,14 +3534,26 @@ priv fn rebuild_parents(mut wt: ClosedBlockWardTree) {
             if wt.blocks.get_view(bid) is .Some(b) {
                 sig = bloodycontext.info.ZeroFnBitSignature.union(sig, b.sig)
                 if b.sphere_radius > max_r { max_r = b.sphere_radius }
-                if first_q4 is .None {
-                    if b.q4 is .Some(q4) {
-                        first_q4 = .Some(q4)
+                if b.r_ent > max_re { max_re = b.r_ent }
+                if b.r_sem > max_rs { max_rs = b.r_sem }
+                match b.q4 {
+                    .Some(q4) => {
+                        child_vecs.push(bloodycontext.info.dequantize_b4(q4))
+                        norm_sum += q4.norm
+                    }
+                    .None => match b.q2 {
+                        .Some(q2) => {
+                            child_vecs.push(bloodycontext.info.dequantize_b2(q2))
+                            norm_sum += q2.norm
+                        }
+                        .None => {}
                     }
                 }
             }
         }
-        let pq4 = first_q4 ?? bloodycontext.info.encode_b4([0.0; 64], 0.0)
+        let (mu, pr_ent, pr_sem, _) = bloodycontext.info.compute_dual_sphere_bounds(child_vecs)
+        let avg_n = if child_vecs.is_empty() { 0.0 } else { norm_sum / child_vecs.len().to_f64() }
+        let pq4 = bloodycontext.info.encode_b4_rotated(mu, avg_n)
         let pid = wt.next_parent_id
         wt.next_parent_id += 1
         wt.parents.push(WardParent {
@@ -2767,7 +3561,9 @@ priv fn rebuild_parents(mut wt: ClosedBlockWardTree) {
             child_block_ids: move cids
             sig
             q4: pq4
-            sphere_radius: std.f64.min(max_r + 0.15, 1.0)
+            sphere_radius: std.f64.min(std.f64.max(max_r, pr_ent + pr_sem) + 0.10, 1.5)
+            r_ent: std.f64.min(pr_ent + max_re * 0.5, 1.5)
+            r_sem: std.f64.min(pr_sem + max_rs * 0.5, 1.5)
         })
         i = end
     }
@@ -2823,9 +3619,8 @@ priv fn seal_oldest_hot_block(mut wt: ClosedBlockWardTree) {
     let union_sig = bloodycontext.info.ZeroFnBitSignature.empty()
     let min_t = std.u64.MAX
     let max_t: u64 = 0
-    let rep_q4: Option<bloodycontext.info.QuantizedB4> = .None
+    let leaf_vecs: Vec<[f64; 64]> = []
     let norms_sum: f64 = 0.0
-    let norms_sq: f64 = 0.0
     let cnt: u64 = 0
 
     for lid in take_ids {
@@ -2834,9 +3629,12 @@ priv fn seal_oldest_hot_block(mut wt: ClosedBlockWardTree) {
             if leaf.turn < min_t { min_t = leaf.turn }
             if leaf.turn > max_t { max_t = leaf.turn }
             if leaf.q4 is .Some(q4) {
-                if rep_q4 is .None { rep_q4 = .Some(q4) }
+                leaf_vecs.push(bloodycontext.info.dequantize_b4(q4))
                 norms_sum += q4.norm
-                norms_sq += q4.norm * q4.norm
+                cnt += 1
+            } else if leaf.q2 is .Some(q2) {
+                leaf_vecs.push(bloodycontext.info.dequantize_b2(q2))
+                norms_sum += q2.norm
                 cnt += 1
             }
             leaf.tier = .WarmB4
@@ -2844,8 +3642,13 @@ priv fn seal_oldest_hot_block(mut wt: ClosedBlockWardTree) {
         }
     }
     let mean_n = if cnt > 0 { norms_sum / cnt.to_f64() } else { 0.0 }
-    let var_n = if cnt > 1 { std.f64.max((norms_sq / cnt.to_f64()) - mean_n * mean_n, 0.0) } else { 0.0 }
-    let sphere_r = std.f64.clamp(std.f64.sqrt(var_n) / std.f64.max(mean_n, 1.0), 0.05, 0.85)
+    let (mu, r_ent, r_sem, var_n) = bloodycontext.info.compute_dual_sphere_bounds(leaf_vecs)
+    let centroid_q4: Option<bloodycontext.info.QuantizedB4> = if cnt > 0 {
+        .Some(bloodycontext.info.encode_b4_rotated(mu, mean_n))
+    } else {
+        .None
+    }
+    let sphere_r = std.f64.clamp(std.f64.sqrt(r_ent * r_ent + r_sem * r_sem), 0.05, 1.5)
     let bid = wt.next_block_id
     wt.next_block_id += 1
     wt.blocks.insert(bid, WardBlock {
@@ -2854,23 +3657,58 @@ priv fn seal_oldest_hot_block(mut wt: ClosedBlockWardTree) {
         min_turn: min_t
         max_turn: max_t
         sig: union_sig
-        q4: rep_q4
+        q4: centroid_q4
         q2: .None
         tier: .WarmB4
         sphere_radius: sphere_r
+        r_ent
+        r_sem
         variance_nlsa: var_n
     })
     compact_cold_blocks(mut wt)
     rebuild_parents(mut wt)
 }
 
+/// BasinKV `d_ring_lo` monotonic rollback guard: invalidates speculative/rewound leaves strictly
+/// beyond `max_valid_turn` and advances `active_branch_gen` so abandoned branches can never leak!
+pub fn ClosedBlockWardTree.rollback_to_turn(mut wt: ClosedBlockWardTree, max_valid_turn: u64) -> u64 {
+    wt.active_branch_gen += 1
+    let drop_ids: Vec<u64> = []
+    for lid in wt.leaves.keys() {
+        if wt.leaves.get_view(lid) is .Some(leaf) {
+            if leaf.turn > max_valid_turn {
+                drop_ids.push(lid)
+            }
+        }
+    }
+    if !drop_ids.is_empty() {
+        wt.purge_nodes(drop_ids, "")
+    }
+    drop_ids.len()
+}
+
+/// Updates the monotonic `d_ring_lo` floor (evicting any archived ring slots strictly below `min_turn`).
+pub fn ClosedBlockWardTree.advance_ring_lo(mut wt: ClosedBlockWardTree, min_turn: u64) {
+    if min_turn > wt.ring_lo_turn {
+        wt.ring_lo_turn = min_turn
+    }
+}
+
 pub fn ClosedBlockWardTree.insert_node(mut wt: ClosedBlockWardTree, node_id: u64, turn: u64, text: str) {
-    let (feats, sig) = text_to_features(mut wt.interner, text)
-    let (unit_v, norm) = bloodycontext.info.sketch_sparse_64(feats)
-    let q4 = bloodycontext.info.encode_b4(unit_v, norm)
+    let (q4, sig) = if wt.dual_sphere_mode {
+        let (ef, sf, s) = text_to_dual_features(mut wt.interner, text)
+        let (unit_v, norm) = bloodycontext.info.sketch_dual_subspace_64(ef, sf)
+        let rot = bloodycontext.info.rotate_dual_fwht_3round(unit_v)
+        (bloodycontext.info.encode_b4_rotated(rot, norm), s)
+    } else {
+        let (feats, s) = text_to_features(mut wt.interner, text)
+        let (unit_v, norm) = bloodycontext.info.sketch_sparse_64(feats)
+        (bloodycontext.info.encode_b4(unit_v, norm), s)
+    }
     let leaf = WardLeaf {
         node_id
         turn
+        branch_gen: wt.active_branch_gen
         sig
         q4: .Some(q4)
         q2: .None
@@ -2886,20 +3724,36 @@ pub fn ClosedBlockWardTree.insert_node(mut wt: ClosedBlockWardTree, node_id: u64
     }
 }
 
-/// Sublinear O(log |V|) hierarchical beam search + top-beam MSA2/NSA rescue + 1-ULP `next_down_f64` co-fetch!
+/// Sublinear O(log |V|) hierarchical beam search with BasinKV Dual-Subspace `SphereIndex`,
+/// `d_ring_lo` stale-ring guard, and exact IEEE-754 1-ULP `next_down_f64` boundary co-fetch!
 pub fn ClosedBlockWardTree.query(
     mut wt: ClosedBlockWardTree,
     query_text: str,
     beam_width: u64,
     top_k: u64,
 ) -> std.OrderedMap<u64, f64> {
-    let (feats, q_sig) = text_to_features(mut wt.interner, query_text)
-    if feats.is_empty() { return std.OrderedMap.new() }
-    let (q_unit, _) = bloodycontext.info.sketch_sparse_64(feats)
-    let q_rot = bloodycontext.info.rotate_fwht_3round(q_unit)
+    let zero64: [f64; 64] = [0.0; 64]
+    let (q_rot, q_sig, is_empty_q) = if wt.dual_sphere_mode {
+        let (ef, sf, s) = text_to_dual_features(mut wt.interner, query_text)
+        if ef.is_empty() && sf.is_empty() {
+            (zero64, s, true)
+        } else {
+            let (q_unit, _) = bloodycontext.info.sketch_dual_subspace_64(ef, sf)
+            (bloodycontext.info.rotate_dual_fwht_3round(q_unit), s, false)
+        }
+    } else {
+        let (feats, s) = text_to_features(mut wt.interner, query_text)
+        if feats.is_empty() {
+            (zero64, s, true)
+        } else {
+            let (q_unit, _) = bloodycontext.info.sketch_sparse_64(feats)
+            (bloodycontext.info.rotate_fwht_3round(q_unit), s, false)
+        }
+    }
+    if is_empty_q { return std.OrderedMap.new() }
     let bw = std.num.max(beam_width, 4)
 
-    // 1. Sublinear parent-level beam pruning when tree has multiple parent groups.
+    // 1. Sublinear parent-level beam pruning with Dual-Subspace SphereIndex upper bound!
     let candidate_blocks: Vec<u64> = []
     if !wt.parents.is_empty() {
         let p_scores: Vec<(u64, f64)> = []
@@ -2907,7 +3761,12 @@ pub fn ClosedBlockWardTree.query(
             let p = wt.parents[pi]
             let vsim = bloodycontext.info.cosine_b4(q_rot, p.q4)
             let bsim = bloodycontext.info.ZeroFnBitSignature.jaccard(q_sig, p.sig)
-            let sc = 0.6 * std.f64.max(vsim, 0.0) + 0.4 * bsim + 0.2 * p.sphere_radius
+            let bonus = if wt.dual_sphere_mode {
+                bloodycontext.info.dual_sphere_radius_bonus(q_rot, p.r_ent, p.r_sem, 0.22, 0.25)
+            } else {
+                0.2 * p.sphere_radius
+            }
+            let sc = 0.6 * std.f64.max(vsim, 0.0) + 0.4 * bsim + bonus
             p_scores.push((pi, sc))
         }
         p_scores.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
@@ -2921,11 +3780,12 @@ pub fn ClosedBlockWardTree.query(
         for bid in wt.blocks.keys() { candidate_blocks.push(bid) }
     }
 
-    // 2. Score candidate blocks & keep strictly top `bw` blocks (true O(log |V|) — fixes Bug #9 O(leaves) scan!).
+    // 2. Score candidate blocks & keep strictly top `bw` blocks (respecting `d_ring_lo`!).
     let b_scores: Vec<(u64, f64)> = []
     for bid in candidate_blocks {
         if wt.blocks.get_view(bid) is .Some(blk) {
-            let sc = score_block_q(q_rot, q_sig, blk.to_owned())
+            if wt.ring_lo_turn > 0 && blk.max_turn < wt.ring_lo_turn { continue }
+            let sc = score_block_q(q_rot, q_sig, blk.to_owned(), wt.dual_sphere_mode)
             b_scores.push((bid, sc))
         }
     }
@@ -2934,7 +3794,7 @@ pub fn ClosedBlockWardTree.query(
         if c != .Equal { c } else { a.0.cmp(b.0) }
     }
 
-    // 3. Score leaves ONLY from top-beam blocks + live HotTail.
+    // 3. Score leaves ONLY from top-beam blocks + live HotTail (filtering stale `turn < ring_lo_turn`!).
     let scored_leaves: Vec<(u64, f64)> = []
     let seen_leaf: Set<u64> = Set.new()
     let take_b = std.num.min(bw, b_scores.len())
@@ -2943,6 +3803,7 @@ pub fn ClosedBlockWardTree.query(
             for lid in blk.leaf_ids {
                 if seen_leaf.insert(lid) {
                     if wt.leaves.get_view(lid) is .Some(leaf) {
+                        if wt.ring_lo_turn > 0 && leaf.turn < wt.ring_lo_turn { continue }
                         let s = score_leaf_q(q_rot, q_sig, leaf.to_owned())
                         scored_leaves.push((lid, s))
                     }
@@ -2953,6 +3814,7 @@ pub fn ClosedBlockWardTree.query(
     for lid in wt.hot_tail_ids {
         if seen_leaf.insert(lid) {
             if wt.leaves.get_view(lid) is .Some(leaf) {
+                if wt.ring_lo_turn > 0 && leaf.turn < wt.ring_lo_turn { continue }
                 let s = score_leaf_q(q_rot, q_sig, leaf.to_owned())
                 scored_leaves.push((lid, s))
             }
@@ -3338,4 +4200,61 @@ test "graph v11: indexed O(deg) edges, epoch ViewGraph cache, canonical alias & 
     let saw_sqlite = for f in active { if f.fact_key == "database" && f.fact_value == "SQLite" { break true } } else { false }
     let saw_mc = for f in active { if f.fact_key == "caching" && f.fact_value == "Memcached" { break true } } else { false }
     assert saw_90s && saw_sqlite && saw_mc
+}
+
+test "graph v12: BasinKV Dual-Subspace SphereIndex + d_ring_lo, GraphRAG Dynamic Selection, DRIFT, LazyGraphRAG phrases & Claims" {
+    // 1. BasinKV Dual-Subspace SphereIndex finds non-first leaf inside mixed sealed block + d_ring_lo excludes rewound branch!
+    let wt = ClosedBlockWardTree.new(4, 4, 2)
+    // Seal a mixed 4-leaf block where leaf 1 is `database` and leaf 3 is `JwtTokenVerify` (old `first_q4` proxy missed leaf 3!)
+    wt.insert_node(1, 1, "postgres database vacuum indexing btree")
+    wt.insert_node(2, 2, "frontend css layout flexbox margin")
+    wt.insert_node(3, 3, "VerifyJwtToken ed25519 signature expiry auth_core")
+    wt.insert_node(4, 4, "kubernetes pod autoscaler ingress yaml")
+    for k in 5..14 {
+        wt.insert_node(k, k, "distractor worker module_$k metrics counter")
+    }
+    assert !wt.blocks.is_empty()
+    let hits = wt.query("VerifyJwtToken ed25519 signature", 4, 6)
+    assert (hits.get_cloned(3) ?? 0.0) > 0.25
+    // Speculative rollback (`d_ring_lo`): rewind to turn 8 -> leaves 9..13 purged & never returned!
+    let dropped = wt.rollback_to_turn(8)
+    assert dropped == 5
+    let after_rb = wt.query("module_12 metrics", 4, 6)
+    assert after_rb.get_cloned(12) is .None
+
+    // 2. LazyGraphRAG technical noun phrases + Structured Claims (`Refuted -> Superseded -> Confirmed`)
+    let phrs = extract_noun_phrases("Fix clock skew in token expiry handler and prevent connection pool exhaustion.")
+    assert phrs.contains("clock skew") && phrs.contains("token expiry") && phrs.contains("connection pool")
+
+    let g = ContextGraph.new()
+    // Subsystem A: Auth (nodes 1..4)
+    g.register_typed_node(1, .Goal, [.Turn1Anchor], "Auth token expiry clock skew guard", 1, 1)
+    g.register_typed_node(2, .Decision, [.Verified], "Enforce clock skew leeway in auth gateway", 2, 1)
+    g.register_typed_node(3, .CodeArtifact, [], "src/auth_gateway.rs token expiry verifier", 3, 1)
+    g.add_typed_edge(1, 2, .DecidedBecause, 1.4, 2)
+    g.add_typed_edge(2, 3, .ModifiesResource, 1.4, 3)
+    // Subsystem B: Billing (nodes 10..12) bridged to Auth via node 2 -> 10
+    g.register_typed_node(10, .Decision, [.Verified], "Billing connection pool quota check on token expiry", 4, 2)
+    g.register_typed_node(11, .CodeArtifact, [], "src/billing_pool.rs connection pool limiter", 5, 2)
+    g.add_typed_edge(10, 11, .ModifiesResource, 1.4, 5)
+    g.add_typed_edge(2, 10, .MentionsEntity, 1.1, 5)
+    // Subsystem C: Unrelated UI (nodes 20..22) — should be PRUNED by Dynamic Community Selection!
+    g.register_typed_node(20, .CodeArtifact, [], "src/theme_palette.css dark mode colors", 6, 3)
+    g.register_typed_node(21, .CodeArtifact, [], "src/sidebar_icon.svg vector stroke width", 7, 3)
+    g.add_typed_edge(20, 21, .ModifiesResource, 1.4, 7)
+
+    let c1 = g.record_claim("src/auth_gateway.rs", "test_verification", "test_clock_skew FAILED", .Refuted, 2, 2, "artifact://fail1")
+    let c2 = g.record_claim("src/auth_gateway.rs", "test_verification", "test_clock_skew PASSED", .Confirmed, 3, 3, "artifact://pass1")
+    assert c1 == 1 && c2 == 2
+    let active_cl = g.query_claims(.Some("auth_gateway"), .None, 10)
+    assert active_cl.len() == 1 && active_cl[0].status == .Confirmed
+    let all_cl = g.query_claims(.Some("auth_gateway"), .Some("all"), 10)
+    assert all_cl.len() == 2
+
+    // 3. Hierarchical Dynamic Community Selection + Zero-LLM DRIFT Search!
+    let drift = g.drift_search("How does token expiry interact with connection pool?", 4, 2, 12)
+    assert drift.pruned_subtrees >= 1
+    assert !drift.selected_communities.is_empty()
+    assert drift.relevance_tests_used > 0 && drift.relevance_tests_used <= 12
+    assert !drift.ranked_nodes.is_empty()
 }

@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.1.1] - 2026-12-31
+
+Frontier Wave-11 release (**`BloodyContext v12`**, now `EngineConfig.default()`), fusing seven zero-LLM mathematical and algorithmic breakthroughs from **[`zellige-ai/basinkv`](https://github.com/zellige-ai/basinkv)** (BasinKV / OasisKV 2026) and **[`microsoft/graphrag`](https://github.com/microsoft/graphrag)** (Hierarchical Leiden Dynamic Community Selection, DRIFT Search, LazyGraphRAG, and Verification Claims) natively into pure `caps: []` Blood `0.0.24` — verified across **74 workloads / 1,258 turns**, **35 controlled ablation layers**, **66 MCP tools (55 pure SDK tools)**, and **`42/42` `--release` tests (`0` lint warnings)**.
+
+### Added
+- **BasinKV Dual-Subspace `SphereIndex` + Shrunk-Box Quest ($\alpha=0.25, \beta=0.22$) (`basinkv_dual_sphere`)** (`pkg/core/quantizer.blood`, `pkg/core/graph.blood`, `pkg/core/engine.blood`):
+  - Replaced `ClosedBlockWardTree`'s single-leaf `first_q4` centroid proxy with true rotated WHT-32 mean centroids ($\mu_b$) across orthogonal **Entity (`0..32`)** and **Semantic (`32..64`)** subspaces (`fwht_32_half`, `rotate_dual_fwht_3round`, `sketch_dual_subspace_64`, `compute_dual_sphere_bounds`, `dual_sphere_radius_bonus`), preventing mixed-topic `ColdB2` block misses and wiring `ClosedBlockWardTree` cold-block demand-paging (`s_w >= 0.52`).
+- **BasinKV Monotonic Rollback Guard (`d_ring_lo` / `rollback_to_turn`)** (`pkg/core/graph.blood`, `pkg/core/engine.blood`):
+  - Added `active_branch_gen`, `ring_lo_turn`, `rollback_to_turn`, and `advance_ring_lo` on `ClosedBlockWardTree`, automatically purging speculative/rewound leaves on `RewindContext` and folded subtask scratchpads on `FinishSubtask` so abandoned branches can never leak back into retrieval.
+- **BasinKV Fixed Hot-Slab ($W=2048$) Local-Serving Economics** (`pkg/core/types.blood`, `pkg/core/engine.blood`, `pkg/bench/metrics.blood`):
+  - Added `ProviderPricing.hot_slab_tokens = 2048` on `basinkv_local()`, symmetric host-overflow billing in `turn_input_cost`, and uncached edge sweet-spot clamping (`!supports_prefix_cache` preserves 12.5:1 prefix-cached sessions with zero premature busts).
+- **Microsoft GraphRAG 3-Level Hierarchical Leiden Tree + Top-Down Dynamic Community Selection (`graphrag_drift_claims`)** (`pkg/core/graph.blood`, `pkg/core/engine.blood`):
+  - Added epoch-cached 3-level hierarchical Leiden (`gamma = 0.55, 1.25, 2.20`, `CommunityTreeNode`) and top-down `dynamic_select_communities` subtree pruning that skips irrelevant distractor clusters before local traversal.
+- **Zero-LLM DRIFT Search & LazyGraphRAG Technical Noun-Phrase Co-Occurrence** (`pkg/core/graph.blood`, `pkg/core/engine.blood`, `pkg/core/tools.blood`, `pkg/server/mcp.blood`):
+  - Added `extract_noun_phrases` (zero-LLM technical bigram co-occurrence edges for phrases like `"clock skew"`, `"rate limiter"`, `"connection pool"` missed by `CamelCase`/`snake_case` extractors), `drift_search` (Global Community Primer -> direct query-match seeding -> deterministic bridge follow-ups -> relevance-budgeted breadth-first × best-first deepening -> MAGMA/PathRAG drill-down), pre-paging DRIFT stub unfolding, and MCP tool **`bloodycontext_drift_search`** (`W73` Recall `98.1% -> 100.0%`, Goldi `88.0 -> 88.5`).
+- **Structured Verification Claims / Covariates (`Confirmed | Refuted | Suspected | Superseded`)** (`pkg/core/graph.blood`, `pkg/core/engine.blood`, `pkg/store/persistent.blood`, `pkg/server/mcp.blood`):
+  - Added `ContextClaim`, automatic `TestFail` (`Refuted`) -> `TestPass` (`Confirmed`, non-destructively superseding prior `Refuted` claims), GDPR erasure & `epistemic_state.json` persistence, zero-duplication `[CLAIM_*]` prompt injection on claim/status queries, and MCP tool **`bloodycontext_query_claims`** (**66 MCP tools total**, `W74` Recall `99.0% -> 100.0%`, Goldi `89.0 -> 89.3`).
+- **Wave-11 Benchmarks (`W71`–`W74`), 35-Layer Ablations & Research Report** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/11_basinkv_graphrag_drift_v12_2026.md`):
+  - **`BloodyContext(v12)`** leads all 22 strategies across 74 workloads (`1,258` turns): **`92.7`** Goldi (`92.0` Goldi$), **`100.0%`** Recall, **`100.0%`** Inv%, **`0.0%`** Fault%, **`0.03`** Rot, **`$1.9837`** Cost (`-58.3%` vs `HeadroomCrush`, `-62.8%` vs `KeepAll`, `-64.5%` vs `ObsMask`, `-35.3%` vs `LATTICE v0.0.10`), **`1,537`** MeanTok, **`0`** Crashes, **`2.02 ms`** p95, and paired exact McNemar **`161–0` vs `ObsMask`** & **`111–0` vs `HeadroomCrush`** (`p = 0.000000`).
+
+---
+
 ## [v0.1.0] - 2026-12-31
 
 Major milestone release (**`BloodyContext v11`**, now `EngineConfig.default()`), upgrading BloodyContext from a per-session context compiler to a **Lifelong Project ContextGraph**: indexed `O(deg)` `ContextGraph` + epoch-cached zero-clone `ViewGraph`, graph-linked cross-session `MemoryBank` (`AppliesToScope`, `SharedEntity`, `FixesError`, `Supersedes`, `CodeRipple`), incremental `lstat`-cached static `CodeGraphCache` fused directly into `ContextGraph` + `MemoryBank`, canonical entity alias resolution + natural-language fact supersession, one-command POSIX installer (`install.sh`), and **64 MCP tools** — verified across **70 workloads / 1,165 turns**, **33 ablation layers**, **`40/40` `--release` tests (`0` lint warnings)**, and live MCP/installer E2E verification.

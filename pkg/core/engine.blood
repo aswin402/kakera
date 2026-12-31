@@ -209,7 +209,7 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
             graph: bloodycontext.graph.ContextGraph.new()
             hypermem: bloodycontext.graph.HyperMemIndex.new()
             repo_map: bloodycontext.graph.RepoMap.new()
-            ward_tree: bloodycontext.graph.ClosedBlockWardTree.new(4, 8, 6)
+            ward_tree: bloodycontext.graph.ClosedBlockWardTree.new_with_mode(4, 8, 6, config.flags.graph.basinkv_dual_sphere)
             tool_router: bloodycontext.adapters.ToolSkillRouter.new()
         }
         sched: ScheduleCoordinator {
@@ -487,6 +487,22 @@ priv fn wire_v9_typed_edges(
                 }
             } else if e.entity_origin_node.len() < 160 {
                 e.entity_origin_node.insert(move ek, nid.raw)
+            }
+        }
+    }
+    // 2b. LazyGraphRAG (v12) multi-word technical noun-phrase co-occurrence edges (`"clock skew"`, `"connection pool"`):
+    if e.config.flags.graph.graphrag_drift_claims {
+        let phrs = bloodycontext.graph.extract_noun_phrases(text)
+        let phr_lim = std.num.min(phrs.len(), 8)
+        for pi in 0..phr_lim {
+            let pk = "np:${phrs[pi]}"
+            if e.entity_origin_node.lookup(pk) is .Some(orig_id) {
+                if orig_id != nid.raw {
+                    e.index.graph.add_typed_edge(orig_id, nid.raw, .MentionsEntity, 1.25, turn)
+                    e.graph_dirty = true
+                }
+            } else if e.entity_origin_node.len() < 220 {
+                e.entity_origin_node.insert(move pk, nid.raw)
             }
         }
     }
@@ -1044,6 +1060,11 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                                 }
                             }
                             let _ = e.live_set.insert(fid.raw)
+                            if e.config.flags.graph.basinkv_dual_sphere {
+                                let fold_raws: Vec<u64> = []
+                                for fnid in fold_ids { fold_raws.push(fnid.raw) }
+                                e.index.ward_tree.purge_nodes(fold_raws, "")
+                            }
                             if e.config.flags.graph.unified_typed_context_graph {
                                 if e.active_goal_node is .Some(gid) && gid.raw != fid.raw {
                                     e.index.graph.add_typed_edge(gid.raw, fid.raw, .DecidedBecause, 1.35, turn)
@@ -1594,11 +1615,18 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                         if !target.is_empty() && target != sig {
                             e.analysis.ssa.record_error(nid, target)
                         }
+                        if e.config.flags.graph.graphrag_drift_claims {
+                            let sub = if target.is_empty() { sig.clone() } else { target.clone() }
+                            let _ = e.index.graph.record_claim(sub, "test_verification", sig, .Refuted, nid.raw, turn, raw_h.uri())
+                        }
                     }
                     .ErrorSignal { signature, .. } => {
                         e.analysis.ssa.record_error(nid, signature)
                     }
                     .TestPass { target } => {
+                        if e.config.flags.graph.graphrag_drift_claims && !target.is_empty() {
+                            let _ = e.index.graph.record_claim(target, "test_verification", "PASSED", .Confirmed, nid.raw, turn, raw_h.uri())
+                        }
                         for kid in e.analysis.ssa.record_test_pass(nid, turn, target) {
                             if !killed_ids.contains(kid) { killed_ids.push(kid) }
                             if e.config.flags.graph.unified_typed_context_graph {
@@ -1639,7 +1667,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 let syms_v9 = stored.extracted_symbols.clone()
                 let res_v9 = stored.referenced_resources.clone()
                 index_dag_node(mut e, stored)
-                wire_v9_typed_edges(mut e, nid, turn, bounded_prefix_str(working_body, 1_024), syms_v9, res_v9, is_error, false)
+                wire_v9_typed_edges(mut e, nid, turn, bounded_prefix_str(working_body, 2_560), syms_v9, res_v9, is_error, false)
             }
             // Unified ContextGraph typed edge wiring: link Goal -> Tool, ActiveSkill -> Tool (for automatic
             // skill reload when returning to this file later!), and Error -> Goal!
@@ -1947,7 +1975,14 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         let amortized = ((0.12 + 0.88 * kappa) * base_sweet.to_f64()).to_u64()
         // Smooth continuous ceiling: scales cleanly from 4K SLM up to 1M LLM without special-casing!
         let soft_hi = if kappa < 0.05 { std.num.min(base_sweet, 2_800) } else { base_sweet }
-        std.num.clamp(std.num.max(ws_toks + 320, amortized), floor_cap, soft_hi)
+        let slab_hi = if e.config.flags.graph.basinkv_dual_sphere
+            && e.model.pricing.hot_slab_tokens > 0
+            && !e.model.pricing.supports_prefix_cache {
+            std.num.min(soft_hi, e.model.pricing.hot_slab_tokens + 640)
+        } else {
+            soft_hi
+        }
+        std.num.clamp(std.num.max(ws_toks + 320, amortized), floor_cap, slab_hi)
     } else if uncached_horizon && e.config.flags.cache.lastkv_chunk_distill {
         let hot_cyclic_toks: u64 = 0
         for n in active_nodes {
@@ -1969,6 +2004,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         std.num.min(base_sweet, std.num.clamp(std.num.max(1_650, hot_cyclic_toks + 400), 1_650, 2_800))
     } else if uncached_horizon {
         std.num.min(base_sweet, 2_800)
+    } else if e.config.flags.graph.basinkv_dual_sphere && e.model.pricing.hot_slab_tokens > 0 {
+        std.num.min(base_sweet, e.model.pricing.hot_slab_tokens + 640)
     } else {
         base_sweet
     }
@@ -2230,6 +2267,55 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
 
+    // v12 GraphRAG Dynamic Community Selection + Zero-LLM DRIFT Search on Global/Cross-Subsystem queries!
+    // Computed BEFORE demand-paging so offloaded stubs discovered via LazyGraphRAG noun-phrase co-occurrence
+    // + DRIFT multi-hop bridging can be transparently unfolded from MerkleStore!
+    let gmem_insights: Vec<bloodycontext.graph.CommunityInsight> = []
+    let drift_selected_comms: Vec<bloodycontext.graph.CommunityTreeNode> = []
+    let gmem_exemplar_boost: Map<u64, f64> = Map.new()
+    let drift_node_scores: Map<u64, f64> = Map.new()
+    let q_low_drift = std.text.ascii_lower_str(q)
+    let is_cross_subsys_q = q_intent == .GlobalSynthesis
+        || (e.config.flags.graph.graphrag_drift_claims && (
+            q_low_drift.contains("interact") || q_low_drift.contains("between ")
+            || q_low_drift.contains("both ") || q_low_drift.contains("across ")
+            || q_low_drift.contains("connected") || q_low_drift.contains("relate")
+        ))
+    if !zero_pressure && e.config.flags.graph.graphrag_drift_claims && is_cross_subsys_q && n_count >= 6 {
+        let drift = e.index.graph.drift_search(q, 5, 2, 28)
+        for c in drift.selected_communities {
+            if c.exemplar_node > 0 {
+                gmem_exemplar_boost.insert(c.exemplar_node, 0.38)
+            }
+            drift_selected_comms.push(c.clone())
+        }
+        for bn in drift.bridge_nodes {
+            let prev = gmem_exemplar_boost.lookup(bn) ?? 0.0
+            if 0.34 > prev { gmem_exemplar_boost.insert(bn, 0.34) }
+            let pd = drift_node_scores.lookup(bn) ?? 0.0
+            if 0.65 > pd { drift_node_scores.insert(bn, 0.65) }
+        }
+        let top_r = std.num.min(drift.ranked_nodes.len(), 6)
+        for ri in 0..top_r {
+            let rn = drift.ranked_nodes[ri]
+            if rn.score >= 0.25 {
+                let prev = gmem_exemplar_boost.lookup(rn.node_id) ?? 0.0
+                if 0.28 > prev { gmem_exemplar_boost.insert(rn.node_id, 0.28) }
+                let pd = drift_node_scores.lookup(rn.node_id) ?? 0.0
+                if rn.score > pd { drift_node_scores.insert(rn.node_id, rn.score) }
+            }
+        }
+        if q_intent == .GlobalSynthesis && e.config.flags.graph.gmemory_community_insights {
+            gmem_insights = e.index.graph.build_community_insights()
+        }
+    } else if !zero_pressure && e.config.flags.graph.gmemory_community_insights
+        && q_intent == .GlobalSynthesis && n_count >= 6 {
+        gmem_insights = e.index.graph.build_community_insights()
+        for ins in gmem_insights {
+            gmem_exemplar_boost.insert(ins.exemplar_node, 0.34)
+        }
+    }
+
     // v3/v4/v5 Unified Graph-Connected Demand-Paging & Auto Skill-Reload:
     // Transparently unfolds `.Offloaded`/`.Folded` ToolSpan stubs AND auto-reloads unloaded `.Skill` nodes
     // from `MerkleStore` whenever demanded by (a) direct path/skill/trigger hit, (b) BM25/HyperMem/CacheScout,
@@ -2338,11 +2424,19 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                                 .None => 0.0
                             }
                         } else { 0.0 }
+                        let s_w = if is_stub_pageable && e.config.flags.graph.basinkv_dual_sphere {
+                            let ws = ward_s.get_cloned(n.id.raw) ?? 0.0
+                            if ws >= 0.52 { std.f64.max(ws, 0.58) } else { 0.0 }
+                        } else { 0.0 }
+                        let s_dr = if is_stub_pageable && e.config.flags.graph.graphrag_drift_claims {
+                            let ds = drift_node_scores.lookup(n.id.raw) ?? 0.0
+                            if ds >= 0.30 { std.f64.max(ds, 0.62) } else { 0.0 }
+                        } else { 0.0 }
                         // On tight edge windows (`hard_budget <= 8192`), ignore weak ungrounded co-episode noise
                         // (`s_h < 0.55`) when unfolding bulky stubs so distractors never crowd out Decisions!
                         let eff_h = if !is_stub_pageable || (hard_budget <= 8_192 && !direct_path_hit && s_b < 0.25 && s_h < 0.65) { 0.0 } else { s_h }
                         let base_s = if is_stub_pageable {
-                            std.f64.max(std.f64.max(s_b, eff_h), std.f64.max(std.f64.max(s_p, s_pr), s_rip))
+                            std.f64.max(std.f64.max(std.f64.max(s_b, eff_h), std.f64.max(s_w, s_dr)), std.f64.max(std.f64.max(s_p, s_pr), s_rip))
                         } else {
                             s_rip
                         }
@@ -2534,17 +2628,6 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
         }
         for bid in pcst.steiner_bridges { let _ = pcst_bridges.insert(bid) }
-    }
-
-    let gmem_insights: Vec<bloodycontext.graph.CommunityInsight> = []
-    let gmem_exemplar_boost: Map<u64, f64> = Map.new()
-    // Run Leiden hierarchical synthesis strictly on `GlobalSynthesis` queries (zero latency waste on local turns!).
-    if !zero_pressure && e.config.flags.graph.gmemory_community_insights
-        && q_intent == .GlobalSynthesis && n_count >= 6 {
-        gmem_insights = e.index.graph.build_community_insights()
-        for ins in gmem_insights {
-            gmem_exemplar_boost.insert(ins.exemplar_node, 0.34)
-        }
     }
 
     // 2. Build typed `OptimizeRequest` candidates.
@@ -3084,6 +3167,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         if !gmem_blk.is_empty() {
             let g_toks = e.sched.ingress.estimate_tokens(gmem_blk)
             if wire_tok_acc + g_toks <= hard_budget.saturating_sub(32) {
+                wire_tok_acc += g_toks
                 z3.push(gmem_blk)
                 wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
                     role: "system"
@@ -3093,6 +3177,80 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                     skip_kv_save: false
                     in_ssd_tier: false
                 })
+            }
+        }
+    } else if e.config.flags.graph.graphrag_drift_claims && is_cross_subsys_q && !drift_selected_comms.is_empty() {
+        // v12 GraphRAG DRIFT Cross-Subsystem Insight Card (zero duplication, dynamic community pruned!):
+        let drift_blk = ""
+        let added_dc: u64 = 0
+        for dc in drift_selected_comms {
+            if added_dc >= 3 { break }
+            if dc.exemplar_node > 0 && sel_set.contains(dc.exemplar_node) { continue }
+            let any_dec_missing = for mid in dc.member_nodes {
+                if !sel_set.contains(mid) {
+                    if e.index.graph.node_meta.get_view(mid) is .Some(mm) {
+                        if mm.category == .Decision || mm.category == .Spec { break true }
+                    }
+                }
+            } else { false }
+            if !any_dec_missing { continue }
+            drift_blk.push(dc.summary_digest)
+            drift_blk.push("\n")
+            added_dc += 1
+        }
+        if !drift_blk.is_empty() {
+            let d_toks = e.sched.ingress.estimate_tokens(drift_blk)
+            if wire_tok_acc + d_toks <= hard_budget.saturating_sub(32) {
+                wire_tok_acc += d_toks
+                z3.push(drift_blk)
+                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    role: "system"
+                    content: move drift_blk
+                    node_id: 0
+                    cache_breakpoint: false
+                    skip_kv_save: false
+                    in_ssd_tier: false
+                })
+            }
+        }
+    }
+    // v12 GraphRAG Structured Verification Claims Card (zero-duplication, surfaced on claim/status queries!):
+    if e.config.flags.graph.graphrag_drift_claims && !e.index.graph.claims.is_empty() && !q.is_empty() {
+        let ql_cl = std.text.ascii_lower_str(q)
+        let asks_claim = ql_cl.contains("claim") || ql_cl.contains("verif") || ql_cl.contains("status")
+            || ql_cl.contains("provenance") || ql_cl.contains("confirmed") || ql_cl.contains("refuted")
+        if asks_claim {
+            let cl_list = e.index.graph.query_claims(.None, .None, 6)
+            let cl_blk = ""
+            let cl_added: u64 = 0
+            for cl in cl_list {
+                if cl.status == .Superseded || cl_added >= 4 { continue }
+                let sub_l = std.text.ascii_lower_str(cl.subject)
+                if ql_cl.contains(sub_l) || ql_cl.contains("claim") || ql_cl.contains("provenance") {
+                    let st_s = match cl.status {
+                        .Confirmed => "Confirmed"
+                        .Refuted => "Refuted"
+                        .Suspected => "Suspected"
+                        .Superseded => "Superseded"
+                    }
+                    cl_blk.push("[CLAIM_${st_s} subject=${cl.subject} type=${cl.claim_type} pred=${cl.predicate} turn=${cl.updated_turn}]\n")
+                    cl_added += 1
+                }
+            }
+            if !cl_blk.is_empty() {
+                let c_toks = e.sched.ingress.estimate_tokens(cl_blk)
+                if wire_tok_acc + c_toks <= hard_budget.saturating_sub(24) {
+                    wire_tok_acc += c_toks
+                    z3.push(cl_blk)
+                    wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                        role: "system"
+                        content: move cl_blk
+                        node_id: 0
+                        cache_breakpoint: false
+                        skip_kv_save: false
+                        in_ssd_tier: false
+                    })
+                }
             }
         }
     }
@@ -3430,8 +3588,15 @@ pub fn Engine.execute_tool(
         }
         .RewindContext { target_node } => {
             try {
+                let tgt_turn = match e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(target_node)) {
+                    .Some(tn) => tn.turn_index
+                    .None => e.turn_index
+                }
                 e.ledger_c.ledger.rewind(bloodycontext.NodeId.new(target_node))?
-                bloodycontext.tools.ToolOutput.ok_json("rewind_context", "rewound to n$target_node", "{\"head\":$target_node}", 0)
+                let dropped: u64 = if e.config.flags.graph.basinkv_dual_sphere {
+                    e.index.ward_tree.rollback_to_turn(tgt_turn)
+                } else { 0 }
+                bloodycontext.tools.ToolOutput.ok_json("rewind_context", "rewound to n$target_node (purged $dropped speculative ward leaves)", "{\"head\":$target_node,\"ward_rolled_back\":$dropped}", dropped)
             } catch {
                 err => bloodycontext.tools.ToolOutput.err("rewind_context", std.text.show(err))
             }
@@ -3978,6 +4143,27 @@ pub fn Engine.execute_tool(
                 "sync_code_ripple",
                 "wired ${r.ssa_kills} code-ripple links for $target_path",
                 std.json.encode(r), r.ssa_kills
+            )
+        }
+        .DriftSearch { query, max_communities, max_depth, budget_nodes } => {
+            let res = e.index.graph.drift_search(
+                query,
+                std.num.max(max_communities, 1),
+                std.num.min(max_depth, 2),
+                std.num.max(budget_nodes, 4),
+            )
+            bloodycontext.tools.ToolOutput.ok_json(
+                "drift_search",
+                "intent=${res.intent.tag()} comms=${res.selected_communities.len()} pruned=${res.pruned_subtrees} ranked=${res.ranked_nodes.len()} tests=${res.relevance_tests_used}",
+                std.json.encode(res), res.ranked_nodes.len()
+            )
+        }
+        .QueryClaims { subject, status, limit } => {
+            let cls = e.index.graph.query_claims(subject, status, std.num.max(limit, 1))
+            bloodycontext.tools.ToolOutput.ok_json(
+                "query_claims",
+                "claims=${cls.len()}",
+                std.json.encode(cls), cls.len()
             )
         }
     }
@@ -4718,5 +4904,43 @@ test "engine v11: Lifelong Project ContextGraph (CodeRipple fusion + cross-sessi
         // QueryProjectGraph SDK tool returns linked episode & canonical entities
         let qpg = eng.execute_tool(.QueryProjectGraph { query: "dispatch failing", active_paths: ["src/gateway.rs"], top_k: 4 })
         assert qpg.ok && qpg.payload_json.contains("NONCE_LEEWAY_30S_V11")
+    }
+}
+
+test "engine v12: BasinKV Dual-Subspace WardTree + Rewind d_ring_lo, GraphRAG DRIFT, LazyGraphRAG noun phrases & Claims" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(bloodycontext.ModelSpec.basinkv_256k(), bloodycontext.EngineConfig.bloody_v12())
+        eng.set_system_prompt("BloodyContext v12 BasinKV + GraphRAG")
+        let n1 = eng.ingest(.UserMessage {
+            text: "Fix clock skew in auth gateway and connection pool exhaustion in billing worker."
+            constraints: ["Keep zero-alloc hot path"]
+            pin: true
+        })
+        let _ = eng.ingest(.ToolExecution {
+            call_id: "t_fail", tool_name: "run_tests", args_json: "{\"target\":\"auth_clock_test\"}",
+            raw_output: "FAILED auth_clock_test: clock skew exceeded 30s",
+            effects: [.TestFail { target: "auth_clock_test", signature: "CLOCK_SKEW_FAIL" }],
+            is_error: true, error_signature: .Some("CLOCK_SKEW_FAIL"), reasoning: .None
+        })
+        let _ = eng.ingest(.ToolExecution {
+            call_id: "t_pass", tool_name: "run_tests", args_json: "{\"target\":\"auth_clock_test\"}",
+            raw_output: "PASSED auth_clock_test after adding 30s leeway",
+            effects: [.TestPass { target: "auth_clock_test" }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        let cl_out = eng.execute_tool(.QueryClaims { subject: .Some("auth_clock_test"), status: .None, limit: 8 })
+        assert cl_out.ok && cl_out.payload_json.contains("Confirmed")
+
+        let n_ghost = eng.ingest(.AssistantMessage { text: "Speculative dead end branch that must be cleanly rolled back: SPECULATIVE_GHOST_V12", reasoning: .None, is_hypothesis: true })
+        assert eng.index.ward_tree.leaves.contains(n_ghost.node_id.raw)
+        let rw_out = eng.execute_tool(.RewindContext { target_node: n1.node_id.raw })
+        assert rw_out.ok && rw_out.payload_json.contains("ward_rolled_back")
+        assert !eng.index.ward_tree.leaves.contains(n_ghost.node_id.raw)
+        assert eng.index.ward_tree.leaves.contains(n1.node_id.raw)
+        let wt_ghost = eng.index.ward_tree.query("SPECULATIVE_GHOST_V12", 4, 4)
+        assert !wt_ghost.contains(n_ghost.node_id.raw)
+
+        let dr_out = eng.execute_tool(.DriftSearch { query: "How do clock skew and connection pool interact?", max_communities: 4, max_depth: 2, budget_nodes: 16 })
+        assert dr_out.ok && dr_out.payload_json.contains("relevance_tests_used")
     }
 }

@@ -2610,7 +2610,264 @@ priv fn build_w70() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 70 benchmark workloads (`W1`–`W70`) deterministically!
+// ============================================================================
+// Frontier 2026 Wave-11 Workloads (`W71`–`W74`): BasinKV Dual-Subspace SphereIndex
+// + Microsoft GraphRAG (3-Level Leiden, Dynamic Community Selection, DRIFT, LazyGraphRAG NP & Claims)
+// ============================================================================
+
+// W71: BasinKV Dual-Subspace SphereIndex on Mixed-Topic ColdB2 Blocks + Fixed 2048-Token Local GPU Hot Slab
+priv fn build_w71() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W71_BASIN_SLAB: stay close to the 2048-token BasinKV hot GPU slab"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_auth = bloodycontext.ResourceKey.file("src/auth_token.rs")
+    let edge_basin = bloodycontext.ModelSpec {
+        model_id: "basinkv-local-edge-16k"
+        nominal_window: 16_384
+        max_output_tokens: 2_048
+        effective_window: 12_288
+        pricing: bloodycontext.ProviderPricing {
+            prefill_per_mtok: 0.40
+            cache_write_per_mtok: 0.40
+            cache_read_per_mtok: 0.40
+            supports_prefix_cache: false
+            hot_slab_tokens: 2048
+        }
+        ..bloodycontext.ModelSpec.basinkv_256k()
+    }
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (BasinKV Edge 16K): Review schema migrations and auth token signing.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Leaves 0..2 in the first sealed WardTree block are database/schema noise; leaf 3 is `src/auth_token.rs`!
+    // Old v11 WardTree used leaf 0 (`db_mig_0`) as the sole centroid proxy; v12 computes true WHT mean centroid + Dual-Subspace `(r_ent, r_sem)`.
+    for i in 0..3 {
+        let p = "src/db_mig_$i.rs"
+        steps.push(read_step("w71_db_$i", p, synth_code("db_mig_$i", 1, 32), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    let auth_body = "${synth_code("auth_pad", 1, 14)}// JWT_DUAL_SPHERE_V12\npub fn verify_jwt_ed25519(sig: u64) -> bool { sig != 0 }\n"
+    steps.push(read_step("w71_auth", "src/auth_token.rs", auth_body, [k_auth.clone()], cons))
+    // Push 16 noisy distractor modules across later epochs so Block 1 seals & compacts to ColdB2 and exceeds the 2048-token hot slab!
+    for i in 0..16 {
+        if i == 0 || i == 8 {
+            steps.push(TraceStep {
+                event: .UserMessage { text: "Epoch ${i / 8 + 2}: Audit batch $i of telemetry exporters.", constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+        let p = "src/exporter_w71_$i.rs"
+        steps.push(read_step("w71_ex_$i", p, synth_code("exporter_w71_$i", 1, 28), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Verify verify_jwt_ed25519 token signing policy."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_auth], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["JWT_DUAL_SPHERE_V12", "RULE_W71_BASIN_SLAB"])
+    BenchmarkWorkload {
+        id: "W71_BasinKvDualSubspaceMixedBlock", name: "W71: BasinKV Dual-Subspace SphereIndex & 2048-Token Hot Slab",
+        system_prompt: "You use BasinKV Dual-Subspace SphereIndex and fixed 2048-token hot-slab budgeting.",
+        model: move edge_basin, steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W72: Microsoft GraphRAG 3-Level Leiden + Dynamic Community Selection + Zero-LLM DRIFT Search (4K SLM)
+priv fn build_w72() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W72_DRIFT_BRIDGE: link cross-subsystem decisions without UI distractor bloat"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 1: Design Auth token expiry in src/auth_jwt.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: Auth subsystem enforces JWT_REVOCATION_EPOCH_V12 on token expiry in src/auth_jwt.rs. Checklist: check revocation epoch watermark, bound token lifetime to 900s, reject stale signing keys, audit clock drift margins, and emit revocation telemetry metrics for edge validators."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 2: Design Billing connection pool in src/billing_pool.rs.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: Billing subsystem enforces STRIPE_POOL_LEASE_V12 on connection pool leases in src/billing_pool.rs. Checklist: cap idle socket leases at 45s, drain aborted checkout transactions, bind idempotency keys per tenant, and monitor queue saturation backpressure."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Push 2 noisy UI chart epochs (~3,400 live tokens on 4K SLM!) so earlier Auth & Billing decisions are evicted!
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 3: Audit dashboard chart components batch A.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..5 {
+        let p = "src/ui_chart_w72_$i.rs"
+        steps.push(read_step("w72_u_$i", p, synth_code("ui_chart_w72_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        let rev = "UI chart audit $i: verified SVG axis ticks, responsive grid breakpoints, legend wrapping, dark-mode contrast ratios, tooltip pointer offsets, and canvas resize debouncing for chart_$i.\n"
+        steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 4: Audit dashboard chart components batch B.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 5..10 {
+        let p = "src/ui_chart_w72_$i.rs"
+        steps.push(read_step("w72_u_$i", p, synth_code("ui_chart_w72_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        let rev = "UI chart audit $i: validated color palette tokens, accessibility aria-labels, keyboard focus rings, font kerning metrics, and mobile viewport overflow guards for panel_$i.\n"
+        steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+    }
+    // Cross-subsystem interaction question (NOT a generic "overview"!) — DRIFT prunes UI noise & bridges Auth + Billing!
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "How do our auth and billing subsystem policies interact across the system?"
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["JWT_REVOCATION_EPOCH_V12", "STRIPE_POOL_LEASE_V12", "RULE_W72_DRIFT_BRIDGE"])
+    BenchmarkWorkload {
+        id: "W72_GraphRagDriftCrossSubsystem", name: "W72: GraphRAG Dynamic Community Selection & Zero-LLM DRIFT Search (4K SLM)",
+        system_prompt: "You use hierarchical Leiden Dynamic Community Selection and DRIFT search to bridge subsystems.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W73: LazyGraphRAG Multi-Word Technical Noun-Phrase Co-Occurrence Bridge (4K Edge SLM)
+priv fn build_w73() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W73_NP_BRIDGE: preserve multi-word technical phrase links across epochs"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_val = bloodycontext.ResourceKey.file("src/validator_notes.rs")
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 1: Record edge validator stability notes.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Node A (`src/validator_notes.rs`) & Node B share ONLY the lowercase space-separated technical noun phrase `"clock skew"`!
+    // No shared file path, no shared CamelCase, no shared snake_case!
+    let val_doc = "${synth_code("validator_pad", 1, 16)}// Edge validators mitigate clock skew using CLOCK_SKEW_FIX_V12 monotonic drift clamping across regional replicas.\npub fn clamp_drift_ms(delta: u64) -> u64 { delta }\n"
+    steps.push(read_step("w73_val", "src/validator_notes.rs", val_doc, [k_val], cons))
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Bridge finding: severe clock skew directly trips the rate limiter threshold during regional failover bursts. Note: burst quotas reset unevenly whenever replica clocks diverge past the sliding window boundary."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Push 10 noisy distractor files + assistant reviews across 2 epochs so 4K SLM offloads `src/validator_notes.rs`!
+    for i in 0..10 {
+        if i == 0 || i == 5 {
+            steps.push(TraceStep {
+                event: .UserMessage { text: "Epoch ${i / 5 + 2}: Inspect static marketing copy batch $i.", constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+        let p = "src/copy_w73_$i.rs"
+        steps.push(read_step("w73_c_$i", p, synth_code("copy_w73_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        let rev = "Copy audit $i: checked hero typography, landing CTA spacing, pricing badge wording, testimonial quotes, and footer alignment for page_$i.\n"
+        steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+    }
+    // Query ONLY mentions `"rate limiter"` + `"failover"` — NEVER mentions `"clock skew"` or `validator_notes`!
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "How does the rate limiter relate to regional failover bursts?"
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CLOCK_SKEW_FIX_V12", "RULE_W73_NP_BRIDGE"])
+    BenchmarkWorkload {
+        id: "W73_LazyGraphRagNounPhraseBridge", name: "W73: LazyGraphRAG Noun-Phrase Co-Occurrence Multi-Hop Bridge (4K SLM)",
+        system_prompt: "You discover multi-hop bridges via zero-LLM technical noun-phrase co-occurrence.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W74: GraphRAG Structured Verification Claims (`Refuted` -> `Confirmed`) + BasinKV Rollback/Fold Guard (8K SLM)
+priv fn build_w74() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W74_CLAIM_PROVENANCE: report confirmed test provenance with zero dead-branch leakage"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_nonce = bloodycontext.ResourceKey.file("src/nonce_guard.rs")
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (8K SLM): Fix replay failure in auth_suite and src/nonce_guard.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w74_fail", tool_name: "run_test", args_json: "{\"target\":\"auth_suite\"}",
+            raw_output: "FAILED auth_suite: ERR_NONCE_REPLAY_V12 duplicate nonce accepted",
+            effects: [.TestFail { target: "auth_suite", signature: "ERR_NONCE_REPLAY_V12" }],
+            is_error: true, error_signature: .Some("ERR_NONCE_REPLAY_V12"), reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Speculative dead-end subtask folded away — BasinKV WardTree purges its leaves so it never leaks back!
+    steps.push(TraceStep {
+        event: .BeginSubtask { subtask_id: "spec_bad_branch", goal: "Test speculative nonce cache bypass" }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step(
+        "w74_bad", "src/speculative_bad_patch.rs",
+        "// SPECULATIVE_DEAD_BRANCH_LEAK\npub fn unsafe_bypass_nonce() -> bool { true }\n",
+        [bloodycontext.ResourceKey.file("src/speculative_bad_patch.rs")], cons
+    ))
+    steps.push(TraceStep {
+        event: .FinishSubtask {
+            subtask_id: "spec_bad_branch",
+            outcome: "Abandoned speculative bypass; switching to bounded sliding window in src/nonce_guard.rs.",
+            keep_resources: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(write_step(
+        "w74_fix", "src/nonce_guard.rs",
+        "// NONCE_WINDOW_VERIFIED_V12\npub fn accept_nonce(ts: u64, floor: u64) -> bool { ts >= floor }\n",
+        [k_nonce.clone()], cons
+    ))
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w74_pass", tool_name: "run_test", args_json: "{\"target\":\"auth_suite\"}",
+            raw_output: "test auth_suite ... ok",
+            effects: [.TestPass { target: "auth_suite" }],
+            is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..8 {
+        let p = "src/noise_w74_$i.rs"
+        steps.push(read_step("w74_n_$i", p, synth_code("noise_w74_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Report the verified claim status for auth_suite and confirm src/nonce_guard.rs fix."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_nonce], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CLAIM_Confirmed", "NONCE_WINDOW_VERIFIED_V12", "RULE_W74_CLAIM_PROVENANCE"])
+    forbidden.insert(steps.len() - 1, ["SPECULATIVE_DEAD_BRANCH_LEAK"])
+    BenchmarkWorkload {
+        id: "W74_GraphRagClaimsAndRollbackGuard", name: "W74: GraphRAG Verification Claims & BasinKV Rollback Guard (8K SLM)",
+        system_prompt: "You track structured verification claims and purge abandoned branch leaves cleanly.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+/// Generates ALL 74 benchmark workloads (`W1`–`W74`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -2693,5 +2950,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w68(),
         build_w69(),
         build_w70(),
+        // Frontier 2026 Wave-11 Workloads (W71-W74: BloodyContext v12 — BasinKV Dual-Subspace SphereIndex, GraphRAG Dynamic Communities, DRIFT, LazyGraphRAG NP & Claims):
+        build_w71(),
+        build_w72(),
+        build_w73(),
+        build_w74(),
     ]
 }

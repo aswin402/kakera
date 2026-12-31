@@ -41,7 +41,7 @@ pub fn McpServer.new(config: McpConfig) -> McpServer {
     }
 }
 
-/// Complete catalog of all 64 MCP tools (suffixes appended to `config.tool_prefix`).
+/// Complete catalog of all 66 MCP tools (suffixes appended to `config.tool_prefix`).
 pub fn mcp_tool_specs() -> Vec<(str, str)> {
     [
         ("fetch_artifact", "Losslessly fetch full or line-ranged artifact content by 64-hex SHA-256 hash"),
@@ -97,6 +97,8 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("recall_memory_bank", "Recall top-K cross-session fix recipes, decisions, facts, and observations with SE concept expansion"),
         ("query_project_graph", "Query the cross-session Project ContextGraph (multi-hop linked episodes, CodeRipple & SharedEntity edges, canonical entities)"),
         ("fuse_code_ripple", "Incrementally refresh the cached static CodeGraph for a file/symbol and fuse 1-hop callers & covering tests into ContextGraph + MemoryBank"),
+        ("drift_search", "Zero-LLM GraphRAG DRIFT Search: top-down Dynamic Community Selection primer -> deterministic bridge follow-ups -> budgeted local MAGMA/PathRAG traversal"),
+        ("query_claims", "Query structured GraphRAG verification Claims/Covariates (Confirmed, Refuted, Suspected, Superseded) linked to Merkle evidence"),
         ("begin_subtask", "Open a scoped sub-trajectory Context-Folding frame (isolates messy exploration from outer KV prefix)"),
         ("finish_subtask", "Atomically fold a completed subtask into one dense Observation block while preserving kept artifacts"),
         ("read_slice", "O(match) symlink-safe confined file read returning only target line range or exact symbol body"),
@@ -502,6 +504,23 @@ priv fn dispatch_mcp_tool(
             query: json_get_str(args, "query", "")
             active_paths: json_get_str_list(args, "active_paths")
             top_k: json_get_u64(args, "top_k", 5)
+        })
+        "drift_search" => eng.execute_tool(.DriftSearch {
+            query: json_get_str(args, "query", "")
+            max_communities: json_get_u64(args, "max_communities", 4)
+            max_depth: json_get_u64(args, "max_depth", 2)
+            budget_nodes: json_get_u64(args, "budget_nodes", 24)
+        })
+        "query_claims" => eng.execute_tool(.QueryClaims {
+            subject: match args.get_view("subject") {
+                .Some(v) => match v.as_str_view() { .Some(s) => .Some(s.to_owned()), .None => .None }
+                .None => .None
+            }
+            status: match args.get_view("status") {
+                .Some(v) => match v.as_str_view() { .Some(s) => .Some(s.to_owned()), .None => .None }
+                .None => .None
+            }
+            limit: json_get_u64(args, "limit", 32)
         })
         "fuse_code_ripple" => {
             let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
@@ -1029,6 +1048,18 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_prop(mut wp, "max_hops", "integer", "Maximum reverse-dependency hops (1..=3)")
                 reqs.push("path")
             }
+            "drift_search" => {
+                write_schema_prop(mut wp, "query", "string", "Cross-subsystem or exploratory query for zero-LLM DRIFT Search")
+                write_schema_prop(mut wp, "max_communities", "integer", "Maximum dynamically selected communities (default 4)")
+                write_schema_prop(mut wp, "max_depth", "integer", "Hierarchical Leiden drill-down depth (0..=2)")
+                write_schema_prop(mut wp, "budget_nodes", "integer", "LazyGraphRAG relevance-test budget cap (default 24)")
+                reqs.push("query")
+            }
+            "query_claims" => {
+                write_schema_prop(mut wp, "subject", "string", "Optional subject/file/symbol substring filter")
+                write_schema_prop(mut wp, "status", "string", "Optional status filter (confirmed|refuted|suspected|superseded|all)")
+                write_schema_prop(mut wp, "limit", "integer", "Maximum claims to return")
+            }
             "load_okf_dir" | "load_dox_dir" => {
                 write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
                 reqs.push("dir")
@@ -1091,7 +1122,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.1.0")
+                        ws.key("version"); ws.str("0.1.1")
                     }
                 }
             }
@@ -1200,14 +1231,14 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 64 tools, multi-tenant namespace isolation, ContextGraph v11 Project Graph & CodeRipple tools" {
+test "mcp: 66 tools, multi-tenant namespace isolation, ContextGraph v12 BasinKV/DRIFT/Claims & CodeRipple tools" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
         let srv = McpServer.new(McpConfig.default())
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
-        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.0")
+        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.1")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        assert list_r is .Some(s) && s.contains("bloodycontext_query_project_graph") && s.contains("bloodycontext_fuse_code_ripple") && s.contains("bloodycontext_impact_ripple") && mcp_tool_specs().len() == 64
+        assert list_r is .Some(s) && s.contains("bloodycontext_drift_search") && s.contains("bloodycontext_query_claims") && s.contains("bloodycontext_query_project_graph") && mcp_tool_specs().len() == 66
 
         // Ingest real turn into namespace "alpha" using alias `text` (not only `content`), verify namespace "beta" is cleanly isolated!
         let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation","pin":true}}}"#)

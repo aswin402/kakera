@@ -901,6 +901,7 @@ pub struct ProviderPricing {
     pub ssd_cache_read_per_mtok: f64 = 0.0
     pub shared_kv_layers: u64 = 1
     pub shared_kv_chunk_tokens: u64 = 0
+    pub hot_slab_tokens: u64 = 0
 }
 
 pub fn ProviderPricing.anthropic_sonnet() -> ProviderPricing {
@@ -1120,6 +1121,7 @@ pub fn ProviderPricing.basinkv_local() -> ProviderPricing {
         cache_block_tokens: 16
         min_cache_prefix_tokens: 64
         cache_ttl_secs: 7200
+        hot_slab_tokens: 2048
     }
 }
 
@@ -1209,6 +1211,12 @@ pub fn ProviderPricing.turn_input_cost(p: ProviderPricing, shared_toks: u64, unc
         let c_hist = p.c_cache() / p.shared_kv_layers.to_f64()
         full_layer_shared.to_f64() * p.c_cache()
             + last_layer_shared.to_f64() * c_hist
+            + uncached_toks.to_f64() * p.c_write()
+    } else if p.hot_slab_tokens > 0 {
+        let hot_shared = std.num.min(shared_toks, p.hot_slab_tokens)
+        let host_overflow = shared_toks.saturating_sub(hot_shared)
+        hot_shared.to_f64() * p.c_cache()
+            + host_overflow.to_f64() * (p.c_cache() * 2.5)
             + uncached_toks.to_f64() * p.c_write()
     } else {
         shared_toks.to_f64() * p.c_cache() + uncached_toks.to_f64() * p.c_write()

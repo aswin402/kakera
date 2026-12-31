@@ -70,6 +70,13 @@ pub fn turn_input_cost(
             + last_layer_sh.to_f64() * hist_rate
             + uncached_toks.to_f64() * pricing.cache_write_per_mtok) / m
     }
+    if pricing.hot_slab_tokens > 0 {
+        let hot_sh = std.num.min(shared_hbm_toks, pricing.hot_slab_tokens)
+        let host_ov = shared_hbm_toks.saturating_sub(hot_sh)
+        return (hot_sh.to_f64() * pricing.cache_read_per_mtok
+            + host_ov.to_f64() * (pricing.cache_read_per_mtok * 2.5)
+            + uncached_toks.to_f64() * pricing.cache_write_per_mtok) / m
+    }
     (shared_hbm_toks.to_f64() * pricing.cache_read_per_mtok
         + uncached_toks.to_f64() * pricing.cache_write_per_mtok) / m
 }
