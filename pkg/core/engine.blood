@@ -32,6 +32,7 @@ pub struct GovernanceCoordinator {
     pub trust: bloodycontext.governance.TrustLattice
     pub decisions: bloodycontext.governance.DecisionLedger
     pub memory_bank: bloodycontext.governance.MemoryBank
+    pub concepts: bloodycontext.governance.ConceptGraph
     pub ttsr: bloodycontext.adapters.TtsrEngine
     pub subagents: bloodycontext.adapters.SubagentCoordinator
     pub profile: bloodycontext.adapters.DualTimescaleProfile
@@ -198,6 +199,7 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
             trust: bloodycontext.governance.TrustLattice.new()
             decisions: bloodycontext.governance.DecisionLedger.new()
             memory_bank: bloodycontext.governance.MemoryBank.new()
+            concepts: bloodycontext.governance.ConceptGraph.new()
             ttsr: bloodycontext.adapters.TtsrEngine.new()
             subagents: bloodycontext.adapters.SubagentCoordinator.new()
             profile: bloodycontext.adapters.DualTimescaleProfile.new()
@@ -1442,11 +1444,25 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     bounded_prefix_str(obs_txt, 220), "diff_impact", di_ents, di_nodes, turn, 0.90
                 )
             }
+            if e.config.flags.graph.concept_graph_and_arch_metrics {
+                let _ = e.gov.concepts.mark_stale_for_files(modified_paths, "diff_impact")
+            }
             e.graph_dirty = true
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: toks,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
                 fault_detected: false, ssa_kills: links_wired, loop_verdict: .Healthy
+            }
+        }
+        .ConceptUpserted { concept_id, kind, parent_id, summary, why, file_refs, links } => {
+            if e.config.flags.graph.concept_graph_and_arch_metrics {
+                let _ = e.gov.concepts.upsert_concept(concept_id, kind, parent_id, summary, why, file_refs, links, turn)
+            }
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
             }
         }
         .ForgetSemantic { query, reason, dry_run } => {
@@ -1848,6 +1864,9 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                         e.sched.survival.observe(disp, turn)
                         if key is .File { path, .. } {
                             e.index.repo_map.upsert_file(path, raw_output)
+                            if e.config.flags.graph.concept_graph_and_arch_metrics {
+                                let _ = e.gov.concepts.mark_stale_for_files([path.clone()], "file_write")
+                            }
                             if e.config.flags.governance.dox_monotonic_drift {
                                 let p_parts = path.trim().replace("\\", "/").split("/")
                                 if !p_parts.is_empty() && bloodycontext.governance.is_dox_filename(p_parts[p_parts.len() - 1]) {
@@ -3541,6 +3560,53 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
         }
     }
+    // v15 Hierarchical Project ConceptGraph Card (`understand`, `why` rationale, automatic `file_refs`
+    // stale-drift alerts, and unresolved branch-merge conflict surfacing — strictly zero-duplication!):
+    if e.config.flags.graph.concept_graph_and_arch_metrics && !e.gov.concepts.nodes.is_empty() && !q.is_empty() {
+        let und = e.gov.concepts.understand(q, 3)
+        let cg_blk = ""
+        let cg_added: u64 = 0
+        for hit in und.hits {
+            if cg_added >= 2 { break }
+            if hit.score < 0.40 { continue }
+            let already_in = for wm in wire_msgs {
+                if !hit.concept.summary.is_empty() && wm.content.contains(hit.concept.summary) { break true }
+            } else { false }
+            if already_in && !hit.concept.stale_needs_review { continue }
+            let tag = if hit.concept.stale_needs_review { "CONCEPT_STALE_DRIFT" } else { "CONCEPT" }
+            let p_tag = match hit.concept.parent_id {
+                .Some(pid) => " parent=$pid"
+                .None => " root=true"
+            }
+            let st_tag = if hit.concept.stale_needs_review { " stale=${hit.concept.stale_reason}" } else { "" }
+            let why_s = if hit.concept.why.is_empty() { "" } else { " | WHY: ${hit.concept.why}" }
+            cg_blk.push("[$tag id=${hit.concept.id} kind=${hit.concept.kind}$p_tag$st_tag] ${hit.concept.summary}$why_s\n")
+            cg_added += 1
+        }
+        let ql_cf = std.text.ascii_lower_str(q)
+        if !e.gov.concepts.conflicts.is_empty() && (ql_cf.contains("conflict") || ql_cf.contains("merge") || ql_cf.contains("branch") || ql_cf.contains("concept")) {
+            let cf_lim = std.num.min(e.gov.concepts.conflicts.len(), 2)
+            for ci in 0..cf_lim {
+                let cf = e.gov.concepts.conflicts[ci]
+                cg_blk.push("[CONCEPT_CONFLICT group=${cf.merge_group_id} id=${cf.canonical_id}] left='${cf.left_summary}' vs right='${cf.right_summary}'\n")
+            }
+        }
+        if !cg_blk.is_empty() {
+            let c_toks = e.sched.ingress.estimate_tokens(cg_blk)
+            if wire_tok_acc + c_toks <= hard_budget.saturating_sub(32) {
+                wire_tok_acc += c_toks
+                z3.push(cg_blk)
+                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    role: "system"
+                    content: move cg_blk
+                    node_id: 0
+                    cache_breakpoint: false
+                    skip_kv_save: false
+                    in_ssd_tier: false
+                })
+            }
+        }
+    }
     // v14 HyperGraphRAG Joint N-ary Fact Card (strict Zero-Duplication Backstop!):
     // Surfaces multi-entity joint hyperedges (`matched_entities >= 2`) ONLY when none of their source nodes
     // survived full L3/L2 selection under tight 4K/8K SLM pressure!
@@ -3813,7 +3879,7 @@ pub fn Engine.forget_semantic(
         e.index.bm25.scrub_matching(needle)
         mut_lessons = e.analysis.ssa.scrub_matching(needle)
         mut_decisions = e.gov.decisions.redact_matching_decisions(needle)
-        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle) + e.index.graph.purge_matching_hyperedges(needle) + e.gov.memory_bank.redact_matching(needle)
+        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle) + e.index.graph.purge_matching_hyperedges(needle) + e.gov.memory_bank.redact_matching(needle) + e.gov.concepts.scrub_matching(needle)
         mut_asks = e.gov.guard.scrub_matching(needle) + e.gov.profile.scrub_matching(needle)
         e.sched.lookahead.scrub_matching(needle)
     }
@@ -4567,6 +4633,49 @@ pub fn Engine.execute_tool(
                 "hits=${res.hits.len()} entity_path=${res.entity_path_hits} fact_path=${res.fact_path_hits}",
                 std.json.encode(res), res.hits.len()
             )
+        }
+        .UpsertConcept { concept_id, kind, parent_id, summary, why, file_refs, links } => {
+            let cn = e.gov.concepts.upsert_concept(concept_id, kind, parent_id, summary, why, file_refs, links, e.turn_index)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "upsert_concept",
+                "upserted concept '${cn.id}' (${cn.kind})",
+                std.json.encode(cn), 1
+            )
+        }
+        .UnderstandConcepts { query, list_roots_only, top_k } => {
+            if list_roots_only {
+                let roots = e.gov.concepts.list_roots()
+                bloodycontext.tools.ToolOutput.ok_json(
+                    "understand_concepts",
+                    "roots=${roots.len()} total=${e.gov.concepts.nodes.len()}",
+                    std.json.encode(roots), roots.len()
+                )
+            } else {
+                let rep = e.gov.concepts.understand(query, std.num.max(top_k, 1))
+                bloodycontext.tools.ToolOutput.ok_json(
+                    "understand_concepts",
+                    "hits=${rep.hits.len()} stale=${rep.stale_count} conflicts=${rep.unresolved_conflicts}",
+                    std.json.encode(rep), rep.hits.len()
+                )
+            }
+        }
+        .ListConceptConflicts => {
+            let cs = e.gov.concepts.list_conflicts()
+            bloodycontext.tools.ToolOutput.ok_json(
+                "list_conflicts",
+                "conflicts=${cs.len()}",
+                std.json.encode(cs), cs.len()
+            )
+        }
+        .ResolveConceptConflict { merge_group_id, summary, why, file_refs, reason } => {
+            match e.gov.concepts.resolve_conflict(merge_group_id, summary, why, file_refs, reason, e.turn_index) {
+                .Some(cn) => bloodycontext.tools.ToolOutput.ok_json(
+                    "resolve_conflict",
+                    "resolved '${cn.id}' (remaining conflicts=${e.gov.concepts.conflicts.len()})",
+                    std.json.encode(cn), 1
+                )
+                .None => bloodycontext.tools.ToolOutput.err("resolve_conflict", "unknown merge_group_id '$merge_group_id'")
+            }
         }
     }
 }
@@ -5417,5 +5526,51 @@ test "engine v14: HyperGraphRAG n-ary hyperedges, dual-path retrieval & surgical
         let ah = eng.execute_tool(.AuditGraphHealth)
         assert ah.ok && ah.payload_json.contains("\"healthy\":true") && ah.payload_json.contains("\"orphaned_hyperedges\":0")
         let _ = n_spec
+    }
+}
+
+test "engine v15: ConceptGraph understand, automatic file_refs drift detection & two-way merge conflict resolution" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v15())
+        eng.set_system_prompt("BloodyContext v15 ConceptGraph")
+        let up1 = eng.execute_tool(.UpsertConcept {
+            concept_id: "auth_core"
+            kind: "module"
+            parent_id: .None
+            summary: "Ed25519 stateless verifier"
+            why: "Zero-DB constant-time edge token validation"
+            file_refs: ["src/auth/token.rs"]
+            links: []
+        })
+        assert up1.ok && up1.payload_json.contains("auth_core")
+        let roots = eng.execute_tool(.UnderstandConcepts { query: "", list_roots_only: true, top_k: 4 })
+        assert roots.ok && roots.payload_json.contains("auth_core")
+
+        // Editing `src/auth/token.rs` automatically triggers Concept Drift (`stale_needs_review=true`)!
+        let _ = eng.ingest(.ToolExecution {
+            call_id: "w_tok", tool_name: "edit_file", args_json: "{\"path\":\"src/auth/token.rs\"}",
+            raw_output: "pub fn verify(tok: u64) -> bool { tok > 10 }\n",
+            effects: [.Write { key: bloodycontext.ResourceKey.file("src/auth/token.rs"), content_hash: bloodycontext.ledger.hash_str("v2") }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        let und = eng.execute_tool(.UnderstandConcepts { query: "Why does src/auth/token.rs use Ed25519?", list_roots_only: false, top_k: 4 })
+        assert und.ok && und.payload_json.contains("\"stale_needs_review\":true") && und.payload_json.contains("constant-time")
+
+        // Merge conflicting branch ConceptGraph -> list_conflicts -> resolve_conflict cleanly!
+        let other = bloodycontext.governance.ConceptGraph.new()
+        let _ = other.upsert_concept("auth_core", "module", .None, "Paseto v4 verifier", "Branch B experimental switch", ["src/auth/token.rs"], [], 2)
+        let mrep = eng.gov.concepts.merge_with(other)
+        assert mrep.conflicts_created == 1
+        let lc = eng.execute_tool(.ListConceptConflicts)
+        assert lc.ok && lc.payload_json.contains("mg_auth_core")
+        let rc = eng.execute_tool(.ResolveConceptConflict {
+            merge_group_id: "mg_auth_core"
+            summary: "Ed25519 stateless verifier (Paseto rejected)"
+            why: "Retained Ed25519 per production compatibility"
+            file_refs: ["src/auth/token.rs"]
+            reason: "verified_against_main"
+        })
+        assert rc.ok && rc.payload_json.contains("verified_against_main")
+        assert eng.gov.concepts.list_conflicts().is_empty()
     }
 }

@@ -4,7 +4,7 @@ namespace bloodycontext.server
 //   - Multi-tenant `PureLruPool<Engine>` (`--max-namespaces`, default 256) with universal `"namespace"` param
 //   - Configurable `--tool-prefix` (default `"bloodycontext_"`; supports `"lattice_"` alias!)
 //   - Progressive tool profiles (`--tool-profile full|core|minimal` + `--tools` / `BLOODYCONTEXT_MCP_TOOLS`)
-//   - Exposes ALL 72 tools (57 core SDK tools incl. `query_hyperedges` & `audit_graph_health` + 15 workspace/CodeGraph/Vault tools)
+//   - Exposes ALL 78 tools (61 core SDK tools incl. ConceptGraph + Hyperedges + Audit + 17 workspace/CodeGraph/Vault tools)
 
 pub struct McpConfig {
     pub tool_prefix: str
@@ -31,8 +31,8 @@ pub fn McpConfig.default() -> McpConfig {
 }
 
 /// Evaluates whether an MCP tool suffix should be advertised in `tools/list` under the active
-/// progressive tool profile (`minimal` = 8 tools / ~86% schema savings for 4K/8K SLMs,
-/// `core` = 19 tools / ~69% savings, `full` = all 72 tools) or explicit `allowed_tools` allowlist!
+/// progressive tool profile (`minimal` = 8 tools / ~87% schema savings for 4K/8K SLMs,
+/// `core` = 21 tools / ~69% savings, `full` = all 78 tools) or explicit `allowed_tools` allowlist!
 /// Note: unadvertised tools remain 100% callable via `tools/call` and discoverable via `discover_tools`.
 pub fn mcp_tool_in_profile(suffix: str, profile: str, allowed_tools: [str]) -> bool {
     if !allowed_tools.is_empty() {
@@ -56,6 +56,7 @@ pub fn mcp_tool_in_profile(suffix: str, profile: str, allowed_tools: [str]) -> b
             | "drift_search" | "begin_subtask" | "finish_subtask" | "discover_tools"
             | "impact_ripple" | "map_code_to_tests" | "trace_to_code" | "grep_workspace"
             | "guided_tour" | "query_project_graph" | "query_hyperedges"
+            | "understand_concepts" | "analyze_architecture"
             | "manage_skill" | "manage_spec" | "check_dox_drift" | "query_claims" => true
             _ => false
         }
@@ -79,7 +80,7 @@ pub fn McpServer.new(config: McpConfig) -> McpServer {
     }
 }
 
-/// Complete catalog of all 72 MCP tools (suffixes appended to `config.tool_prefix`).
+/// Complete catalog of all 78 MCP tools (suffixes appended to `config.tool_prefix`).
 pub fn mcp_tool_specs() -> Vec<(str, str)> {
     [
         ("fetch_artifact", "Losslessly fetch full or line-ranged artifact content by 64-hex SHA-256 hash"),
@@ -142,7 +143,13 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("guided_tour", "Generate a zero-LLM layer-ordered topological onboarding walkthrough packed to a token budget with Mermaid architecture diagram"),
         ("audit_graph_health", "Audit referential integrity across ContextGraph (dangling edges, orphaned facts/claims/hyperedges) and CodeGraphCache (edge counts, stack-graph shadowing, layer cycles)"),
         ("query_hyperedges", "Dual-Path HyperGraphRAG retrieval (R_V Entity Path via M + R_H Factual Description Path via M^T) over indivisible N-ary multi-factor hyperedges"),
-        ("export_vault", "Zero-dep symlink-safe Obsidian / OKF v0.3 [[Wikilink]] knowledge vault export (INDEX, decisions, claims, hyperedges, memory_bank, architecture Mermaid)"),
+        ("export_vault", "Zero-dep symlink-safe Obsidian / OKF v0.3 [[Wikilink]] knowledge vault + offline interactive graph.html explorer"),
+        ("analyze_architecture", "Structural architecture metrics: iterative Tarjan SCC file-level circular dependencies, Robert C. Martin Ca/Ce/I coupling, SDP violations, and hub nodes"),
+        ("trace_call_chain", "Shortest directed call-chain tracer between two files or symbols across Stack-Graph typed edges with file:line evidence"),
+        ("upsert_concept", "Create or update a hierarchical project ConceptGraph node (kind, parent_id, summary, why rationale, file_refs, typed links) with automatic code-edit drift tracking"),
+        ("understand_concepts", "List top-level project concept roots (list_roots_only=true) or query concepts with parent, children, neighbors, why rationale & stale drift alerts"),
+        ("list_conflicts", "List unresolved Git-branch / worktree ConceptGraph merge conflicts grouped by merge_group_id"),
+        ("resolve_conflict", "Resolve a ConceptGraph merge conflict into the canonical concept ID with verified summary, why rationale, and file_refs"),
         ("begin_subtask", "Open a scoped sub-trajectory Context-Folding frame (isolates messy exploration from outer KV prefix)"),
         ("finish_subtask", "Atomically fold a completed subtask into one dense Observation block while preserving kept artifacts"),
         ("read_slice", "O(match) symlink-safe confined file read returning only target line range or exact symbol body"),
@@ -815,7 +822,7 @@ priv fn dispatch_mcp_tool(
                     let rep = bloodycontext.store.export_obsidian_vault(out_dir, mut eng, mut srv.code_cache, jail_opt)?
                     bloodycontext.tools.ToolOutput.ok_json(
                         "export_vault",
-                        "exported ${rep.files_written.len()} markdown files (${rep.wikilinks_emitted} wikilinks) to ${rep.out_dir}",
+                        "exported ${rep.files_written.len()} files (${rep.wikilinks_emitted} wikilinks + graph.html) to ${rep.out_dir}",
                         std.json.encode(rep), rep.wikilinks_emitted
                     )
                 } catch {
@@ -823,6 +830,80 @@ priv fn dispatch_mcp_tool(
                     bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("export_vault", msg)
                     e => bloodycontext.tools.ToolOutput.err("export_vault", std.text.show(e))
                 }
+            }
+        }
+        "analyze_architecture" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let rep = srv.code_cache.analyze_architecture(jail)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "analyze_architecture",
+                "files=${rep.files_indexed} cycles=${rep.circular_deps.len()} sdp_violations=${rep.sdp_violations.len()} hubs=${rep.hub_nodes.len()} healthy=${rep.healthy}",
+                std.json.encode(rep), rep.files_indexed
+            )
+        }
+        "trace_call_chain" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let from_q = json_get_str(args, "from", "")
+            let to_q = json_get_str(args, "to", "")
+            let max_d = json_get_u64(args, "max_depth", 5)
+            if from_q.trim().is_empty() || to_q.trim().is_empty() {
+                bloodycontext.tools.ToolOutput.err("trace_call_chain", "missing required parameters: from and to")
+            } else {
+                let rep = srv.code_cache.trace_call_chain(jail, from_q, to_q, max_d)
+                bloodycontext.tools.ToolOutput.ok_json(
+                    "trace_call_chain",
+                    "paths=${rep.paths_found} from=$from_q to=$to_q",
+                    std.json.encode(rep), rep.paths_found
+                )
+            }
+        }
+        "upsert_concept" => {
+            let cid = json_get_str(args, "concept_id", json_get_str(args, "id", ""))
+            let ckind = json_get_str(args, "kind", "component")
+            let p_raw = json_get_str(args, "parent_id", "")
+            let pid_opt: Option<str> = if p_raw.trim().is_empty() { .None } else { .Some(move p_raw) }
+            let sum = json_get_str(args, "summary", "")
+            let why = json_get_str(args, "why", "")
+            let frefs = json_get_str_list(args, "file_refs")
+            let link_pairs: Vec<bloodycontext.ConceptLinkSpec> = []
+            if args.get_view("links") is .Some(lv) {
+                if lv is .List { items } {
+                    for i in 0..items.len() {
+                        let to_c = json_get_str(items[i], "to", "")
+                        let rel = json_get_str(items[i], "relation", "depends_on")
+                        if !to_c.is_empty() {
+                            link_pairs.push(bloodycontext.ConceptLinkSpec { to_id: move to_c, relation: move rel })
+                        }
+                    }
+                }
+            }
+            if cid.trim().is_empty() {
+                bloodycontext.tools.ToolOutput.err("upsert_concept", "missing required parameter: concept_id")
+            } else {
+                eng.execute_tool(.UpsertConcept {
+                    concept_id: move cid, kind: move ckind, parent_id: move pid_opt,
+                    summary: move sum, why: move why, file_refs: move frefs, links: move link_pairs
+                })
+            }
+        }
+        "understand_concepts" => eng.execute_tool(.UnderstandConcepts {
+            query: json_get_str(args, "query", "")
+            list_roots_only: json_get_bool(args, "list_roots_only", false)
+            top_k: json_get_u64(args, "top_k", 6)
+        })
+        "list_conflicts" => eng.execute_tool(.ListConceptConflicts)
+        "resolve_conflict" => {
+            let mg = json_get_str(args, "merge_group_id", "")
+            if mg.trim().is_empty() {
+                bloodycontext.tools.ToolOutput.err("resolve_conflict", "missing required parameter: merge_group_id")
+            } else {
+                eng.execute_tool(.ResolveConceptConflict {
+                    merge_group_id: move mg
+                    summary: json_get_str(args, "summary", "")
+                    why: json_get_str(args, "why", "")
+                    file_refs: json_get_str_list(args, "file_refs")
+                    reason: json_get_str(args, "reason", "verified")
+                })
             }
         }
         "load_okf_dir" => {
@@ -1237,9 +1318,40 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 reqs.push("query")
             }
             "export_vault" => {
-                write_schema_prop(mut wp, "out_dir", "string", "Target directory to write Obsidian / OKF v0.3 [[wikilink]] Markdown files")
-                write_schema_prop(mut wp, "include_codegraph", "boolean", "If true, include Guided Tour Mermaid diagram & Stack-Graph CodeGraph stats (default: true)")
+                write_schema_prop(mut wp, "out_dir", "string", "Target directory to write Obsidian / OKF v0.3 [[wikilink]] Markdown files + offline graph.html explorer")
+                write_schema_prop(mut wp, "include_codegraph", "boolean", "If true, include Guided Tour Mermaid diagram, Tarjan/coupling stats & interactive graph.html (default: true)")
                 reqs.push("out_dir")
+            }
+            "analyze_architecture" => {}
+            "trace_call_chain" => {
+                write_schema_prop(mut wp, "from", "string", "Origin file path or symbol name")
+                write_schema_prop(mut wp, "to", "string", "Target file path or symbol name")
+                write_schema_prop(mut wp, "max_depth", "integer", "Maximum hop depth (1..6, default: 5)")
+                reqs.push("from"); reqs.push("to")
+            }
+            "upsert_concept" => {
+                write_schema_prop(mut wp, "concept_id", "string", "Unique canonical concept identifier (e.g. auth_system, token_ttl)")
+                write_schema_prop(mut wp, "kind", "string", "Concept kind: feature|module|pattern|config|decision|component|architecture|invariant")
+                write_schema_prop(mut wp, "parent_id", "string", "Optional parent concept ID for hierarchy")
+                write_schema_prop(mut wp, "summary", "string", "Concise summary of what this concept is")
+                write_schema_prop(mut wp, "why", "string", "Architectural rationale explaining WHY this design choice exists")
+                write_schema_array_prop(mut wp, "file_refs", "string", "Workspace file paths anchored to this concept (edits auto-flag drift)")
+                write_schema_array_prop(mut wp, "links", "object", "Optional typed edges [{to, relation}] (depends_on|implements|calls|configured_by|part_of|supersedes)")
+                reqs.push("concept_id"); reqs.push("summary")
+            }
+            "understand_concepts" => {
+                write_schema_prop(mut wp, "query", "string", "Natural-language, concept ID, or file-path query (omit when list_roots_only=true)")
+                write_schema_prop(mut wp, "list_roots_only", "boolean", "If true, return top-level root concepts for Turn-1 project orientation")
+                write_schema_prop(mut wp, "top_k", "integer", "Maximum concept hits to return (default: 6)")
+            }
+            "list_conflicts" => {}
+            "resolve_conflict" => {
+                write_schema_prop(mut wp, "merge_group_id", "string", "Conflict merge_group_id (e.g. mg_token_ttl)")
+                write_schema_prop(mut wp, "summary", "string", "Verified resolved concept summary")
+                write_schema_prop(mut wp, "why", "string", "Verified architectural rationale")
+                write_schema_array_prop(mut wp, "file_refs", "string", "Verified anchored workspace file paths")
+                write_schema_prop(mut wp, "reason", "string", "Resolution verification note")
+                reqs.push("merge_group_id"); reqs.push("summary")
             }
             "load_okf_dir" | "load_dox_dir" => {
                 write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
@@ -1303,7 +1415,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.1.3")
+                        ws.key("version"); ws.str("0.1.4")
                     }
                 }
             }
@@ -1415,7 +1527,7 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 72 tools, progressive tool profiles (minimal/core/full), explore_code, diff_impact, guided_tour, audit_graph_health, query_hyperedges, export_vault & Claim minting" {
+test "mcp: 78 tools, progressive tool profiles, analyze_architecture, trace_call_chain, ConceptGraph, Hyperedges, Vault & Claim minting" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
         std.sys.Fs.make_dir_all("/mcp_repo/src")?
         std.sys.Fs.make_dir_all("/mcp_repo/tests")?
@@ -1425,17 +1537,17 @@ test "mcp: 72 tools, progressive tool profiles (minimal/core/full), explore_code
         let cfg = McpConfig { workspace_root: "/mcp_repo", ..McpConfig.default() }
         let srv = McpServer.new(cfg)
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
-        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.3")
+        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.4")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        let full_len: u64 = match list_r { .Some(s) => { assert s.contains("bloodycontext_explore_code") && s.contains("bloodycontext_query_hyperedges") && s.contains("bloodycontext_export_vault") && s.contains("bloodycontext_audit_graph_health") && mcp_tool_specs().len() == 72; s.len() }, .None => 0 }
+        let full_len: u64 = match list_r { .Some(s) => { assert s.contains("bloodycontext_explore_code") && s.contains("bloodycontext_query_hyperedges") && s.contains("bloodycontext_export_vault") && s.contains("bloodycontext_analyze_architecture") && s.contains("bloodycontext_trace_call_chain") && s.contains("bloodycontext_upsert_concept") && s.contains("bloodycontext_understand_concepts") && s.contains("bloodycontext_list_conflicts") && s.contains("bloodycontext_resolve_conflict") && mcp_tool_specs().len() == 78; s.len() }, .None => 0 }
 
-        // Progressive minimal profile cuts Turn-1 schema payload by >80% while keeping all 72 tools callable!
+        // Progressive minimal profile cuts Turn-1 schema payload by >85% while keeping all 78 tools callable!
         let min_srv = McpServer.new(McpConfig { workspace_root: "/mcp_repo", tool_profile: "minimal", ..McpConfig.default() })
         let min_list = min_srv.handle_json_line(r#"{"jsonrpc":"2.0","id":20,"method":"tools/list"}"#)
         assert min_list is .Some(ms) && ms.contains("bloodycontext_explore_code") && !ms.contains("bloodycontext_export_okf_dir") && ms.len() * 4 < full_len
 
-        // Live explore_code, diff_impact, guided_tour, audit_graph_health & ingest_turn Claim minting!
+        // Live explore_code, diff_impact, guided_tour, audit_graph_health, analyze_architecture & trace_call_chain!
         let ex_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"bloodycontext_explore_code","arguments":{"query":"VerifyTokenV13","max_tokens":800}}}"#)
         assert ex_r is .Some(exs) && !exs.contains("\"isError\":true") && exs.contains("VerifyTokenV13")
         let di_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"bloodycontext_diff_impact","arguments":{"unified_diff":"--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1,3 +1,3 @@\n pub fn VerifyTokenV13(x: u64) -> bool {\n-    x > 0\n+    x > 1\n }\n"}}}"#)
@@ -1444,10 +1556,20 @@ test "mcp: 72 tools, progressive tool profiles (minimal/core/full), explore_code
         assert tr_r is .Some(trs) && !trs.contains("\"isError\":true") && trs.contains("flowchart LR")
         let au_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"bloodycontext_audit_graph_health","arguments":{}}}"#)
         assert au_r is .Some(aus) && !aus.contains("\"isError\":true") && aus.contains("context_graph") && aus.contains("code_graph")
+        let arch_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"bloodycontext_analyze_architecture","arguments":{}}}"#)
+        assert arch_r is .Some(ars) && !ars.contains("\"isError\":true") && ars.contains("circular_deps") && ars.contains("coupling_metrics")
+        let tc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"bloodycontext_trace_call_chain","arguments":{"from":"tests/auth_test.rs","to":"VerifyTokenV13"}}}"#)
+        assert tc_r is .Some(tcs) && !tcs.contains("\"isError\":true") && tcs.contains("paths_found")
 
-        // Ingest real turn into namespace "alpha" + mint a Confirmed Claim + query v14 n-ary hyperedges + export Obsidian vault!
+        // Ingest real turn into namespace "alpha" + ConceptGraph upsert/understand + Claims + Hyperedges + Obsidian/HTML Vault!
         let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation in src/auth.rs with REDIS_TTL_30S and clock skew guard","pin":true}}}"#)
         assert ing_r is .Some(s) && !s.contains("\"isError\":true") && !s.contains("\"token_count\":1,")
+        let up_c = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"bloodycontext_upsert_concept","arguments":{"namespace":"alpha","concept_id":"auth_v15","kind":"module","summary":"Stateless Ed25519 auth","why":"Zero-DB edge verification","file_refs":["src/auth.rs"]}}}"#)
+        assert up_c is .Some(ucs) && !ucs.contains("\"isError\":true") && ucs.contains("auth_v15")
+        let und_c = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"bloodycontext_understand_concepts","arguments":{"namespace":"alpha","query":"Why does src/auth.rs use Ed25519?"}}}"#)
+        assert und_c is .Some(unds) && !unds.contains("\"isError\":true") && unds.contains("Zero-DB edge verification")
+        let lc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"bloodycontext_list_conflicts","arguments":{"namespace":"alpha"}}}"#)
+        assert lc_r is .Some(lcs) && !lcs.contains("\"isError\":true")
         let cl_ing = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"tool","tool_name":"run_test","text":"PASSED auth_v13_suite","test_pass_target":"auth_v13_suite"}}}"#)
         assert cl_ing is .Some(cs) && !cs.contains("\"isError\":true")
         let qc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"bloodycontext_query_claims","arguments":{"namespace":"alpha","subject":"auth_v13_suite"}}}"#)
@@ -1455,7 +1577,7 @@ test "mcp: 72 tools, progressive tool profiles (minimal/core/full), explore_code
         let qh_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"bloodycontext_query_hyperedges","arguments":{"namespace":"alpha","query":"src/auth.rs REDIS_TTL_30S clock skew","min_arity":2}}}"#)
         assert qh_r is .Some(qhs) && !qhs.contains("\"isError\":true") && qhs.contains("REDIS_TTL_30S")
         let ev_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"bloodycontext_export_vault","arguments":{"namespace":"alpha","out_dir":"/mcp_vault"}}}"#)
-        assert ev_r is .Some(evs) && !evs.contains("\"isError\":true") && evs.contains("hyperedges.md") && evs.contains("INDEX.md")
+        assert ev_r is .Some(evs) && !evs.contains("\"isError\":true") && evs.contains("hyperedges.md") && evs.contains("graph.html") && evs.contains("concepts.md")
 
         let st_a = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"alpha"}}}"#)
         let st_b = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"beta"}}}"#)

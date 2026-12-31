@@ -1479,6 +1479,13 @@ pub struct EpisodicMemoryItem {
     pub archived: bool
 }
 
+/// Typed directional link specification for `ConceptUpserted` / `UpsertConcept` (`v15`).
+@derive(Eq, Show, std.Json)
+pub struct ConceptLinkSpec {
+    pub to_id: str
+    pub relation: str
+}
+
 /// Input event stream fed by any host agent harness into `Engine`.
 @derive(Show, std.Json)
 pub enum TurnEvent {
@@ -1582,6 +1589,15 @@ pub enum TurnEvent {
         test_paths: Vec<str>
         risk_level: str
         summary: str
+    }
+    ConceptUpserted {
+        concept_id: str
+        kind: str
+        parent_id: Option<str>
+        summary: str
+        why: str
+        file_refs: Vec<str>
+        links: Vec<ConceptLinkSpec>
     }
 }
 

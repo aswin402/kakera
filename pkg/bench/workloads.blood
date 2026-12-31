@@ -3368,7 +3368,263 @@ priv fn build_w82() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 82 benchmark workloads (`W1`–`W82`) deterministically!
+// ============================================================================
+// Frontier 2026 Wave-14 Workloads (`W83`–`W86`): Hierarchical ConceptGraph `why`,
+// Automatic `file_refs` Concept Drift, Hub/Cycle Risk & SLM->LLM Marathon (`v15`)
+// ============================================================================
+
+// W83: Hierarchical Project ConceptGraph `why` Rationale Recall under 4K SLM Distractor Flood
+priv fn build_w83() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W83_CONCEPT_WHY: surface hierarchical concept rationale under 4K pressure"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+
+    steps.push(TraceStep {
+        event: .ConceptUpserted {
+            concept_id: "auth_system"
+            kind: "module"
+            parent_id: .None
+            summary: "Stateless Ed25519 edge token pipeline"
+            why: "Eliminates database lookups on every edge gateway request"
+            file_refs: ["src/auth/token.rs"]
+            links: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .ConceptUpserted {
+            concept_id: "token_ttl"
+            kind: "config"
+            parent_id: .Some("auth_system")
+            summary: "30s Redis TTL with bounded clock drift leeway"
+            why: "CONCEPT_WHY_REPLAY_GUARD_V15: prevents multi-region replay storms during failover"
+            file_refs: ["src/auth/token.rs", "deploy/gateway.yaml"]
+            links: [bloodycontext.ConceptLinkSpec { to_id: "auth_system", relation: "configured_by" }]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1 (4K SLM): Begin maintenance pass across peripheral reporting modules."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..10 {
+        if i == 0 || i == 5 {
+            steps.push(TraceStep {
+                event: .UserMessage { text: "Epoch ${i / 5 + 2}: Inspect reporting views batch $i.", constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+        let p = "src/report_w83_$i.rs"
+        steps.push(read_step("w83_r_$i", p, synth_code("report_w83_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        let rev = "Report audit $i: checked CSV column width, pagination offset, and PDF footer styling.\n"
+        steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Why does our auth_system token_ttl design enforce clock drift leeway in src/auth/token.rs?"
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CONCEPT_WHY_REPLAY_GUARD_V15", "RULE_W83_CONCEPT_WHY"])
+    BenchmarkWorkload {
+        id: "W83_ConceptGraphWhyAndHierarchyRecall", name: "W83: Hierarchical ConceptGraph `why` Recall (4K SLM)",
+        system_prompt: "You retrieve hierarchical project concepts and their architectural rationale cleanly.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W84: Automatic Code-Edit Concept Drift Detection via `file_refs` (4K Edge SLM)
+priv fn build_w84() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W84_CONCEPT_DRIFT: flag stale architectural concepts whenever referenced files change"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_settle = bloodycontext.ResourceKey.file("src/billing/settle.rs")
+
+    steps.push(TraceStep {
+        event: .ConceptUpserted {
+            concept_id: "billing_settlement"
+            kind: "architecture"
+            parent_id: .None
+            summary: "Two-phase idempotent invoice settlement lock"
+            why: "CONCEPT_SETTLE_ATOMIC_V15: prevents double-charge races on webhook retries"
+            file_refs: ["src/billing/settle.rs"]
+            links: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1 (4K SLM): Refactor settlement retry loop in src/billing/settle.rs."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(write_step(
+        "w84_edit", "src/billing/settle.rs",
+        "// SETTLE_PATCH_V15\npub fn settle_invoice(id: u64) -> bool { id > 0 }\n",
+        [k_settle.clone()], cons
+    ))
+    for i in 0..8 {
+        let p = "src/misc_w84_$i.rs"
+        steps.push(read_step("w84_m_$i", p, synth_code("misc_w84_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Check billing_settlement design assumptions for src/billing/settle.rs before deploying."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_settle], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CONCEPT_STALE_DRIFT", "CONCEPT_SETTLE_ATOMIC_V15", "RULE_W84_CONCEPT_DRIFT"])
+    BenchmarkWorkload {
+        id: "W84_ConceptDriftDetectionOnFileEdit", name: "W84: Automatic Code-Edit Concept Drift Detection (4K SLM)",
+        system_prompt: "You automatically flag architectural concepts as stale when their referenced files change.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W85: Architectural Hub Risk + ConceptGraph GDPR Erasure Hygiene (8K SLM)
+priv fn build_w85() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W85_HUB_CONFLICT: escalate fragile hub edits and scrub erased concept secrets"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_disp = bloodycontext.ResourceKey.file("src/core/dispatch.rs")
+
+    steps.push(TraceStep {
+        event: .ConceptUpserted {
+            concept_id: "core_dispatch_hub"
+            kind: "component"
+            parent_id: .None
+            summary: "Central fan-in event dispatcher (Ca=4)"
+            why: "CONCEPT_DISPATCH_HUB_V15: isolates transport protocols from domain handlers"
+            file_refs: ["src/core/dispatch.rs"]
+            links: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .ConceptUpserted {
+            concept_id: "leaked_temp_key"
+            kind: "config"
+            parent_id: .None
+            summary: "Temporary staging key SECRET_CONCEPT_ERASE_V15 for src/core/dispatch.rs"
+            why: "Must be erased by GDPR forget_semantic"
+            file_refs: ["src/core/dispatch.rs"]
+            links: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1 (8K SLM): Audit hub risk on src/core/dispatch.rs and erase temporary staging key."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ForgetSemantic { query: "SECRET_CONCEPT_ERASE_V15", reason: "gdpr_concept_scrub", dry_run: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w85_disp", "src/core/dispatch.rs", "// DISPATCH_HUB_V15\npub fn dispatch(x: u64) -> u64 { x + 1 }\n", [k_disp.clone()], cons))
+    for i in 0..8 {
+        let p = "src/pad_w85_$i.rs"
+        steps.push(read_step("w85_p_$i", p, synth_code("pad_w85_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .DiffImpactSynced {
+            modified_paths: ["src/core/dispatch.rs"]
+            impacted_paths: ["src/server/api.rs", "src/cli/main.rs"]
+            test_paths: ["tests/dispatch_test.rs"]
+            risk_level: "critical"
+            summary: "HUB_CYCLE_RISK_V15 Ca=4 I=0.75 modified fragile dispatch hub"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Summarize core_dispatch_hub rationale and hub risk for src/core/dispatch.rs."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_disp], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CONCEPT_DISPATCH_HUB_V15", "HUB_CYCLE_RISK_V15", "RULE_W85_HUB_CONFLICT"])
+    forbidden.insert(steps.len() - 1, ["SECRET_CONCEPT_ERASE_V15"])
+    BenchmarkWorkload {
+        id: "W85_BranchMergeConceptConflictAndHubRisk", name: "W85: Hub Coupling Risk & ConceptGraph GDPR Erasure (8K SLM)",
+        system_prompt: "You track high-coupling architectural hubs and enforce GDPR erasure across ConceptGraph.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+// W86: Unified ConceptGraph + Hyperedge + Scoped Folding 8K SLM -> 200K LLM Marathon
+priv fn build_w86() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W86_FULL_STACK_V15: preserve concepts, hyperedges & folded observations across SLM->LLM"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_store = bloodycontext.ResourceKey.file("src/store/pack.rs")
+
+    steps.push(TraceStep {
+        event: .ConceptUpserted {
+            concept_id: "packfile_tiering"
+            kind: "pattern"
+            parent_id: .None
+            summary: "4 KiB page-aligned AES-256-GCM packfile storage"
+            why: "CONCEPT_TIER_POLICY_V15: guarantees O(1) crypto_shred GDPR erasure without WAL bloat"
+            file_refs: ["src/store/pack.rs"]
+            links: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (8K SLM): Inspect packfile_tiering in src/store/pack.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w86_pack", "src/store/pack.rs", "// PACKFILE_V15\npub fn flush_page(sz: u64) -> bool { sz == 4096 }\n", [k_store.clone()], cons))
+    steps.push(TraceStep {
+        event: .BeginSubtask { subtask_id: "probe_io", goal: "Benchmark 4 KiB page alignment overhead" }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..6 {
+        let p = "src/bench_w86_$i.rs"
+        steps.push(read_step("w86_b_$i", p, synth_code("bench_w86_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .FinishSubtask {
+            subtask_id: "probe_io",
+            outcome: "Confirmed 4 KiB alignment adds <0.08ms p95 overhead.",
+            keep_resources: ["src/store/pack.rs"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Finalize packfile_tiering rationale and src/store/pack.rs alignment verification."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_store], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CONCEPT_TIER_POLICY_V15", "PACKFILE_V15", "RULE_W86_FULL_STACK_V15"])
+    BenchmarkWorkload {
+        id: "W86_ConceptAndHyperedgeSlmToLlmMarathon", name: "W86: ConceptGraph + Folding 8K SLM -> 200K LLM Marathon",
+        system_prompt: "You unify hierarchical concepts, hyperedges, and folded subtasks across model handoffs.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 86 benchmark workloads (`W1`–`W86`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -3466,5 +3722,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w80(),
         build_w81(),
         build_w82(),
+        // Frontier 2026 Wave-14 Workloads (W83-W86: BloodyContext v15 — Hierarchical ConceptGraph `why`, Automatic `file_refs` Drift, Hub Risk & SLM->LLM Marathon):
+        build_w83(),
+        build_w84(),
+        build_w85(),
+        build_w86(),
     ]
 }

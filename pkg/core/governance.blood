@@ -2469,7 +2469,13 @@ pub fn MemoryBank.recall_with_mode(
         let hay = std.text.ascii_lower_str("${it.title} ${it.body} ${std.text.join(it.entities, " ")}")
         let sc: f64 = 0.0
         for qt in q_toks {
-            if qt.len() >= 3 && hay.contains(qt) { sc += 1.0 }
+            if qt.len() >= 3
+                && qt != "src" && qt != "pkg" && qt != "lib" && qt != "app"
+                && qt != "the" && qt != "and" && qt != "for" && qt != "are"
+                && qt != "was" && qt != "has" && qt != "use" && qt != "our"
+                && hay.contains(qt) {
+                sc += 1.0
+            }
         }
         for (ct, cw) in con_terms {
             if ct.len() >= 3 && hay.contains(ct) { sc += cw * 0.65 }
@@ -2641,4 +2647,556 @@ pub fn MemoryBank.redact_matching(mut mb: MemoryBank, needle_lower: str) -> u64 
     }
     mb.scope_links = move kept_sl
     removed
+}
+
+// ============================================================================
+// 7. Hierarchical Project ConceptGraph (`MegaMemory` + Automatic Code-Edit Drift + Two-Way Merge, `v15`)
+// ============================================================================
+
+/// Typed directed relationship between two concepts in the hierarchical Project ConceptGraph.
+@derive(Show, std.Json)
+pub struct ConceptEdge {
+    pub from_id: str
+    pub to_id: str
+    pub relation: str
+}
+
+/// First-class hierarchical project concept node (`MegaMemory` + BloodyContext automatic `file_refs` drift).
+@derive(Show, std.Json)
+pub struct ConceptNode {
+    pub id: str
+    pub kind: str
+    pub parent_id: Option<str>
+    pub summary: str
+    pub why: str
+    pub file_refs: Vec<str>
+    pub updated_turn: u64
+    pub stale_needs_review: bool = false
+    pub stale_reason: str = ""
+    pub merge_group_id: Option<str> = .None
+}
+
+/// Divergent concept pair produced by two-way Git-branch / worktree semantic merge.
+@derive(Show, std.Json)
+pub struct ConceptConflict {
+    pub merge_group_id: str
+    pub canonical_id: str
+    pub left_id: str
+    pub right_id: str
+    pub left_summary: str
+    pub left_why: str
+    pub right_summary: str
+    pub right_why: str
+}
+
+/// Concept match with parent, children, and typed neighbor links returned by `understand`.
+@derive(Show, std.Json)
+pub struct UnderstandHit {
+    pub concept: ConceptNode
+    pub score: f64
+    pub parent_summary: Option<str>
+    pub child_ids: Vec<str>
+    pub related_edges: Vec<ConceptEdge>
+}
+
+@derive(Show, std.Json)
+pub struct UnderstandReport {
+    pub query: str
+    pub total_concepts: u64
+    pub stale_count: u64
+    pub unresolved_conflicts: u64
+    pub hits: Vec<UnderstandHit>
+}
+
+@derive(Show, std.Json)
+pub struct MergeGraphReport {
+    pub concepts_merged: u64
+    pub concepts_added: u64
+    pub identical_deduped: u64
+    pub edges_added: u64
+    pub conflicts_created: u64
+    pub total_concepts: u64
+}
+
+/// Persistent, Git-mergeable hierarchical Project ConceptGraph (`v15`, `caps: []`).
+@derive(Show, std.Json)
+pub struct ConceptGraph {
+    pub nodes: Vec<ConceptNode>
+    pub edges: Vec<ConceptEdge>
+    pub conflicts: Vec<ConceptConflict>
+}
+
+pub fn ConceptGraph.new() -> ConceptGraph {
+    ConceptGraph { nodes: [], edges: [], conflicts: [] }
+}
+
+priv fn norm_concept_id(raw: str) -> str {
+    let clean = std.text.ascii_lower_str(raw.trim().replace(" ", "_").replace("\\", "/"))
+    while clean.starts_with("/") { clean = clean[1..clean.len()].clone() }
+    clean
+}
+
+priv fn norm_concept_kind(raw: str) -> str {
+    match std.text.ascii_lower_str(raw.trim()) {
+        "feature" | "module" | "pattern" | "config" | "decision" | "component" | "architecture" | "invariant" => std.text.ascii_lower_str(raw.trim())
+        _ => "component"
+    }
+}
+
+priv fn norm_file_ref_path(p: str) -> str {
+    let s = std.text.ascii_lower_str(p.trim().replace("\\", "/"))
+    while s.starts_with("./") { s = s[2..s.len()].clone() }
+    s
+}
+
+/// Creates or updates a hierarchical concept with `why` rationale, `file_refs`, and optional typed links.
+pub fn ConceptGraph.upsert_concept(
+    mut cg: ConceptGraph,
+    concept_id: str,
+    kind: str,
+    parent_id: Option<str>,
+    summary: str,
+    why: str,
+    file_refs: [str],
+    links: [bloodycontext.ConceptLinkSpec],
+    turn: u64,
+) -> ConceptNode {
+    let cid = norm_concept_id(concept_id)
+    let ckind = norm_concept_kind(kind)
+    let pid: Option<str> = match parent_id {
+        .Some(p) if !p.trim().is_empty() => {
+            let np = norm_concept_id(p)
+            if np == cid { .None } else { .Some(move np) }
+        }
+        _ => .None
+    }
+    let clean_refs: Vec<str> = []
+    let seen_r: Set<str> = Set.new()
+    for fr in file_refs {
+        let nf = norm_file_ref_path(fr)
+        if !nf.is_empty() && seen_r.insert(nf.clone()) { clean_refs.push(move nf) }
+    }
+    let node = ConceptNode {
+        id: cid.clone()
+        kind: move ckind
+        parent_id: move pid
+        summary: summary.trim()
+        why: why.trim()
+        file_refs: move clean_refs
+        updated_turn: turn
+        stale_needs_review: false
+        stale_reason: ""
+        merge_group_id: .None
+    }
+    let updated = false
+    for i in 0..cg.nodes.len() {
+        if cg.nodes[i].id == cid {
+            cg.nodes[i] = node.clone()
+            updated = true
+            break
+        }
+    }
+    if !updated { cg.nodes.push(node.clone()) }
+    for lk in links {
+        let _ = cg.link_concepts(cid, lk.to_id, lk.relation)
+    }
+    node
+}
+
+/// Adds a typed directional edge (`depends_on`, `implements`, `calls`, `configured_by`, `part_of`, `supersedes`).
+pub fn ConceptGraph.link_concepts(mut cg: ConceptGraph, from_id: str, to_id: str, relation: str) -> bool {
+    let fid = norm_concept_id(from_id)
+    let tid = norm_concept_id(to_id)
+    let rel = if relation.trim().is_empty() { "depends_on" } else { std.text.ascii_lower_str(relation.trim()) }
+    if fid.is_empty() || tid.is_empty() || fid == tid { return false }
+    for e in cg.edges {
+        if e.from_id == fid && e.to_id == tid && e.relation == rel { return false }
+    }
+    cg.edges.push(ConceptEdge { from_id: move fid, to_id: move tid, relation: move rel })
+    true
+}
+
+/// Removes a typed edge between two concepts.
+pub fn ConceptGraph.remove_link(mut cg: ConceptGraph, from_id: str, to_id: str, relation: Option<str>) -> u64 {
+    let fid = norm_concept_id(from_id)
+    let tid = norm_concept_id(to_id)
+    let rel_opt: Option<str> = match relation {
+        .Some(r) if !r.trim().is_empty() => .Some(std.text.ascii_lower_str(r.trim()))
+        _ => .None
+    }
+    let kept: Vec<ConceptEdge> = []
+    let removed: u64 = 0
+    for e in move std.mem.take(mut cg.edges) {
+        let match_r = match rel_opt {
+            .Some(rf) => e.relation == rf
+            .None => true
+        }
+        if e.from_id == fid && e.to_id == tid && match_r {
+            removed += 1
+        } else {
+            kept.push(move e)
+        }
+    }
+    cg.edges = move kept
+    removed
+}
+
+/// Automatic Code-Edit Concept Drift Detection (`v15`):
+/// Whenever `Write`, `patch_apply`, or `DiffImpactSynced` touches any file listed in `concept.file_refs`,
+/// deterministically flags that concept `stale_needs_review = true` (zero LLM)!
+pub fn ConceptGraph.mark_stale_for_files(mut cg: ConceptGraph, modified_paths: [str], reason: str) -> Vec<str> {
+    if modified_paths.is_empty() || cg.nodes.is_empty() { return [] }
+    let mod_norms: Vec<str> = []
+    for mp in modified_paths {
+        let nf = norm_file_ref_path(mp)
+        if !nf.is_empty() { mod_norms.push(move nf) }
+    }
+    if mod_norms.is_empty() { return [] }
+    let flagged: Vec<str> = []
+    for i in 0..cg.nodes.len() {
+        let hit_path = for fr in cg.nodes[i].file_refs {
+            let m = for mn in mod_norms {
+                if fr == mn || fr.ends_with("/$mn") || mn.ends_with("/$fr") { break mn.clone() }
+            } else { "" }
+            if !m.is_empty() { break m }
+        } else { "" }
+        if !hit_path.is_empty() {
+            let mut_n = cg.nodes[i].clone()
+            mut_n.stale_needs_review = true
+            mut_n.stale_reason = "file_modified:$hit_path ($reason)"
+            let cid = mut_n.id.clone()
+            cg.nodes[i] = move mut_n
+            if !flagged.contains(cid) { flagged.push(move cid) }
+        }
+    }
+    flagged
+}
+
+/// Returns top-level root concepts (`parent_id == .None`) for instant Turn-1 project orientation (`list_roots`).
+pub fn ConceptGraph.list_roots(cg: ConceptGraph) -> Vec<ConceptNode> {
+    let out: Vec<ConceptNode> = []
+    for n in cg.nodes {
+        if n.parent_id is .None && n.merge_group_id is .None {
+            out.push(n.clone())
+        }
+    }
+    out.sort_by { a, b => a.id.cmp(b.id) }
+    out
+}
+
+/// Meaning-aware concept lookup (`understand`) combining SE Concept Equivalence, canonical entity tokens,
+/// `file_refs`, `summary`, `why`, plus parent, children, and 1-hop typed neighborhood expansion!
+pub fn ConceptGraph.understand(cg: ConceptGraph, query: str, top_k: u64) -> UnderstandReport {
+    let lim = std.num.max(top_k, 1)
+    let stale_cnt: u64 = 0
+    for n in cg.nodes { if n.stale_needs_review { stale_cnt += 1 } }
+    if cg.nodes.is_empty() {
+        return UnderstandReport {
+            query: query.clone(), total_concepts: 0, stale_count: 0,
+            unresolved_conflicts: cg.conflicts.len(), hits: []
+        }
+    }
+    let q_low = std.text.ascii_lower_str(query.trim())
+    let q_toks = bloodycontext.info.tokenize_info_terms(query)
+    let q_concepts = bloodycontext.info.expand_se_concept_terms(q_toks)
+    let q_paths = bloodycontext.transform.extract_file_paths(query)
+    let q_canon: Set<str> = Set.new()
+    for qt in q_toks {
+        if qt.len() >= 3 {
+            let c = bloodycontext.graph.canonicalize_entity_token(qt)
+            if c.len() >= 2 { let _ = q_canon.insert(move c) }
+        }
+    }
+
+    let scored: Vec<(u64, f64)> = []
+    for i in 0..cg.nodes.len() {
+        let n = cg.nodes[i]
+        let hay = std.text.ascii_lower_str("${n.id} ${n.kind} ${n.summary} ${n.why} ${std.text.join(n.file_refs, " ")}")
+        let sc: f64 = 0.0
+        if !q_low.is_empty() && (q_low.contains(n.id) || n.id.contains(q_low)) {
+            sc += 2.2
+        }
+        for qt in q_toks {
+            if qt.len() >= 3
+                && qt != "src" && qt != "pkg" && qt != "lib" && qt != "app"
+                && qt != "the" && qt != "and" && qt != "for" && qt != "are"
+                && qt != "was" && qt != "has" && qt != "use" && qt != "our"
+                && hay.contains(qt) {
+                sc += 1.0
+            }
+        }
+        for (ct, cw) in q_concepts {
+            if ct.len() >= 3 && hay.contains(ct) { sc += cw * 0.65 }
+        }
+        for qc in q_canon.items_view() {
+            if hay.contains(qc) { sc += 0.55 }
+        }
+        for qp in q_paths {
+            let np = norm_file_ref_path(qp)
+            for fr in n.file_refs {
+                if fr == np || fr.ends_with("/$np") || np.ends_with("/$fr") {
+                    sc += 2.4
+                    break
+                }
+            }
+        }
+        if n.stale_needs_review && (q_low.contains("stale") || q_low.contains("drift") || sc >= 1.5) {
+            sc += 0.60
+        }
+        if q_low.is_empty() && n.parent_id is .None {
+            sc = 1.0
+        }
+        if sc >= 0.90 {
+            let norm_sc = std.f64.min(sc / 4.0, 1.0)
+            scored.push((i, norm_sc))
+        }
+    }
+    scored.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { cg.nodes[a.0].id.cmp(cg.nodes[b.0].id) }
+    }
+
+    let id_to_sum: Map<str, str> = Map.new()
+    for n in cg.nodes { id_to_sum.insert(n.id.clone(), n.summary.clone()) }
+
+    let hits: Vec<UnderstandHit> = []
+    let take_n = std.num.min(scored.len(), lim)
+    for k in 0..take_n {
+        let n = cg.nodes[scored[k].0]
+        let p_sum: Option<str> = match n.parent_id {
+            .Some(pid) => id_to_sum.lookup(pid)
+            .None => .None
+        }
+        let ch_ids: Vec<str> = []
+        for other in cg.nodes {
+            if other.parent_id is .Some(op) {
+                if op == n.id { ch_ids.push(other.id.clone()) }
+            }
+        }
+        let rels: Vec<ConceptEdge> = []
+        for e in cg.edges {
+            if e.from_id == n.id || e.to_id == n.id { rels.push(e.clone()) }
+        }
+        hits.push(UnderstandHit {
+            concept: n.clone()
+            score: scored[k].1
+            parent_summary: move p_sum
+            child_ids: move ch_ids
+            related_edges: move rels
+        })
+    }
+
+    UnderstandReport {
+        query: query.clone()
+        total_concepts: cg.nodes.len()
+        stale_count: stale_cnt
+        unresolved_conflicts: cg.conflicts.len()
+        hits: move hits
+    }
+}
+
+priv fn concept_content_equal(a: ConceptNode, b: ConceptNode) -> bool {
+    a.kind == b.kind && a.parent_id == b.parent_id && a.summary == b.summary && a.why == b.why && a.file_refs == b.file_refs
+}
+
+/// Git-Branch / Multi-Worktree Two-Way Semantic Merge Engine (`MegaMemory` in pure Blood `v15`):
+///   - Identical concepts deduplicate cleanly (`identical_deduped`).
+///   - Non-overlapping concepts & edges union cleanly (`concepts_added`, `edges_added`).
+///   - Divergent edits to the same concept ID are preserved side-by-side as `<id>::left` and `<id>::right`
+///     grouped under `merge_group_id = "mg_<id>"` in `cg.conflicts` for verified resolution!
+pub fn ConceptGraph.merge_with(mut cg: ConceptGraph, right: ConceptGraph) -> MergeGraphReport {
+    let added: u64 = 0
+    let deduped: u64 = 0
+    let conflicts_new: u64 = 0
+    let edges_added: u64 = 0
+
+    for rn in right.nodes {
+        let match_idx: Option<u64> = .None
+        for i in 0..cg.nodes.len() {
+            if cg.nodes[i].id == rn.id { match_idx = .Some(i); break }
+        }
+        match match_idx {
+            .None => {
+                cg.nodes.push(rn.clone())
+                added += 1
+            }
+            .Some(li) => {
+                let ln = cg.nodes[li].clone()
+                if concept_content_equal(ln, rn) {
+                    if rn.stale_needs_review && !ln.stale_needs_review {
+                        let upd = ln.clone()
+                        upd.stale_needs_review = true
+                        upd.stale_reason = rn.stale_reason.clone()
+                        cg.nodes[li] = move upd
+                    }
+                    deduped += 1
+                } else {
+                    // Divergent branch edits -> split into `<id>::left` + `<id>::right` under a deterministic merge group!
+                    let mg = "mg_${ln.id}"
+                    let left_id = "${ln.id}::left"
+                    let right_id = "${rn.id}::right"
+                    let l_var = ConceptNode { id: left_id.clone(), merge_group_id: .Some(mg.clone()), ..ln.clone() }
+                    let r_var = ConceptNode { id: right_id.clone(), merge_group_id: .Some(mg.clone()), ..rn.clone() }
+                    cg.nodes[li] = move l_var
+                    cg.nodes.push(move r_var)
+                    let already_c = for ex in cg.conflicts { if ex.merge_group_id == mg { break true } } else { false }
+                    if !already_c {
+                        cg.conflicts.push(ConceptConflict {
+                            merge_group_id: move mg
+                            canonical_id: ln.id.clone()
+                            left_id: move left_id
+                            right_id: move right_id
+                            left_summary: ln.summary.clone()
+                            left_why: ln.why.clone()
+                            right_summary: rn.summary.clone()
+                            right_why: rn.why.clone()
+                        })
+                        conflicts_new += 1
+                    }
+                }
+            }
+        }
+    }
+
+    for re in right.edges {
+        if cg.link_concepts(re.from_id, re.to_id, re.relation) {
+            edges_added += 1
+        }
+    }
+    for rc in right.conflicts {
+        let dup = for ex in cg.conflicts { if ex.merge_group_id == rc.merge_group_id { break true } } else { false }
+        if !dup {
+            cg.conflicts.push(rc.clone())
+            conflicts_new += 1
+        }
+    }
+
+    MergeGraphReport {
+        concepts_merged: deduped + added + conflicts_new
+        concepts_added: added
+        identical_deduped: deduped
+        edges_added
+        conflicts_created: conflicts_new
+        total_concepts: cg.nodes.len()
+    }
+}
+
+pub fn ConceptGraph.list_conflicts(cg: ConceptGraph) -> Vec<ConceptConflict> {
+    cg.conflicts.clone()
+}
+
+/// Resolves a branch-merge concept conflict (`mg_<id>`) into the canonical concept ID with verified
+/// `summary`, `why`, and `file_refs`, cleaning up `::left`/`::right` variants and repointing edges!
+pub fn ConceptGraph.resolve_conflict(
+    mut cg: ConceptGraph,
+    merge_group_id: str,
+    summary: str,
+    why: str,
+    file_refs: [str],
+    reason: str,
+    turn: u64,
+) -> Option<ConceptNode> {
+    let mg = merge_group_id.trim()
+    let target_opt: Option<ConceptConflict> = .None
+    let rest_c: Vec<ConceptConflict> = []
+    for c in move std.mem.take(mut cg.conflicts) {
+        if c.merge_group_id == mg || c.canonical_id == norm_concept_id(mg) {
+            target_opt = .Some(move c)
+        } else {
+            rest_c.push(move c)
+        }
+    }
+    cg.conflicts = move rest_c
+    let .Some(conf) = move target_opt else { return .None }
+
+    let kept_kind = "component"
+    let kept_parent: Option<str> = .None
+    let kept_nodes: Vec<ConceptNode> = []
+    for n in move std.mem.take(mut cg.nodes) {
+        if n.id == conf.left_id || n.id == conf.right_id || n.id == conf.canonical_id {
+            if n.id == conf.left_id {
+                kept_kind = n.kind.clone()
+                kept_parent = n.parent_id.clone()
+            }
+        } else {
+            kept_nodes.push(move n)
+        }
+    }
+    cg.nodes = move kept_nodes
+    let full_why = if reason.trim().is_empty() { why.trim() } else { "${why.trim()} [resolved: ${reason.trim()}]" }
+    let resolved = cg.upsert_concept(
+        conf.canonical_id, kept_kind, kept_parent, summary, full_why, file_refs, [], turn
+    )
+    // Repoint any edges referencing `::left` / `::right` back to canonical ID
+    for i in 0..cg.edges.len() {
+        let e = cg.edges[i].clone()
+        let f2 = if e.from_id == conf.left_id || e.from_id == conf.right_id { conf.canonical_id.clone() } else { e.from_id }
+        let t2 = if e.to_id == conf.left_id || e.to_id == conf.right_id { conf.canonical_id.clone() } else { e.to_id }
+        cg.edges[i] = ConceptEdge { from_id: move f2, to_id: move t2, relation: e.relation }
+    }
+    .Some(move resolved)
+}
+
+/// GDPR erasure across `ConceptGraph`: removes matching concepts, edges, and conflicts.
+pub fn ConceptGraph.scrub_matching(mut cg: ConceptGraph, needle_lower: str) -> u64 {
+    if needle_lower.is_empty() { return 0 }
+    let removed: u64 = 0
+    let rem_ids: Set<str> = Set.new()
+    let kept: Vec<ConceptNode> = []
+    for n in move std.mem.take(mut cg.nodes) {
+        let hay = std.text.ascii_lower_str("${n.id} ${n.summary} ${n.why} ${std.text.join(n.file_refs, " ")}")
+        if hay.contains(needle_lower) {
+            let _ = rem_ids.insert(n.id.clone())
+            removed += 1
+        } else {
+            kept.push(move n)
+        }
+    }
+    cg.nodes = move kept
+    if !rem_ids.is_empty() {
+        let ke: Vec<ConceptEdge> = []
+        for e in move std.mem.take(mut cg.edges) {
+            if !rem_ids.contains(e.from_id) && !rem_ids.contains(e.to_id) { ke.push(move e) }
+        }
+        cg.edges = move ke
+        let kc: Vec<ConceptConflict> = []
+        for c in move std.mem.take(mut cg.conflicts) {
+            let hay = std.text.ascii_lower_str("${c.left_summary} ${c.left_why} ${c.right_summary} ${c.right_why}")
+            if !rem_ids.contains(c.canonical_id) && !rem_ids.contains(c.left_id) && !rem_ids.contains(c.right_id) && !hay.contains(needle_lower) {
+                kc.push(move c)
+            }
+        }
+        cg.conflicts = move kc
+    }
+    removed
+}
+
+test "governance v15: hierarchical ConceptGraph, file_refs drift detection, two-way branch merge & conflict resolution" {
+    let left = ConceptGraph.new()
+    let _ = left.upsert_concept("auth_system", "module", .None, "Ed25519 JWT auth pipeline", "Zero-trust constant-time verification", ["src/auth/token.rs"], [], 1)
+    let _ = left.upsert_concept("token_ttl", "config", .Some("auth_system"), "30s Redis TTL with clock skew leeway", "Prevents replay storms on failover", ["src/auth/token.rs", "deploy/gateway.yaml"], [bloodycontext.ConceptLinkSpec { to_id: "auth_system", relation: "configured_by" }], 2)
+    assert left.list_roots().len() == 1 && left.list_roots()[0].id == "auth_system"
+
+    // Automatic code-edit drift detection when `src/auth/token.rs` is edited!
+    let stale = left.mark_stale_for_files(["src/auth/token.rs"], "patch_apply")
+    assert stale.len() == 2 && stale.contains("auth_system") && stale.contains("token_ttl")
+    let und = left.understand("Why do we use clock skew leeway in src/auth/token.rs?", 4)
+    assert !und.hits.is_empty() && und.stale_count == 2
+    assert und.hits[0].concept.why.contains("replay storms") || und.hits[0].concept.why.contains("constant-time")
+
+    // Two-way Git-branch merge: identical `auth_system` dedupes, new `billing` adds, divergent `token_ttl` splits into conflict!
+    let right = ConceptGraph.new()
+    let _ = right.upsert_concept("auth_system", "module", .None, "Ed25519 JWT auth pipeline", "Zero-trust constant-time verification", ["src/auth/token.rs"], [], 1)
+    let _ = right.upsert_concept("token_ttl", "config", .Some("auth_system"), "60s Dragonfly TTL with jitter", "Reduced Redis memory pressure", ["src/auth/token.rs"], [], 3)
+    let _ = right.upsert_concept("billing_ledger", "module", .None, "Idempotent invoice ledger", "Prevents double charges", ["src/billing/ledger.rs"], [bloodycontext.ConceptLinkSpec { to_id: "auth_system", relation: "depends_on" }], 3)
+
+    let mrep = left.merge_with(right)
+    assert mrep.identical_deduped == 1 && mrep.concepts_added == 1 && mrep.conflicts_created == 1
+    assert left.list_conflicts().len() == 1 && left.list_conflicts()[0].merge_group_id == "mg_token_ttl"
+
+    // Resolve conflict cleanly into canonical `token_ttl`
+    let res = left.resolve_conflict("mg_token_ttl", "45s Dragonfly TTL with clock skew leeway", "Combines replay guard with lower memory", ["src/auth/token.rs"], "verified_against_code", 4)
+    assert res is .Some(cn) && cn.id == "token_ttl" && !cn.stale_needs_review && cn.why.contains("verified_against_code")
+    assert left.list_conflicts().is_empty()
+    assert left.scrub_matching("double charges") == 1
 }

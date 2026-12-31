@@ -112,4 +112,22 @@ pub enum ToolCall {
     QueryClaims { subject: Option<str>, status: Option<str>, limit: u64 }
     AuditGraphHealth
     QueryHyperedges { query: str, min_arity: u64, limit: u64 }
+    UpsertConcept {
+        concept_id: str
+        kind: str
+        parent_id: Option<str>
+        summary: str
+        why: str
+        file_refs: Vec<str>
+        links: Vec<bloodycontext.ConceptLinkSpec>
+    }
+    UnderstandConcepts { query: str, list_roots_only: bool, top_k: u64 }
+    ListConceptConflicts
+    ResolveConceptConflict {
+        merge_group_id: str
+        summary: str
+        why: str
+        file_refs: Vec<str>
+        reason: str
+    }
 }

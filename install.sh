@@ -10,7 +10,7 @@
 
 set -eu
 
-VERSION="${BLOODYCONTEXT_VERSION:-0.1.3}"
+VERSION="${BLOODYCONTEXT_VERSION:-0.1.4}"
 BLOOD_VERSION="${BLOOD_VERSION:-0.0.24}"
 REPO_URL="${BLOODYCONTEXT_REPO_URL:-https://github.com/aswin402/bloodycontext.git}"
 RELEASE_BASE="${BLOODYCONTEXT_RELEASE_BASE:-https://github.com/aswin402/bloodycontext/releases}"
@@ -45,7 +45,7 @@ die() {
 
 usage() {
     cat <<'EOF'
-BloodyContext Installer & Setup (v0.1.3)
+BloodyContext Installer & Setup (v0.1.4)
 
 USAGE:
   ./install.sh [OPTIONS]
@@ -624,12 +624,15 @@ EOF
 
 Quick Commands:
   bloodycontext --version                                # Verify installed version
-  bloodycontext doctor                                   # Live 72-tool MCP health check
-  bloodycontext bench                                    # Run 82-workload benchmark arena
+  bloodycontext doctor                                   # Live 78-tool MCP health check
+  bloodycontext bench                                    # Run 86-workload benchmark arena
   bloodycontext explore --query "auth verification"      # One-shot grouped source + call paths
-  git diff | bloodycontext diff-impact                   # Zero-LLM diff blast radius & risk
+  bloodycontext arch --root .                            # Tarjan cycles, Ca/Ce/I coupling & top hubs
+  bloodycontext trace-chain --from A --to B --root .     # Shortest call chain with line numbers
+  git diff | bloodycontext diff-impact                   # Zero-LLM diff blast radius & hub risk
   bloodycontext tour --format mermaid                    # Layer-ordered tour & Mermaid graph
-  bloodycontext export-vault --out ./vault --root .      # Obsidian / OKF [[wikilink]] vault export
+  bloodycontext export-vault --out ./vault --root .      # Obsidian vault + offline graph.html explorer
+  bloodycontext merge-memory --left A --right B --out M  # Git-branch ConceptGraph merge & conflict report
   bloodycontext proxy --port 8787 --upstream 127.0.0.1:8000
   bloodycontext wrap -- <your-coding-agent>              # Run any CLI agent via proxy
   bloodycontext consolidate --dir <wal_dir>              # Sleep-consolidate into memory_bank.json

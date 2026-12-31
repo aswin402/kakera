@@ -171,15 +171,72 @@ pub fn default_stack_graph_rules() -> Vec<StackGraphRule> {
 }
 
 @derive(Show, std.Json)
+pub struct CouplingMetric {
+    pub rel_path: str
+    pub layer: str
+    pub ca: u64
+    pub ce: u64
+    pub instability: f64
+    pub hub_score: f64
+    pub in_cycle: bool
+}
+
+@derive(Show, std.Json)
+pub struct SdpViolation {
+    pub caller: str
+    pub caller_instability: f64
+    pub callee: str
+    pub callee_instability: f64
+    pub edge_kind: str
+}
+
+@derive(Show, std.Json)
+pub struct ArchitectureAnalysisReport {
+    pub files_indexed: u64
+    pub cache_hits: u64
+    pub files_reparsed: u64
+    pub circular_deps: Vec<Vec<str>>
+    pub hub_nodes: Vec<CouplingMetric>
+    pub sdp_violations: Vec<SdpViolation>
+    pub coupling_metrics: Vec<CouplingMetric>
+    pub healthy: bool
+}
+
+@derive(Show, std.Json)
+pub struct CallChainHop {
+    pub from_file: str
+    pub to_file: str
+    pub edge_kind: str
+    pub symbol: str
+    pub line_no: u64
+}
+
+@derive(Show, std.Json)
+pub struct CallChainPath {
+    pub hops: Vec<CallChainHop>
+}
+
+@derive(Show, std.Json)
+pub struct CallChainReport {
+    pub from_query: str
+    pub to_query: str
+    pub files_indexed: u64
+    pub paths_found: u64
+    pub paths: Vec<CallChainPath>
+}
+
+@derive(Show, std.Json)
 pub struct VaultExportReport {
     pub out_dir: str
     pub files_written: Vec<str>
     pub decisions_exported: u64
     pub claims_exported: u64
     pub hyperedges_exported: u64
+    pub concepts_exported: u64 = 0
     pub memory_episodes_exported: u64
     pub code_layers_exported: u64
     pub wikilinks_emitted: u64
+    pub html_explorer_path: str = ""
 }
 
 @derive(Show, std.Json)
@@ -1935,12 +1992,27 @@ pub fn CodeGraphCache.diff_impact(
         if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
     }
 
+    // Factor v15 Tarjan circular-dependency SCC membership & Robert C. Martin unstable hub risk into diff_impact!
+    let arch_edges = build_static_typed_edges(files)
+    let (_, cyc_set, ca_arr, ce_arr, inst_arr) = compute_arch_scc_and_coupling(files, arch_edges)
+    let cyc_touched: u64 = 0
+    let hub_touched: u64 = 0
+    for mf in mod_files {
+        if path_to_idx.lookup(mf.rel_path) is .Some(midx) {
+            if cyc_set.contains(midx) { cyc_touched += 1 }
+            if ca_arr[midx] >= 2 && inst_arr[midx] >= 0.50 { hub_touched += 1 }
+        }
+    }
+    let _ = ce_arr
+
     // Deterministic Risk Score (`0..100`) -> `low | medium | high | critical`
     let risk_s = std.f64.clamp(
         mod_files.len().to_f64() * 8.0
         + impacted.len().to_f64() * 10.0
         + crossings.len().to_f64() * 18.0
-        + untested.len().to_f64() * 14.0,
+        + untested.len().to_f64() * 14.0
+        + cyc_touched.to_f64() * 15.0
+        + hub_touched.to_f64() * 12.0,
         0.0,
         100.0,
     )
@@ -1953,7 +2025,7 @@ pub fn CodeGraphCache.diff_impact(
     } else {
         "low"
     }
-    let summary = "modified=${mod_files.len()} impacted=${impacted.len()} crossings=${crossings.len()} tests=${affected_tests.len()} untested=${untested.len()} risk=$risk_lvl"
+    let summary = "modified=${mod_files.len()} impacted=${impacted.len()} crossings=${crossings.len()} tests=${affected_tests.len()} untested=${untested.len()} cycles_hit=$cyc_touched hubs_hit=$hub_touched risk=$risk_lvl"
 
     DiffImpactReport {
         files_indexed: n
@@ -2166,7 +2238,454 @@ pub fn CodeGraphCache.audit_codegraph(
 }
 
 // ============================================================================
-// v14 Zero-Dep Obsidian / OKF v0.3 `[[Wikilink]]` Knowledge Vault Export
+// v15 Structural Architecture Analysis (`Jakedismo/codegraph-rust` in pure Blood):
+//   - Iterative Tarjan SCC exact file-level circular dependency detection (`O(|V| + |E|)`)
+//   - Robert C. Martin Coupling Metrics ($C_a$, $C_e$, Instability $I = C_e / (C_a + C_e)$)
+//   - Stable Dependencies Principle (SDP) violation detector & Top Hub Ranking
+//   - Shortest Bidirectional/Forward Call-Chain Tracer (`trace_call_chain`)
+// ============================================================================
+
+/// Iterative Tarjan SCC + Robert C. Martin Coupling ($C_a$, $C_e$, Instability $I$) over non-test workspace files.
+priv fn compute_arch_scc_and_coupling(
+    files: [IndexedSourceFile],
+    edges: [(u64, u64, str, str)],
+) -> (Vec<Vec<str>>, Set<u64>, Vec<u64>, Vec<u64>, Vec<f64>) {
+    let n = files.len()
+    let adj: Vec<Vec<u64>> = Vec.with_capacity(n)
+    let ca_sets: Vec<Set<u64>> = Vec.with_capacity(n)
+    let ce_sets: Vec<Set<u64>> = Vec.with_capacity(n)
+    for _ in 0..n {
+        adj.push([])
+        ca_sets.push(Set.new())
+        ce_sets.push(Set.new())
+    }
+    for (u, v, ek, _) in edges {
+        if u == v || u >= n || v >= n { continue }
+        if ek == "tests" || files[u].is_test || files[v].is_test { continue }
+        if ce_sets[u].insert(v) {
+            adj[u].push(v)
+        }
+        let _ = ca_sets[v].insert(u)
+    }
+
+    let ca_arr: Vec<u64> = Vec.with_capacity(n)
+    let ce_arr: Vec<u64> = Vec.with_capacity(n)
+    let inst_arr: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let ca = ca_sets[i].len()
+        let ce = ce_sets[i].len()
+        let tot = ca + ce
+        let inst = if tot == 0 { 0.0 } else { ce.to_f64() / tot.to_f64() }
+        ca_arr.push(ca)
+        ce_arr.push(ce)
+        inst_arr.push(inst)
+    }
+
+    // Iterative Tarjan Strongly Connected Components (zero recursion depth limit!)
+    let undef = std.u64.MAX
+    let disc: Vec<u64> = Vec.filled(n, undef)
+    let low: Vec<u64> = Vec.filled(n, undef)
+    let on_stack: Vec<bool> = Vec.filled(n, false)
+    let scc_stack: Vec<u64> = []
+    let timer: u64 = 0
+    let cycles: Vec<Vec<str>> = []
+    let in_cycle_set: Set<u64> = Set.new()
+
+    for start in 0..n {
+        if disc[start] != undef || files[start].is_test { continue }
+        let call_stack: Vec<(u64, u64)> = [(start, 0)]
+        disc[start] = timer
+        low[start] = timer
+        timer += 1
+        scc_stack.push(start)
+        on_stack[start] = true
+
+        while !call_stack.is_empty() {
+            let top_i = call_stack.len() - 1
+            let (u, ni) = call_stack[top_i]
+            if ni < adj[u].len() {
+                call_stack[top_i] = (u, ni + 1)
+                let w = adj[u][ni]
+                if disc[w] == undef {
+                    disc[w] = timer
+                    low[w] = timer
+                    timer += 1
+                    scc_stack.push(w)
+                    on_stack[w] = true
+                    call_stack.push((w, 0))
+                } else if on_stack[w] {
+                    if disc[w] < low[u] { low[u] = disc[w] }
+                }
+            } else {
+                let _ = (try call_stack.pop()).ok()
+                if !call_stack.is_empty() {
+                    let parent = call_stack[call_stack.len() - 1].0
+                    if low[u] < low[parent] { low[parent] = low[u] }
+                }
+                if low[u] == disc[u] {
+                    let comp: Vec<u64> = []
+                    loop {
+                        let .Ok(v) = try scc_stack.pop() else { break }
+                        on_stack[v] = false
+                        comp.push(v)
+                        if v == u { break }
+                    }
+                    if comp.len() >= 2 {
+                        let paths: Vec<str> = []
+                        for ci in comp {
+                            let _ = in_cycle_set.insert(ci)
+                            paths.push(files[ci].rel_path.clone())
+                        }
+                        paths.sort_by { a, b => a.cmp(b) }
+                        cycles.push(move paths)
+                    }
+                }
+            }
+        }
+    }
+
+    (move cycles, move in_cycle_set, move ca_arr, move ce_arr, move inst_arr)
+}
+
+/// `analyze_architecture` (`codegraph-rust` coupling + circular deps + hubs in pure Blood):
+/// Computes exact Tarjan file-level circular dependencies, Robert C. Martin $C_a$/$C_e$/$I$ metrics,
+/// Stable Dependencies Principle (SDP) violations, and top architectural hub nodes!
+pub fn CodeGraphCache.analyze_architecture(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+) -> ArchitectureAnalysisReport needs { std.sys.Fs } {
+    let (files, hits, reparsed) = refresh_cached_sources(mut cache, jail, 384)
+    let n = files.len()
+    let edges = build_static_typed_edges(files)
+    let (cycles, cyc_set, ca_arr, ce_arr, inst_arr) = compute_arch_scc_and_coupling(files, edges)
+
+    let metrics: Vec<CouplingMetric> = []
+    let hubs: Vec<CouplingMetric> = []
+    for i in 0..n {
+        if files[i].is_test { continue }
+        let ca = ca_arr[i]
+        let ce = ce_arr[i]
+        let inst = inst_arr[i]
+        let hsc = ca.to_f64() * (1.0 + std.f64.ln(1.0 + ce.to_f64()))
+        let cm = CouplingMetric {
+            rel_path: files[i].rel_path.clone()
+            layer: files[i].layer.tag()
+            ca
+            ce
+            instability: inst
+            hub_score: hsc
+            in_cycle: cyc_set.contains(i)
+        }
+        if ca >= 1 { hubs.push(cm.clone()) }
+        metrics.push(move cm)
+    }
+    hubs.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.hub_score, b.hub_score)
+        if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
+    }
+    if hubs.len() > 16 { hubs = hubs.slice(0, 16) }
+
+    // Stable Dependencies Principle (SDP) Violations: stable module (`ca >= 1`) depending on significantly more unstable module!
+    let sdp: Vec<SdpViolation> = []
+    let seen_sdp: Set<str> = Set.new()
+    for (u, v, ek, _) in edges {
+        if u == v || u >= n || v >= n { continue }
+        if ek == "tests" || files[u].is_test || files[v].is_test { continue }
+        if files[u].node_kind != .Source || files[v].node_kind != .Source { continue }
+        if ca_arr[u] >= 1 && ce_arr[v] >= 1 && inst_arr[u] + 0.25 < inst_arr[v] {
+            let pk = "${files[u].rel_path}->${files[v].rel_path}"
+            if seen_sdp.insert(move pk) && sdp.len() < 24 {
+                sdp.push(SdpViolation {
+                    caller: files[u].rel_path.clone()
+                    caller_instability: inst_arr[u]
+                    callee: files[v].rel_path.clone()
+                    callee_instability: inst_arr[v]
+                    edge_kind: ek.clone()
+                })
+            }
+        }
+    }
+
+    ArchitectureAnalysisReport {
+        files_indexed: n
+        cache_hits: hits
+        files_reparsed: reparsed
+        circular_deps: move cycles
+        hub_nodes: move hubs
+        sdp_violations: move sdp
+        coupling_metrics: move metrics
+        healthy: cyc_set.is_empty() && sdp.is_empty()
+    }
+}
+
+priv fn match_file_or_symbol(files: [IndexedSourceFile], query: str) -> Vec<u64> {
+    let q = norm_rel_input(query)
+    let ql = std.text.ascii_lower_str(q)
+    let out: Vec<u64> = []
+    if ql.is_empty() { return out }
+    for i in 0..files.len() {
+        let f = files[i]
+        let rl = std.text.ascii_lower_str(f.rel_path)
+        let hit = rl == ql || rl.ends_with("/$ql") || f.stem == ql || {
+            for sym in f.defined_symbols {
+                if sym == q || std.text.ascii_lower_str(sym) == ql { break true }
+            } else { false }
+        }
+        if hit { out.push(i) }
+    }
+    out
+}
+
+priv fn find_symbol_line(content: str, sym: str) -> u64 {
+    if sym.is_empty() { return 1 }
+    let lines = content.lines()
+    for i in 0..lines.len() {
+        if lines[i].contains(sym) { return i + 1 }
+    }
+    1
+}
+
+/// `trace_call_chain` (`codegraph-rust` shortest call-chain tracer in pure Blood):
+/// Finds shortest execution paths (`from -> ... -> to`) up to `max_depth` across Stack-Graph typed edges!
+pub fn CodeGraphCache.trace_call_chain(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+    from_query: str,
+    to_query: str,
+    max_depth: u64,
+) -> CallChainReport needs { std.sys.Fs } {
+    let (files, _, _) = refresh_cached_sources(mut cache, jail, 384)
+    let n = files.len()
+    let depth_lim = std.num.clamp(max_depth, 1, 6)
+    let starts = match_file_or_symbol(files, from_query)
+    let goals = match_file_or_symbol(files, to_query)
+    if starts.is_empty() || goals.is_empty() {
+        return CallChainReport {
+            from_query: from_query.clone(), to_query: to_query.clone(),
+            files_indexed: n, paths_found: 0, paths: []
+        }
+    }
+    let goal_set: Set<u64> = Set.new()
+    for g in goals { let _ = goal_set.insert(g) }
+
+    let edges = build_static_typed_edges(files)
+    let out_adj: Vec<Vec<(u64, str, str)>> = Vec.with_capacity(n)
+    for _ in 0..n { out_adj.push([]) }
+    for (u, v, ek, sym) in edges {
+        if u < n && v < n && u != v {
+            out_adj[u].push((v, ek.clone(), sym.clone()))
+        }
+    }
+
+    // BFS shortest paths (up to 4 distinct paths)
+    let queue: std.VecDeque<(u64, Vec<CallChainHop>, Set<u64>)> = std.VecDeque.new()
+    for s in starts {
+        let vis: Set<u64> = Set.new()
+        let _ = vis.insert(s)
+        queue.push_back((s, [], move vis))
+    }
+    let found: Vec<CallChainPath> = []
+    let seen_sig: Set<str> = Set.new()
+    while queue.pop_front() is .Some((cur, hops, vis)) {
+        if found.len() >= 4 { break }
+        if hops.len() >= depth_lim { continue }
+        for (nxt, ek, sym) in out_adj[cur] {
+            if vis.contains(nxt) { continue }
+            let next_hops = hops.clone()
+            next_hops.push(CallChainHop {
+                from_file: files[cur].rel_path.clone()
+                to_file: files[nxt].rel_path.clone()
+                edge_kind: ek.clone()
+                symbol: sym.clone()
+                line_no: find_symbol_line(files[cur].content, sym)
+            })
+            if goal_set.contains(nxt) {
+                let sig = ""
+                for h in next_hops { sig.push("${h.from_file}>${h.to_file}:${h.symbol}|") }
+                if seen_sig.insert(move sig) {
+                    found.push(CallChainPath { hops: move next_hops })
+                    if found.len() >= 4 { break }
+                }
+            } else if next_hops.len() < depth_lim {
+                let nvis = vis.clone()
+                let _ = nvis.insert(nxt)
+                queue.push_back((nxt, move next_hops, move nvis))
+            }
+        }
+    }
+
+    CallChainReport {
+        from_query: from_query.clone()
+        to_query: to_query.clone()
+        files_indexed: n
+        paths_found: found.len()
+        paths: move found
+    }
+}
+
+/// Renders a zero-dependency, 100% offline self-contained interactive HTML/SVG Graph Explorer (`graph.html`)!
+priv fn render_offline_html_graph_explorer(
+    eng: bloodycontext.engine.Engine,
+    arch_opt: Option<ArchitectureAnalysisReport>,
+) -> str {
+    // Build compact XSS-safe JSON graph payload `{nodes:[...], edges:[...]}`
+    let w = std.json.Writer.new()
+    w.object { mut wr =>
+        wr.key("nodes")
+        wr.array { mut wn =>
+            for c in eng.gov.concepts.nodes {
+                wn.object { mut wo =>
+                    wo.key("id"); wo.str("concept:${c.id}")
+                    wo.key("label"); wo.str(c.id)
+                    wo.key("group"); wo.str(if c.stale_needs_review { "concept_stale" } else { "concept" })
+                    wo.key("meta"); wo.str("${c.kind} | ${c.summary} | WHY: ${c.why}${if c.stale_needs_review { " | STALE: ${c.stale_reason}" } else { "" }}")
+                }
+            }
+            for h in eng.index.graph.nary_hyperedges {
+                if h.retracted { continue }
+                wn.object { mut wo =>
+                    wo.key("id"); wo.str("hyp:${h.id}")
+                    wo.key("label"); wo.str("H#${h.id} (${h.kind})")
+                    wo.key("group"); wo.str("hyperedge")
+                    wo.key("meta"); wo.str("${h.fact_text} | entities: ${std.text.join(h.entities, ", ")}")
+                }
+            }
+            for cl in eng.index.graph.claims {
+                if cl.status == .Superseded { continue }
+                wn.object { mut wo =>
+                    wo.key("id"); wo.str("claim:${cl.claim_id}")
+                    wo.key("label"); wo.str("${cl.subject} [${cl.status.tag()}]")
+                    wo.key("group"); wo.str("claim")
+                    wo.key("meta"); wo.str("${cl.claim_type}: ${cl.predicate} (${cl.evidence_ref})")
+                }
+            }
+            if arch_opt is .Some(arch) {
+                let lim_f = std.num.min(arch.coupling_metrics.len(), 64)
+                for i in 0..lim_f {
+                    let cm = arch.coupling_metrics[i]
+                    wn.object { mut wo =>
+                        wo.key("id"); wo.str("file:${cm.rel_path}")
+                        wo.key("label"); wo.str(cm.rel_path)
+                        wo.key("group"); wo.str(if cm.in_cycle { "code_cycle" } else { "code" })
+                        wo.key("meta"); wo.str("Layer=${cm.layer} Ca=${cm.ca} Ce=${cm.ce} I=${cm.instability} cycle=${cm.in_cycle}")
+                    }
+                }
+            }
+        }
+        wr.key("edges")
+        wr.array { mut we =>
+            for c in eng.gov.concepts.nodes {
+                if c.parent_id is .Some(pid) {
+                    we.object { mut wo =>
+                        wo.key("from"); wo.str("concept:$pid")
+                        wo.key("to"); wo.str("concept:${c.id}")
+                        wo.key("label"); wo.str("parent_of")
+                        wo.key("dashed"); wo.bool(true)
+                    }
+                }
+                for fr in c.file_refs {
+                    we.object { mut wo =>
+                        wo.key("from"); wo.str("concept:${c.id}")
+                        wo.key("to"); wo.str("file:$fr")
+                        wo.key("label"); wo.str("file_ref")
+                        wo.key("dashed"); wo.bool(true)
+                    }
+                }
+            }
+            for ce in eng.gov.concepts.edges {
+                we.object { mut wo =>
+                    wo.key("from"); wo.str("concept:${ce.from_id}")
+                    wo.key("to"); wo.str("concept:${ce.to_id}")
+                    wo.key("label"); wo.str(ce.relation)
+                    wo.key("dashed"); wo.bool(false)
+                }
+            }
+        }
+    }
+    let safe_json = std.json.Writer.finish(move w).replace("</", "<\\/")
+    let html = """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>BloodyContext Offline Knowledge Graph Explorer</title>
+<style>
+  body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif; background:#0c090a; color:#f2ecec; display:flex; height:100vh; overflow:hidden; }
+  aside { width:320px; border-right:1px solid #2a2022; padding:16px; display:flex; flex-direction:column; gap:12px; background:#141011; overflow-y:auto; }
+  h1 { font-size:16px; margin:0; color:#ffd07b; letter-spacing:0.4px; }
+  input { background:#1d1719; border:1px solid #3a2d30; color:#f2ecec; padding:8px 10px; border-radius:6px; width:100%; box-sizing:border-box; }
+  .legend { display:flex; flex-wrap:wrap; gap:6px; font-size:11px; }
+  .pill { padding:3px 7px; border-radius:999px; font-weight:600; color:#0c090a; }
+  #details { font-size:13px; line-height:1.5; background:#1a1416; border:1px solid #2d2326; border-radius:8px; padding:12px; white-space:pre-wrap; word-break:break-word; }
+  main { flex:1; position:relative; }
+  svg { width:100%; height:100%; display:block; }
+  text { fill:#f2ecec; font-size:11px; pointer-events:none; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>BloodyContext Graph Explorer</h1>
+  <input id="q" placeholder="Filter concepts, files, hyperedges, claims..." />
+  <div class="legend">
+    <span class="pill" style="background:#78dcff">Concept</span>
+    <span class="pill" style="background:#ff2414;color:#fff">Stale Drift</span>
+    <span class="pill" style="background:#c482ff">Hyperedge</span>
+    <span class="pill" style="background:#5ee6b0">Claim</span>
+    <span class="pill" style="background:#ffd07b">Code File</span>
+    <span class="pill" style="background:#ff8c42">Cycle</span>
+  </div>
+  <div id="details">Click any node to inspect its rationale (why), file refs, coupling, or hyperedge entities. Dashed lines = parent/file hierarchy; solid lines = typed relations.</div>
+</aside>
+<main><svg id="g"></svg></main>
+<script>
+const DATA = $safe_json;
+const COLORS = { concept:'#78dcff', concept_stale:'#ff2414', hyperedge:'#c482ff', claim:'#5ee6b0', code:'#ffd07b', code_cycle:'#ff8c42' };
+const svg = document.getElementById('g');
+const det = document.getElementById('details');
+const qEl = document.getElementById('q');
+function render(filter) {
+  const f = (filter || '').toLowerCase().trim();
+  const nodes = DATA.nodes.filter(n => !f || n.label.toLowerCase().includes(f) || n.meta.toLowerCase().includes(f) || n.group.includes(f));
+  const idSet = new Set(nodes.map(n => n.id));
+  const edges = DATA.edges.filter(e => idSet.has(e.from) && idSet.has(e.to));
+  const w = svg.clientWidth || 960, h = svg.clientHeight || 680;
+  const cx = w / 2, cy = h / 2, r = Math.min(w, h) * 0.38;
+  const pos = {};
+  nodes.forEach((n, i) => {
+    const a = (2 * Math.PI * i) / Math.max(nodes.length, 1);
+    pos[n.id] = { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) };
+  });
+  let out = '';
+  edges.forEach(e => {
+    const a = pos[e.from], b = pos[e.to];
+    const dash = e.dashed ? ' stroke-dasharray="5,4"' : '';
+    out += '<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '" stroke="#5a4c4f" stroke-width="1.4"' + dash + ' />';
+  });
+  nodes.forEach((n, i) => {
+    const p = pos[n.id], col = COLORS[n.group] || '#ffd07b';
+    out += '<g class="nd" data-i="' + i + '" style="cursor:pointer"><circle cx="' + p.x + '" cy="' + p.y + '" r="9" fill="' + col + '" stroke="#0c090a" stroke-width="2" /><text x="' + (p.x + 12) + '" y="' + (p.y + 4) + '">' + n.label.replace(/</g,'&lt;') + '</text></g>';
+  });
+  svg.innerHTML = out;
+  svg.querySelectorAll('.nd').forEach(el => {
+    el.addEventListener('click', () => {
+      const n = nodes[Number(el.dataset.i)];
+      det.textContent = '[' + n.group.toUpperCase() + '] ' + n.label + '\n\n' + n.meta;
+    });
+  });
+}
+qEl.addEventListener('input', () => render(qEl.value));
+window.addEventListener('resize', () => render(qEl.value));
+render('');
+</script>
+</body>
+</html>
+"""
+    html
+}
+
+// ============================================================================
+// v14/v15 Zero-Dep Obsidian / OKF v0.3 `[[Wikilink]]` Knowledge Vault + Offline `graph.html` Explorer
 // ============================================================================
 
 priv fn wikilink_sanitize(raw: str) -> str {
@@ -2308,25 +2827,67 @@ pub fn export_obsidian_vault(
     write_vault_md_safe(dir, "memory_bank.md", mb_md)?
     files_written.push("memory_bank.md")
 
+    // 4b. concepts.md (`v15` Hierarchical Project ConceptGraph + `why` + drift + conflicts!)
+    let con_cnt: u64 = 0
+    let con_md = "---\nid: bloodycontext_concepts\nkind: concepts\ntrust: verified\n---\n# Hierarchical Project Concept Graph\n\nBack to [[INDEX]].\n\n"
+    wikilinks += 1
+    for cn in eng.gov.concepts.nodes {
+        con_cnt += 1
+        let cw = wikilink_sanitize(cn.id)
+        let st_badge = if cn.stale_needs_review { " **[STALE DRIFT: ${cn.stale_reason}]**" } else { "" }
+        con_md.push("## [[$cw]] (`${cn.kind}`)$st_badge\n\n")
+        wikilinks += 1
+        if cn.parent_id is .Some(pid) {
+            let pw = wikilink_sanitize(pid)
+            con_md.push("- **Parent:** [[$pw]]\n")
+            wikilinks += 1
+        }
+        con_md.push("- **Summary:** ${cn.summary}\n")
+        if !cn.why.is_empty() { con_md.push("- **Why:** ${cn.why}\n") }
+        if !cn.file_refs.is_empty() {
+            let fls: Vec<str> = []
+            for fr in cn.file_refs {
+                let fw = wikilink_sanitize(fr)
+                fls.push("[[$fw]]")
+                wikilinks += 1
+            }
+            con_md.push("- **File Refs:** ${std.text.join(fls, ", ")}\n")
+        }
+        con_md.push("\n")
+    }
+    if !eng.gov.concepts.conflicts.is_empty() {
+        con_md.push("## Unresolved Branch-Merge Conflicts\n\n")
+        for cf in eng.gov.concepts.conflicts {
+            con_md.push("- **${cf.merge_group_id}** (`${cf.canonical_id}`): left=`${cf.left_summary}` vs right=`${cf.right_summary}`\n")
+        }
+    }
+    if con_cnt == 0 { con_md.push("_No hierarchical project concepts recorded yet._\n") }
+    write_vault_md_safe(dir, "concepts.md", con_md)?
+    files_written.push("concepts.md")
+
     // 5. architecture.md
     let layers_cnt: u64 = 0
+    let arch_opt: Option<ArchitectureAnalysisReport> = .None
     let arch_md = "---\nid: bloodycontext_architecture\nkind: architecture\ntrust: verified\n---\n# Repository & ContextGraph Architecture\n\nBack to [[INDEX]].\n\n"
     wikilinks += 1
     match jail_opt {
         .Some(jail) => {
             let tour = cache.guided_tour(jail, 16, 2_400)
             let aud = cache.audit_codegraph(jail)
+            let arch = cache.analyze_architecture(jail)
             layers_cnt = tour.layers_present.len()
             arch_md.push("## Layer Topology\n\n```mermaid\n${tour.mermaid_diagram}```\n\n")
             arch_md.push("- **Indexed Files:** ${aud.files_indexed} | **Symbols:** ${aud.total_symbols}\n")
             arch_md.push("- **Typed Edges:** calls=${aud.call_edges}, imports=${aud.import_edges}, implements=${aud.implements_edges}, config=${aud.config_edges}, endpoints=${aud.endpoint_edges}, tests=${aud.test_edges}, rules=${aud.rule_edges}\n")
-            arch_md.push("- **Stack-Graph Shadowed Collisions Avoided:** ${aud.shadowed_collisions_avoided}\n\n")
+            arch_md.push("- **Stack-Graph Shadowed Collisions Avoided:** ${aud.shadowed_collisions_avoided}\n")
+            arch_md.push("- **Tarjan File Circular Deps:** ${arch.circular_deps.len()} | **SDP Violations:** ${arch.sdp_violations.len()} | **Hubs:** ${arch.hub_nodes.len()}\n\n")
             arch_md.push("## Guided Architecture Walkthrough\n\n")
             for st in tour.steps {
                 let fw = wikilink_sanitize(st.rel_path)
                 arch_md.push("${st.order}. **[[$fw]]** (`${st.layer}`, fan-in=${st.fan_in}) — ${st.explanation}\n")
                 wikilinks += 1
             }
+            arch_opt = .Some(move arch)
         }
         .None => {
             let ins = eng.index.graph.build_community_insights()
@@ -2346,14 +2907,16 @@ pub fn export_obsidian_vault(
     for n in eng.ledger_c.ledger.active_nodes() { let _ = live_ids.insert(n.id.raw) }
     let health = eng.index.graph.audit_health(live_ids)
     let idx_md = "---\nid: vault_index\nkind: index\ntrust: verified\n---\n# BloodyContext Knowledge Vault\n\n"
-    idx_md.push("Deterministic Obsidian / OKF v0.3 knowledge export (zero LLM).\n\n")
+    idx_md.push("Deterministic Obsidian / OKF v0.3 knowledge export + offline interactive `graph.html` (zero LLM, zero deps).\n\n")
     idx_md.push("## Navigation\n\n")
+    idx_md.push("- [[concepts]] — $con_cnt hierarchical project concepts (with `why` &amp; drift tracking)\n")
     idx_md.push("- [[decisions]] — $dec_cnt architectural decisions\n")
     idx_md.push("- [[claims]] — $cl_cnt structured verification claims\n")
     idx_md.push("- [[hyperedges]] — $he_cnt N-ary factual hyperedges\n")
     idx_md.push("- [[memory_bank]] — $mb_cnt cross-session episodes\n")
-    idx_md.push("- [[architecture]] — $layers_cnt architectural layers / communities\n\n")
-    wikilinks += 5
+    idx_md.push("- [[architecture]] — $layers_cnt architectural layers / communities\n")
+    idx_md.push("- Interactive Offline Explorer: `graph.html`\n\n")
+    wikilinks += 6
     idx_md.push("## Graph Health Summary\n\n")
     idx_md.push("- **Healthy:** `${health.healthy}` | **Nodes:** `${health.total_nodes}` | **Active Typed Edges:** `${health.active_typed_edges}`\n")
     idx_md.push("- **Active Facts:** `${health.active_facts}` | **Active Claims:** `${health.active_claims}` | **Active Hyperedges:** `${health.active_hyperedges}`\n")
@@ -2361,15 +2924,22 @@ pub fn export_obsidian_vault(
     write_vault_md_safe(dir, "INDEX.md", idx_md)?
     files_written.push("INDEX.md")
 
+    // 7. graph.html (zero-dep self-contained interactive SVG explorer!)
+    let html_body = render_offline_html_graph_explorer(eng, arch_opt)
+    write_vault_md_safe(dir, "graph.html", html_body)?
+    files_written.push("graph.html")
+
     VaultExportReport {
         out_dir: dir.clone()
         files_written: move files_written
         decisions_exported: dec_cnt
         claims_exported: cl_cnt
         hyperedges_exported: he_cnt
+        concepts_exported: con_cnt
         memory_episodes_exported: mb_cnt
         code_layers_exported: layers_cnt
         wikilinks_emitted: wikilinks
+        html_explorer_path: std.path.join(dir, "graph.html")
     }
 }
 
@@ -2496,12 +3066,54 @@ test "codegraph v14: stack-graph precedence shadowing disambiguates same-named s
             pin: true
         })
         let vrep = export_obsidian_vault("/v14vault", mut eng, mut cache, .Some(jail))?
-        assert vrep.files_written.len() == 6
+        assert vrep.files_written.len() == 8
         assert vrep.hyperedges_exported >= 1
         assert vrep.wikilinks_emitted >= 8
         let idx_raw = std.sys.Fs.read_text("/v14vault/INDEX.md")?
         let he_raw = std.sys.Fs.read_text("/v14vault/hyperedges.md")?
         let arch_raw = std.sys.Fs.read_text("/v14vault/architecture.md")?
-        assert idx_raw.contains("[[hyperedges]]") && he_raw.contains("[[") && arch_raw.contains("flowchart LR")
+        let html_raw = std.sys.Fs.read_text("/v14vault/graph.html")?
+        assert idx_raw.contains("[[hyperedges]]") && he_raw.contains("[[") && arch_raw.contains("flowchart LR") && html_raw.contains("BloodyContext Graph Explorer")
+    }
+}
+
+test "codegraph v15: Tarjan SCC file cycles, Robert C. Martin Ca/Ce/I coupling & SDP violations, trace_call_chain & offline graph.html explorer" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/v15repo/src")?
+        // Deliberate 2-file cycle (alpha <-> beta) + linear chain (entry -> stable_core -> volatile_leaf -> sink)
+        std.sys.write_text("/v15repo/src/alpha.rs", "use crate::beta::BetaCall;\npub fn AlphaCall() -> u64 { BetaCall() }\n")?
+        std.sys.write_text("/v15repo/src/beta.rs", "use crate::alpha::AlphaCall;\npub fn BetaCall() -> u64 { AlphaCall() }\n")?
+        std.sys.write_text("/v15repo/src/entry.rs", "use crate::stable_core::CoreDispatch;\npub fn RunEntry() -> u64 { CoreDispatch() }\n")?
+        std.sys.write_text("/v15repo/src/client_a.rs", "use crate::stable_core::CoreDispatch;\npub fn ClientA() -> u64 { CoreDispatch() }\n")?
+        std.sys.write_text("/v15repo/src/client_b.rs", "use crate::stable_core::CoreDispatch;\npub fn ClientB() -> u64 { CoreDispatch() }\n")?
+        std.sys.write_text("/v15repo/src/stable_core.rs", "use crate::volatile_leaf::VolatileWork;\npub fn CoreDispatch() -> u64 { VolatileWork() }\n")?
+        std.sys.write_text("/v15repo/src/volatile_leaf.rs", "use crate::sink_a::SinkA;\nuse crate::sink_b::SinkB;\npub fn VolatileWork() -> u64 { SinkA() + SinkB() }\n")?
+        std.sys.write_text("/v15repo/src/sink_a.rs", "pub fn SinkA() -> u64 { 1 }\n")?
+        std.sys.write_text("/v15repo/src/sink_b.rs", "pub fn SinkB() -> u64 { 2 }\n")?
+
+        let jail = WorkspaceJail.new("/v15repo", true)
+        let cache = CodeGraphCache.new("/v15repo")
+
+        // 1. Tarjan SCC detects exact 2-file cycle (alpha.rs <-> beta.rs), stable_core hub (Ca=3), and SDP violation (stable_core -> volatile_leaf)!
+        let arch = cache.analyze_architecture(jail)
+        assert arch.files_indexed == 9
+        assert arch.circular_deps.len() == 1 && arch.circular_deps[0].len() == 2
+        assert !arch.hub_nodes.is_empty() && arch.hub_nodes[0].rel_path == "src/stable_core.rs" && arch.hub_nodes[0].ca == 3
+        assert !arch.sdp_violations.is_empty() && arch.sdp_violations[0].caller == "src/stable_core.rs" && arch.sdp_violations[0].callee == "src/volatile_leaf.rs"
+        assert !arch.healthy
+
+        // 2. Shortest Call-Chain Tracer: RunEntry -> SinkA (3 hops: entry -> stable_core -> volatile_leaf -> sink_a)!
+        let cc = cache.trace_call_chain(jail, "RunEntry", "SinkA", 5)
+        assert cc.paths_found >= 1 && cc.paths[0].hops.len() == 3
+        assert cc.paths[0].hops[0].from_file == "src/entry.rs" && cc.paths[0].hops[2].to_file == "src/sink_a.rs"
+
+        // 3. Offline self-contained `graph.html` renders Concepts, Stale Drift & Cycle files!
+        let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v15())
+        let _ = eng.gov.concepts.upsert_concept("core_dispatch", "module", .None, "Central router", "Keeps clients decoupled", ["src/stable_core.rs"], [], 1)
+        let _ = eng.gov.concepts.mark_stale_for_files(["src/stable_core.rs"], "edit")
+        let vrep = export_obsidian_vault("/v15vault", mut eng, mut cache, .Some(jail))?
+        assert vrep.concepts_exported == 1 && vrep.html_explorer_path.ends_with("graph.html")
+        let html = std.sys.Fs.read_text("/v15vault/graph.html")?
+        assert html.contains("concept_stale") && html.contains("code_cycle") && html.contains("Keeps clients decoupled")
     }
 }
