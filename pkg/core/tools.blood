@@ -98,4 +98,8 @@ pub enum ToolCall {
     SharedContextPut { key: str, payload: str, owner_agent: str, summary: str }
     SharedContextGet { key: str, full: bool }
     ManageSpec { action: str, spec_id: str, title: str, body: str, status: str, acceptance_criteria: Vec<str> }
+    QueryContextPaths { query: str, max_paths: u64, max_hops: u64 }
+    ExtractSteinerSubgraph { query: str, max_terminals: u64 }
+    InspectCommunityInsights { query: Option<str>, max_communities: u64 }
+    QueryTemporalTimeline { fact_key: Option<str>, include_invalidated: bool, limit: u64 }
 }

@@ -210,12 +210,13 @@ pub fn apply_deep_fold(
     (fid, saved)
 }
 
-/// Applies a Markov Reset: stubs all prior non-pinned tool nodes and appends a pinned `FoldNode` Markov capsule!
-pub fn apply_markov_reset(
+/// Applies a Markov Reset: stubs all prior non-pinned/non-protected tool nodes and appends a pinned `FoldNode` Markov capsule!
+pub fn apply_markov_reset_protected(
     mut ledger: bloodycontext.ledger.DagLedger,
     mut merkle: bloodycontext.ledger.MerkleStore,
     ssa: bloodycontext.compiler.SsaTracker,
     guard: bloodycontext.governance.InvariantGuard,
+    protected_ids: Set<u64>,
     turn: u64,
     user_epoch: u64,
     keep_recent: u64,
@@ -229,7 +230,7 @@ pub fn apply_markov_reset(
     let orig_toks: u64 = 0
     for i in 0..cut {
         let n = active_nodes[i]
-        if n.pinned_override || n.stability_zone == .Zone0Immutable { continue }
+        if n.pinned_override || n.stability_zone == .Zone0Immutable || protected_ids.contains(n.id.raw) { continue }
         folded_ids.push(n.id)
         orig_toks += n.active_token_count()
         saved += stub_tool_node(mut ledger, mut merkle, n.id, .Offloaded, bpt)
@@ -284,6 +285,20 @@ pub fn apply_markov_reset(
     (cid, saved)
 }
 
+/// Applies a Markov Reset: stubs all prior non-pinned tool nodes and appends a pinned `FoldNode` Markov capsule!
+pub fn apply_markov_reset(
+    mut ledger: bloodycontext.ledger.DagLedger,
+    mut merkle: bloodycontext.ledger.MerkleStore,
+    ssa: bloodycontext.compiler.SsaTracker,
+    guard: bloodycontext.governance.InvariantGuard,
+    turn: u64,
+    user_epoch: u64,
+    keep_recent: u64,
+    bpt: f64,
+) -> (Option<bloodycontext.NodeId>, u64) {
+    apply_markov_reset_protected(mut ledger, mut merkle, ssa, guard, Set.new(), turn, user_epoch, keep_recent, bpt)
+}
+
 /// Theorem 6.1 (Subject Reduction / Zero-Loss Conservation) runtime verifier:
 /// Checks that every `Stub` artifact hash resolves in `MerkleStore` and every required pinned node survived!
 pub fn verify_subject_reduction(
@@ -323,13 +338,14 @@ priv fn active_total_tokens(ledger: bloodycontext.ledger.DagLedger) -> u64 {
     tot
 }
 
-/// Unified S1-S5 Hard-Budget Ladder (Bug #11 fix: guarantees active trajectory NEVER exceeds `hard_budget`!).
-pub fn enforce_hard_budget_s1_s5(
+/// Unified S1-S5 Hard-Budget Ladder with demand-paged protection (never re-stubs nodes demanded on the current turn!).
+pub fn enforce_hard_budget_s1_s5_protected(
     mut ledger: bloodycontext.ledger.DagLedger,
     mut merkle: bloodycontext.ledger.MerkleStore,
     ssa: bloodycontext.compiler.SsaTracker,
     guard: bloodycontext.governance.InvariantGuard,
     dead_nodes: Set<u64>,
+    protected_ids: Set<u64>,
     turn: u64,
     user_epoch: u64,
     hard_budget: u64,
@@ -348,22 +364,21 @@ pub fn enforce_hard_budget_s1_s5(
     let saved: u64 = 0
     let max_stage: u64 = 0
 
-    // Stage S1: Kill SSA-superseded dead reads ONLY when actively sweeping or over hard budget
-    // (preserving frozen KV prefix stability while LazySweep rents dead prefix tokens!).
+    // Stage S1: Kill SSA-superseded dead reads ONLY when actively sweeping or over hard budget.
     if active_total_tokens(ledger) > hard_budget {
         for n in ledger.active_nodes() {
-            if dead_nodes.contains(n.id.raw) && !n.pinned_override {
+            if dead_nodes.contains(n.id.raw) && !n.pinned_override && !protected_ids.contains(n.id.raw) {
                 let s = stub_tool_node(mut ledger, mut merkle, n.id, .Offloaded, bpt)
                 if s > 0 { saved += s; ops += 1; max_stage = std.num.max(max_stage, 1) }
             }
         }
     }
 
-    // Stage S2: Live-zone structural crush any remaining `Full` bulky payloads.
+    // Stage S2: Live-zone structural crush any remaining `Full` bulky payloads (protecting current-turn demand-paged nodes!).
     if active_total_tokens(ledger) > hard_budget {
         for n in ledger.active_nodes() {
             if active_total_tokens(ledger) <= hard_budget { break }
-            if n.pinned_override || n.stability_zone == .Zone0Immutable { continue }
+            if n.pinned_override || n.stability_zone == .Zone0Immutable || protected_ids.contains(n.id.raw) { continue }
             if n.kind is .ToolSpan(sp) {
                 if sp.outcome is .Full { hash, body, ssa_version, raw_bytes, token_count } {
                     let ctx = bloodycontext.transform.CrushContext {
@@ -407,26 +422,26 @@ pub fn enforce_hard_budget_s1_s5(
         }
     }
 
-    // Stage S3: Offload oldest non-pinned `Full`/`Crushed` tool spans to Merkle pointer stubs.
+    // Stage S3: Offload oldest non-pinned/non-protected `Full`/`Crushed` tool spans to Merkle pointer stubs.
     if active_total_tokens(ledger) > hard_budget {
         let path = ledger.active_nodes()
         let keep_tail = path.len().saturating_sub(2)
         for i in 0..keep_tail {
             if active_total_tokens(ledger) <= hard_budget { break }
             let n = path[i]
-            if n.pinned_override || n.stability_zone == .Zone0Immutable { continue }
+            if n.pinned_override || n.stability_zone == .Zone0Immutable || protected_ids.contains(n.id.raw) { continue }
             let s = stub_tool_node(mut ledger, mut merkle, n.id, .Offloaded, bpt)
             if s > 0 { saved += s; ops += 1; max_stage = std.num.max(max_stage, 3) }
         }
     }
 
-    // Stage S4: Deep-fold oldest contiguous non-pinned episode.
+    // Stage S4: Deep-fold oldest contiguous non-pinned/non-protected episode.
     if active_total_tokens(ledger) > hard_budget {
         let path = ledger.active_nodes()
         let fold_ids: Vec<bloodycontext.NodeId> = []
         let lim = path.len().saturating_sub(2)
         for i in 0..lim {
-            if !path[i].pinned_override && path[i].stability_zone != .Zone0Immutable {
+            if !path[i].pinned_override && path[i].stability_zone != .Zone0Immutable && !protected_ids.contains(path[i].id.raw) {
                 fold_ids.push(path[i].id)
             }
         }
@@ -436,9 +451,9 @@ pub fn enforce_hard_budget_s1_s5(
         }
     }
 
-    // Stage S5: Emergency Markov capsule reset preserving pinned invariants + newest turns.
+    // Stage S5: Emergency Markov capsule reset preserving pinned invariants + protected nodes + newest turns.
     if active_total_tokens(ledger) > hard_budget {
-        let (_, s) = apply_markov_reset(mut ledger, mut merkle, ssa, guard, turn, user_epoch, 2, bpt)
+        let (_, s) = apply_markov_reset_protected(mut ledger, mut merkle, ssa, guard, protected_ids, turn, user_epoch, 2, bpt)
         saved += s; ops += 1; max_stage = 5
     }
 
@@ -451,6 +466,23 @@ pub fn enforce_hard_budget_s1_s5(
         subject_reduction_ok: sr_ok
         strong_normalization_ok: sn_ok
     }
+}
+
+/// Unified S1-S5 Hard-Budget Ladder (Bug #11 fix: guarantees active trajectory NEVER exceeds `hard_budget`!).
+pub fn enforce_hard_budget_s1_s5(
+    mut ledger: bloodycontext.ledger.DagLedger,
+    mut merkle: bloodycontext.ledger.MerkleStore,
+    ssa: bloodycontext.compiler.SsaTracker,
+    guard: bloodycontext.governance.InvariantGuard,
+    dead_nodes: Set<u64>,
+    turn: u64,
+    user_epoch: u64,
+    hard_budget: u64,
+    bpt: f64,
+) -> RewriteStats {
+    enforce_hard_budget_s1_s5_protected(
+        mut ledger, mut merkle, ssa, guard, dead_nodes, Set.new(), turn, user_epoch, hard_budget, bpt
+    )
 }
 
 test "rewrite: R_stub/R_unfold zero-loss round-trip, S1-S5 hard budget, Subject Reduction & Strong Normalization" {

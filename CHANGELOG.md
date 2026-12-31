@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.0.8] - 2026-12-31
+
+Frontier Wave-8 release (**`BloodyContext v9`**, now `EngineConfig.default()`), upgrading the Unified ContextGraph with five 2025–2026 graph-retrieval and bi-temporal memory algorithms — **MAGMA** (ACL 2026 4-view query-intent routing), **PathRAG** (AAAI 2025/2026 excess-degree hub-dampened flow propagation), **G-Retriever** (NeurIPS 2024/2025 Node-Weighted Prize-Collecting Steiner Tree bridge preservation), **G-Memory** (Leiden hierarchical community synthesis), and **Graphiti** (non-destructive bi-temporal fact supersession & surgical clause redaction) — natively in pure `caps: []` Blood `0.0.24` (`35/35` release tests passing, `0` lint warnings, **55 MCP tools**, **60-workload / 1,010-turn** arena).
+
+### Added
+- **MAGMA 4-View Multi-Graph Query-Adaptive Routing (`magma_multiview_routing`)** (`pkg/core/graph.blood`, `pkg/core/types.blood`, `pkg/core/engine.blood`):
+  - Added `GraphEdgeKind.TemporalNext` and `GraphEdgeKind.MentionsEntity` (15 typed edge kinds total), zero-clone `O(1)`-indexed `ViewGraph`, 5-way `QueryIntent` classification (`CausalDebug`, `TemporalEvolution`, `SkillSpec`, `GlobalSynthesis`, `Balanced`), structural edge alignment $\phi(r, \mathcal{T}_q)$, and `magma_multiview_ppr_with_view` with CamelCase-only entity stemming (`is_distinctive_camel_entity`).
+- **PathRAG Hub-Dampened Flow Propagation & Multi-Hop Relational Paths (`pathrag_hub_dampened_flow`)** (`pkg/core/graph.blood`, `pkg/core/engine.blood`, `pkg/core/rewrite.blood`):
+  - Added `pathrag_flow_with_view` with excess-degree hub dampening (`max(d_u - 3, 1)^0.45 * max(d_v - 3, 1)^0.55`), early-stopping pruning $\theta$, bounded non-seed accumulation (`<= 0.95`), resource/error-guarded semantic multi-hop stub paging, and `enforce_hard_budget_s1_s5_protected` protecting current-turn demand-paged nodes (`W56` Recall `99.2% → 100.0%`, `W36` Cost `-5.4%`).
+- **G-Retriever Node-Weighted PCST Connected Subgraph (`pcst_connected_subgraph`)** (`pkg/core/graph.blood`, `pkg/core/engine.blood`):
+  - Added `extract_pcst_with_view` penalizing umbrella hub shortcuts (`deg >= 4`), discounting semantic `.Decision`/`.Error`/`.Spec`/`.Skill` bridges, and protecting internal degree-$\ge 2$ Steiner connectors under tight 4K SLM windows (`W57` `100.0%` Recall, `0` crashes).
+- **G-Memory Hierarchical Leiden Community Synthesis (`gmemory_community_insights`)** (`pkg/core/graph.blood`, `pkg/core/engine.blood`):
+  - Added `build_community_insights` compiling per-community exemplar, epoch-span, entity, and multi-decision insight cards on `GlobalSynthesis` queries (`W58` Recall `97.7% → 100.0%`, Goldi `87.4 → 87.9`) with zero latency overhead on local turns.
+- **Graphiti Non-Destructive Bi-Temporal Fact Supersession & Surgical Clause Redaction (`graphiti_fact_supersession`)** (`pkg/core/graph.blood`, `pkg/core/engine.blood`, `pkg/store/persistent.blood`):
+  - Added `BitemporalFact` (`valid_from_turn`, `invalid_at_turn`, `superseded_by_node`), declarative fact/config extraction, automatic `Supersedes` wiring + `.Superseded` badge evolution, surgical clause redaction preserving pinned Turn-1 invariants verbatim while scrubbing stale contradicted clauses (`W59` Goldi `86.5 → 89.7`, Inv% `94.4% → 100.0%`; `W60` Goldi `88.6 → 90.3`, Inv% `97.2% → 100.0%`), GDPR `purge_matching_facts`, and full `EpistemicSnapshot` + WAL rehydration.
+- **4 New ContextGraph SDK & MCP Tools (`47` Pure SDK / `55` MCP Tools Total)** (`pkg/core/tools.blood`, `pkg/server/mcp.blood`, `pkg/server/setup.blood`):
+  - Added `query_context_paths`, `extract_steiner_subgraph`, `inspect_community_insights`, and `query_temporal_timeline` with full JSON Schemas and live `bloodycontext doctor` 55-tool verification.
+- **60-Workload Arena (`W55`–`W60`), 29-Layer Ablations & Wave-8 Research Report** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/08_frontier_contextgraph_v9_2026.md`).
+
+### Benchmarks (`BloodyContext v9` vs `v8` / Baselines on 60 Workloads, 1,010 Turns, Native `--release`)
+- **Strict Pareto Dominance Across All 19 Strategies:** **`93.5`** Goldi (**`92.9`** `Goldi$`), and the **ONLY strategy out of 19 achieving `100.0%` Recall, `100.0%` Inv%, lowest Cost (`$1.5041`), lowest MeanTok (`1,659`), lowest Rot (`0.02`), `0.0%` Fault%, and `0` Crashes** (`-56.8%` vs `HeadroomCrush`, `-63.0%` vs `KeepAll`, `-66.4%` vs `ObsMask`, `2.16 ms` p95).
+- **Zero Regressions Across `W1`–`W54` + Strict Wins:** `W36` (`-5.4%` cost), `W37` (`-3.9%` cost), `W41` (`-2.5%` cost), `W55` (`100.0%` Recall), `W56` (`99.2% → 100.0%` Recall), `W57` (`100.0%` Recall), `W58` (`97.7% → 100.0%` Recall), `W59` (`+3.2` Goldi, `94.4% → 100.0%` Inv%), `W60` (`+1.7` Goldi, `97.2% → 100.0%` Inv%).
+- **Paired Exact McNemar (1,010 turns):** vs `B3:ObsMask(M=10)` → **`wins=111, losses=0, p=0.000000`**; vs `B6:HeadroomCrush` → **`wins=61, losses=0, p=0.000000`**.
+
+---
+
 ## [v0.0.7] - 2026-12-31
 
 Frontier Wave-7 release (**`BloodyContext v8`**, now `EngineConfig.default()`), integrating query-aware abstention safety gates, severity-aware Drain digit preservation, negated contrast & tight 3-hop coreference extraction, harness-stripping task difficulty routing, a pre-model native shell squeezer (`PreToolUse`), ask-pinned proxy memoization, and one-command harness `setup`/`uninstall`/`doctor` inspired by **[`supercompress/supercompress`](https://github.com/supercompress/supercompress)** — validated across an expanded **54-workload / 892-turn** arena (`33/33` release tests passing, `0` lint warnings).

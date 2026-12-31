@@ -54,6 +54,10 @@ pub struct ContextGraph {
     pub out_weight: Map<u64, f64>
     pub node_meta: std.OrderedMap<u64, GraphNodeMeta>
     pub typed_edges: Vec<TypedEdge>
+    pub facts: Vec<BitemporalFact>
+    pub next_fact_id: u64
+    pub cached_insights: Vec<CommunityInsight>
+    pub insights_dirty: bool
 }
 
 pub fn ContextGraph.new() -> ContextGraph {
@@ -62,7 +66,88 @@ pub fn ContextGraph.new() -> ContextGraph {
         out_weight: Map.new()
         node_meta: std.OrderedMap.new()
         typed_edges: []
+        facts: []
+        next_fact_id: 1
+        cached_insights: []
+        insights_dirty: false
     }
+}
+
+/// MAGMA (ACL 2026) Query-Intent Classification driving 4-view orthogonal edge routing.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum QueryIntent {
+    CausalDebug
+    TemporalEvolution
+    SkillSpec
+    GlobalSynthesis
+    EntityLookup
+    Balanced
+}
+
+pub fn QueryIntent.tag(q: QueryIntent) -> str {
+    match q {
+        .CausalDebug => "CAUSAL_DEBUG"
+        .TemporalEvolution => "TEMPORAL_EVOLUTION"
+        .SkillSpec => "SKILL_SPEC"
+        .GlobalSynthesis => "GLOBAL_SYNTHESIS"
+        .EntityLookup => "ENTITY_LOOKUP"
+        .Balanced => "BALANCED"
+    }
+}
+
+/// Concise high-flow relational path returned by PathRAG hub-dampened flow propagation.
+@derive(Show, std.Json)
+pub struct RelationalPath {
+    pub nodes: Vec<u64>
+    pub edge_kinds: Vec<bloodycontext.GraphEdgeKind>
+    pub flow_score: f64
+}
+
+/// Connected minimal Steiner subgraph returned by G-Retriever PCST extraction.
+@derive(Show, std.Json)
+pub struct PcstSubgraph {
+    pub terminal_nodes: Vec<u64>
+    pub steiner_bridges: Vec<u64>
+    pub edges: Vec<TypedEdge>
+    pub total_prize: f64
+    pub total_cost: f64
+    pub net_objective: f64
+}
+
+/// G-Memory / GAM Hierarchical Leiden Community Insight card (zero-LLM deterministic synthesis).
+@derive(Show, std.Json)
+pub struct CommunityInsight {
+    pub community_id: u64
+    pub member_nodes: Vec<u64>
+    pub exemplar_node: u64
+    pub epoch_min: u64
+    pub epoch_max: u64
+    pub key_entities: Vec<str>
+    pub key_badges: Vec<str>
+    pub insight_digest: str
+    pub conductance: f64
+}
+
+/// Graphiti Bi-Temporal Declarative Fact record supporting non-destructive supersession & point-in-time audit.
+@derive(Show, std.Json)
+pub struct BitemporalFact {
+    pub fact_id: u64
+    pub fact_key: str
+    pub fact_value: str
+    pub raw_snippet: str
+    pub source_node: u64
+    pub valid_from_turn: u64
+    pub invalid_at_turn: Option<u64>
+    pub superseded_by_node: Option<u64>
+}
+
+/// Result returned when ingesting declarative facts & resolving Graphiti supersessions.
+@derive(Show, std.Json)
+pub struct FactResolutionOutcome {
+    pub recorded_facts: u64
+    pub superseded_fact_ids: Vec<u64>
+    pub superseded_nodes: Vec<u64>
+    pub fully_superseded_nodes: Vec<u64>
 }
 
 /// Registers or updates a categorized, badged node in the Unified ContextGraph.
@@ -131,6 +216,7 @@ pub fn ContextGraph.add_typed_edge(
     g.typed_edges.push(TypedEdge {
         from, to, kind, weight, created_turn: turn, invalidated_turn: .None
     })
+    g.insights_dirty = true
 }
 
 /// Bitemporally invalidates active typed edges incident to a superseded node (Graphiti semantics),
@@ -141,6 +227,7 @@ pub fn ContextGraph.invalidate_edges_for_node(mut g: ContextGraph, node_id: u64,
         if (e.from == node_id || e.to == node_id) && e.invalidated_turn is .None
             && e.kind != .FixedBy && e.kind != .Supersedes {
             g.typed_edges[i] = TypedEdge { invalidated_turn: .Some(turn), ..e }
+            g.insights_dirty = true
         }
     }
 }
@@ -334,6 +421,12 @@ pub fn ContextGraph.remove_node(mut g: ContextGraph, u: u64) {
         if e.from != u && e.to != u { kept_te.push(e) }
     }
     g.typed_edges = move kept_te
+    let kept_f: Vec<BitemporalFact> = []
+    for f in move std.mem.take(mut g.facts) {
+        if f.source_node != u && f.superseded_by_node != .Some(u) { kept_f.push(move f) }
+    }
+    g.facts = move kept_f
+    g.insights_dirty = true
     for k in g.adj.keys() {
         if g.adj.get_cloned(k) is .Some(es) {
             let kept: Vec<GraphEdge> = []
@@ -348,6 +441,1313 @@ pub fn ContextGraph.remove_node(mut g: ContextGraph, u: u64) {
             g.out_weight.insert(k, sum_w)
         }
     }
+}
+
+/// GDPR zero-residue purge of any bitemporal facts whose key, value, or raw snippet contains `needle_lower`.
+pub fn ContextGraph.purge_matching_facts(mut g: ContextGraph, needle_lower: str) -> u64 {
+    if needle_lower.is_empty() { return 0 }
+    let kept: Vec<BitemporalFact> = []
+    let removed: u64 = 0
+    for f in move std.mem.take(mut g.facts) {
+        let hit = std.text.ascii_lower_str(f.fact_key).contains(needle_lower)
+            || std.text.ascii_lower_str(f.fact_value).contains(needle_lower)
+            || std.text.ascii_lower_str(f.raw_snippet).contains(needle_lower)
+        if hit { removed += 1 } else { kept.push(move f) }
+    }
+    g.facts = move kept
+    if removed > 0 { g.insights_dirty = true }
+    removed
+}
+
+// ============================================================================
+// 1B. Frontier 2026 ContextGraph v9 Engines (Zero-LLM, Deterministic, Pure `caps: []`)
+//   - MAGMA (ACL 2026): 4-View Orthogonal Multi-Graph Query-Adaptive Routing
+//   - PathRAG (AAAI 2025/2026): Hub-Dampened Flow-Based Relational Path Pruning
+//   - G-Retriever (NeurIPS 2024/2025): Prize-Collecting Steiner Tree (PCST) Bridge Extraction
+//   - G-Memory / GAM (2025/2026): Hierarchical Leiden Community Insight Synthesis
+//   - Graphiti / Mem0 (2025): Bi-Temporal Declarative Fact & Config Supersession
+// ============================================================================
+
+/// Zero-LLM deterministic MAGMA query-intent classifier (`O(|q|)`).
+pub fn classify_query_intent(query: str) -> QueryIntent {
+    let ql = std.text.ascii_lower_str(query.trim())
+    if ql.is_empty() { return .Balanced }
+
+    let causal_s: u64 = 0
+    let temp_s: u64 = 0
+    let spec_s: u64 = 0
+    let global_s: u64 = 0
+    let entity_s: u64 = 0
+
+    let causal_kws: [str; 14] = [
+        "why ", "error", "fail", "crash", "bug", "fix ", "root cause", "trace",
+        "broke", "panic", "exception", "mismatch", "debug", "diagnos"
+    ]
+    for k in causal_kws { if ql.contains(k) { causal_s += 2 } }
+    if ql.starts_with("why") { causal_s += 2 }
+
+    let temp_kws: [str; 14] = [
+        "changed", "previously", "before ", "after ", "history", "timeline", "latest",
+        "current config", "replaced", "migrated", "switched", "superseded", "originally", "in what order"
+    ]
+    for k in temp_kws { if ql.contains(k) { temp_s += 2 } }
+    if ql.contains("now use") || ql.contains("updated ") || ql.contains("active config") { temp_s += 2 }
+
+    let spec_kws: [str; 12] = [
+        "spec", "skill", "rule", "contract", "acceptance", "policy",
+        "guideline", "constraint", "invariant", "compliance", "audit", "agents.md"
+    ]
+    for k in spec_kws { if ql.contains(k) { spec_s += 2 } }
+
+    let global_kws: [str; 12] = [
+        "overview", "summarize", "summary", "architecture", "across all", "all subsystems",
+        "everything we", "holistic", "full picture", "recap", "high-level", "synthesize"
+    ]
+    for k in global_kws { if ql.contains(k) { global_s += 3 } }
+    if ql.contains("across ") && (ql.contains("module") || ql.contains("system") || ql.contains("service") || ql.contains("component")) {
+        global_s += 3
+    }
+
+    if ql.contains(".rs") || ql.contains(".blood") || ql.contains(".ts") || ql.contains(".py")
+        || ql.contains(".go") || ql.contains("::") || ql.contains("src/") || ql.contains("pkg/") {
+        entity_s += 2
+    }
+    if ql.contains("where ") || ql.contains("which file") || ql.contains("locate ") || ql.contains("symbol") {
+        entity_s += 2
+    }
+
+    let best = QueryIntent.Balanced
+    let best_s: u64 = 1
+    if global_s > best_s { best_s = global_s; best = .GlobalSynthesis }
+    if temp_s > best_s { best_s = temp_s; best = .TemporalEvolution }
+    if causal_s > best_s { best_s = causal_s; best = .CausalDebug }
+    if spec_s > best_s { best_s = spec_s; best = .SkillSpec }
+    if entity_s > best_s { best = .EntityLookup }
+    best
+}
+
+/// MAGMA structural alignment `phi(edge_kind, query_intent) = w_{T_q}^T 1_r`.
+pub fn magma_edge_alignment(kind: bloodycontext.GraphEdgeKind, intent: QueryIntent) -> f64 {
+    match intent {
+        .CausalDebug => match kind {
+            .TriggeredError => 2.25
+            .FixedBy => 2.15
+            .DecidedBecause => 1.75
+            .CausalParent => 1.45
+            .ModifiesResource => 1.35
+            .MentionsEntity => 1.05
+            .GoalRequires => 0.80
+            .CoEpisodePeer => 0.80
+            .SharedHandoff => 0.80
+            .ImplementsSpec => 0.70
+            .GovernsScope => 0.70
+            .SkillGuides => 0.65
+            .Supersedes => 0.55
+            .TemporalNext => 0.45
+            .ToolProduced => 1.15
+        }
+        .TemporalEvolution => match kind {
+            .Supersedes => 2.35
+            .TemporalNext => 2.05
+            .ModifiesResource => 1.80
+            .DecidedBecause => 1.55
+            .FixedBy => 1.45
+            .CausalParent => 1.25
+            .GoalRequires => 0.90
+            .MentionsEntity => 1.10
+            .ImplementsSpec => 0.85
+            .SkillGuides => 0.65
+            .TriggeredError => 1.05
+            .ToolProduced => 0.95
+            .CoEpisodePeer => 0.80
+            .GovernsScope => 0.70
+            .SharedHandoff => 0.80
+        }
+        .SkillSpec => match kind {
+            .SkillGuides => 2.35
+            .ImplementsSpec => 2.25
+            .GovernsScope => 2.15
+            .GoalRequires => 1.85
+            .DecidedBecause => 1.45
+            .MentionsEntity => 1.10
+            .ModifiesResource => 1.05
+            .SharedHandoff => 1.00
+            .FixedBy => 0.90
+            .TriggeredError => 0.85
+            .CausalParent => 0.80
+            .CoEpisodePeer => 0.75
+            .ToolProduced => 0.75
+            .TemporalNext => 0.55
+            .Supersedes => 0.55
+        }
+        .EntityLookup => match kind {
+            .ModifiesResource => 2.25
+            .MentionsEntity => 2.15
+            .ToolProduced => 1.70
+            .SharedHandoff => 1.50
+            .ImplementsSpec => 1.35
+            .SkillGuides => 1.25
+            .DecidedBecause => 1.15
+            .TriggeredError => 1.10
+            .FixedBy => 1.05
+            .CoEpisodePeer => 0.95
+            .GoalRequires => 0.85
+            .CausalParent => 0.80
+            .GovernsScope => 0.80
+            .TemporalNext => 0.55
+            .Supersedes => 0.60
+        }
+        .GlobalSynthesis => match kind {
+            .GoalRequires => 1.95
+            .DecidedBecause => 1.95
+            .ImplementsSpec => 1.85
+            .SharedHandoff => 1.65
+            .GovernsScope => 1.55
+            .FixedBy => 1.35
+            .CoEpisodePeer => 1.30
+            .SkillGuides => 1.25
+            .ModifiesResource => 1.20
+            .MentionsEntity => 1.15
+            .CausalParent => 1.05
+            .TriggeredError => 1.00
+            .ToolProduced => 0.95
+            .TemporalNext => 0.90
+            .Supersedes => 0.70
+        }
+        .Balanced => match kind {
+            .DecidedBecause => 1.35
+            .SkillGuides => 1.35
+            .ImplementsSpec => 1.30
+            .TriggeredError => 1.30
+            .FixedBy => 1.30
+            .ModifiesResource => 1.25
+            .MentionsEntity => 1.20
+            .GoalRequires => 1.10
+            .SharedHandoff => 1.15
+            .GovernsScope => 1.15
+            .CoEpisodePeer => 1.05
+            .ToolProduced => 1.00
+            .CausalParent => 0.95
+            .TemporalNext => 0.80
+            .Supersedes => 0.65
+        }
+    }
+}
+
+pub struct ViewNeighbor {
+    pub to: u64
+    pub weight: f64
+    pub kind: bloodycontext.GraphEdgeKind
+}
+
+/// Zero-clone O(1)-indexed MAGMA intent-weighted view graph shared across PPR, PathRAG, and PCST!
+pub struct ViewGraph {
+    pub node_idx: Map<u64, u64>
+    pub nodes: Vec<u64>
+    pub adj: Vec<Vec<ViewNeighbor>>
+    pub out_w: Vec<f64>
+    pub only_valid: bool
+}
+
+priv fn node_is_superseded(g: ContextGraph, nid: u64) -> bool {
+    if g.node_meta.get_view(nid) is .Some(m) {
+        for b in m.badges {
+            if b == .Superseded { return true }
+        }
+    }
+    false
+}
+
+priv fn vg_intern(mut vg: ViewGraph, u: u64) -> u64 {
+    if vg.node_idx.lookup(u) is .Some(idx) { return idx }
+    let idx = vg.nodes.len()
+    vg.node_idx.insert(u, idx)
+    vg.nodes.push(u)
+    vg.adj.push([])
+    vg.out_w.push(0.0)
+    idx
+}
+
+priv fn vg_push_edge(mut vg: ViewGraph, u: u64, v: u64, w: f64, kind: bloodycontext.GraphEdgeKind) {
+    if u == v || w <= 1e-9 { return }
+    let ui = vg_intern(mut vg, u)
+    let _ = vg_intern(mut vg, v)
+    let merged = false
+    for i in 0..vg.adj[ui].len() {
+        if vg.adj[ui][i].to == v {
+            let nw = vg.adj[ui][i].weight + w
+            let best_k = if w > vg.adj[ui][i].weight { kind } else { vg.adj[ui][i].kind }
+            vg.adj[ui][i] = ViewNeighbor { to: v, weight: nw, kind: best_k }
+            merged = true
+            break
+        }
+    }
+    if !merged {
+        vg.adj[ui].push(ViewNeighbor { to: v, weight: w, kind })
+    }
+    vg.out_w[ui] += w
+}
+
+/// Builds a zero-clone O(1)-indexed MAGMA intent-weighted view graph respecting bi-temporal validity (`only_valid`).
+pub fn ContextGraph.build_view_graph(g: ContextGraph, intent: QueryIntent) -> ViewGraph {
+    let only_valid = intent != .TemporalEvolution
+    let vg = ViewGraph {
+        node_idx: Map.new()
+        nodes: []
+        adj: []
+        out_w: []
+        only_valid
+    }
+    let typed_pairs: Set<u64> = Set.new()
+
+    for te in g.typed_edges {
+        if only_valid && te.invalidated_turn is .Some(_) { continue }
+        let phi = magma_edge_alignment(te.kind, intent)
+        let w_base = te.weight * std.f64.exp(0.55 * (phi - 1.0))
+        let sup_scale = if only_valid && (node_is_superseded(g, te.from) || node_is_superseded(g, te.to)) {
+            0.08
+        } else {
+            1.0
+        }
+        let wf = std.f64.max(w_base * sup_scale, 0.02)
+        let wb = std.f64.max(wf * 0.85, 0.02)
+        vg_push_edge(mut vg, te.from, te.to, wf, te.kind)
+        vg_push_edge(mut vg, te.to, te.from, wb, te.kind)
+        let p_lo = std.num.min(te.from, te.to)
+        let p_hi = std.num.max(te.from, te.to)
+        let _ = typed_pairs.insert(p_lo * 1_000_003 + p_hi)
+    }
+
+    if g.typed_edges.len() < 4 {
+        for u in g.adj.keys() {
+            if g.adj.get_view(u) is .Some(es) {
+                for e in es {
+                    let p_lo = std.num.min(u, e.to)
+                    let p_hi = std.num.max(u, e.to)
+                    if typed_pairs.contains(p_lo * 1_000_003 + p_hi) { continue }
+                    let sup_scale = if only_valid && (node_is_superseded(g, u) || node_is_superseded(g, e.to)) { 0.08 } else { 1.0 }
+                    let w = std.f64.max(e.weight * 0.30 * sup_scale, 0.01)
+                    vg_push_edge(mut vg, u, e.to, w, .CausalParent)
+                }
+            }
+        }
+    }
+    vg
+}
+
+/// MAGMA 4-View Multi-Graph Query-Adaptive Associative PPR using a zero-clone `ViewGraph`.
+pub fn ContextGraph.magma_multiview_ppr_with_view(
+    g: ContextGraph,
+    vg: ViewGraph,
+    tail_seeds: [u64],
+    query_terms: [str],
+    intent: QueryIntent,
+) -> std.OrderedMap<u64, f64> {
+    let only_valid = vg.only_valid
+
+    let seed_w: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    for s in tail_seeds {
+        if only_valid && node_is_superseded(g, s) { continue }
+        seed_w.insert(s, (seed_w.get_cloned(s) ?? 0.0) + 0.65)
+    }
+    let q_low: Vec<str> = []
+    for qt in query_terms {
+        if qt.len() >= 3 { q_low.push(std.text.ascii_lower_str(qt)) }
+    }
+    for nid in g.node_meta.keys() {
+        if only_valid && node_is_superseded(g, nid) { continue }
+        if g.node_meta.get_view(nid) is .Some(m) {
+            let sw: f64 = 0.0
+            for b in m.badges {
+                match b {
+                    .ActiveError if intent == .CausalDebug => { sw += 1.45 }
+                    .ActiveSkill | .ActiveSpec if intent == .SkillSpec => { sw += 1.35 }
+                    .Turn1Anchor => { sw += if intent == .GlobalSynthesis { 1.0 } else { 0.45 } }
+                    .ActiveError => { sw += 0.50 }
+                    .ActiveSkill => { sw += 0.45 }
+                    _ => {}
+                }
+            }
+            if !q_low.is_empty() && !m.label.is_empty() {
+                let ll = std.text.ascii_lower_str(m.label)
+                let hits: u64 = 0
+                for qt in q_low {
+                    if ll.contains(qt) { hits += 1 }
+                }
+                if hits > 0 { sw += 0.90 + 0.30 * std.num.min(hits, 4).to_f64() }
+            }
+            if sw > 0.0 {
+                seed_w.insert(nid, (seed_w.get_cloned(nid) ?? 0.0) + sw)
+            }
+        }
+    }
+    if seed_w.is_empty() { return std.OrderedMap.new() }
+
+    let total_sw: f64 = 0.0
+    for sk in seed_w.keys() { total_sw += seed_w.get_cloned(sk) ?? 0.0 }
+    if total_sw <= 1e-12 { return std.OrderedMap.new() }
+
+    let nv = vg.nodes.len()
+    let p_arr: Vec<f64> = Vec.filled(nv, 0.0)
+    let r_arr: Vec<f64> = Vec.filled(nv, 0.0)
+    let in_q: Vec<bool> = Vec.filled(nv, false)
+    let q: std.VecDeque<u64> = std.VecDeque.new()
+    let extra_p: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+
+    for sk in seed_w.keys() {
+        let w = (seed_w.get_cloned(sk) ?? 0.0) / total_sw
+        if vg.node_idx.lookup(sk) is .Some(si) {
+            r_arr[si] += w
+            if !in_q[si] { in_q[si] = true; q.push_back(si) }
+        } else {
+            extra_p.insert(sk, w)
+        }
+    }
+
+    let a = 0.22
+    let eps = 1e-4
+    let pushes: u64 = 0
+    while pushes < 600 {
+        let .Some(ui) = q.pop_front() else { break }
+        in_q[ui] = false
+        let ru = r_arr[ui]
+        let deg_w = std.f64.max(vg.out_w[ui], 1.0)
+        if ru < eps * deg_w { continue }
+        pushes += 1
+
+        p_arr[ui] += a * ru
+        let stay = 0.5 * (1.0 - a) * ru
+        let spread = 0.5 * (1.0 - a) * ru
+        r_arr[ui] = stay
+        if stay >= eps * deg_w && !in_q[ui] { in_q[ui] = true; q.push_back(ui) }
+
+        let tw = vg.out_w[ui]
+        if tw > 1e-12 {
+            for e in vg.adj[ui] {
+                if vg.node_idx.lookup(e.to) is .Some(vi) {
+                    let delta = spread * (e.weight / tw)
+                    r_arr[vi] += delta
+                    let dv = std.f64.max(vg.out_w[vi], 1.0)
+                    if r_arr[vi] >= eps * dv && !in_q[vi] {
+                        in_q[vi] = true
+                        q.push_back(vi)
+                    }
+                }
+            }
+        } else {
+            p_arr[ui] += spread
+        }
+    }
+    for i in 0..nv {
+        if r_arr[i] > 0.0 { p_arr[i] += a * r_arr[i] }
+    }
+
+    let max_p: f64 = 0.0
+    for i in 0..nv { if p_arr[i] > max_p { max_p = p_arr[i] } }
+    for ek in extra_p.keys() {
+        let ev = extra_p.get_cloned(ek) ?? 0.0
+        if ev > max_p { max_p = ev }
+    }
+    let p: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    if max_p > 1e-12 {
+        for i in 0..nv {
+            if p_arr[i] > 1e-9 {
+                let nid = vg.nodes[i]
+                let damp = if only_valid && node_is_superseded(g, nid) { 0.08 } else { 1.0 }
+                p.insert(nid, std.f64.clamp((p_arr[i] / max_p) * damp, 0.0, 1.0))
+            }
+        }
+        for ek in extra_p.keys() {
+            if extra_p.get_cloned(ek) is .Some(ev) {
+                p.insert(ek, std.f64.clamp(ev / max_p, 0.0, 1.0))
+            }
+        }
+    }
+    p
+}
+
+/// MAGMA 4-View Multi-Graph Query-Adaptive Associative PPR (Jiang et al., ACL 2026).
+pub fn ContextGraph.magma_multiview_ppr(
+    g: ContextGraph,
+    tail_seeds: [u64],
+    query_terms: [str],
+    intent: QueryIntent,
+) -> std.OrderedMap<u64, f64> {
+    let vg = g.build_view_graph(intent)
+    g.magma_multiview_ppr_with_view(vg, tail_seeds, query_terms, intent)
+}
+
+/// PathRAG (AAAI 2025/2026) Hub-Dampened Flow Propagation using a zero-clone `ViewGraph`.
+pub fn ContextGraph.pathrag_flow_with_view(
+    g: ContextGraph,
+    vg: ViewGraph,
+    seed_weights: std.OrderedMap<u64, f64>,
+    max_hops: u64,
+    alpha: f64,
+    theta: f64,
+) -> (std.OrderedMap<u64, f64>, Vec<RelationalPath>) {
+    let scores: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    if seed_weights.is_empty() { return (move scores, []) }
+    let only_valid = vg.only_valid
+    let nv = vg.nodes.len()
+    if nv == 0 { return (move scores, []) }
+
+    let hops_lim = std.num.clamp(max_hops, 1, 4)
+    let damp_a = std.f64.clamp(alpha, 0.35, 0.92)
+    let prune_th = std.f64.clamp(theta, 0.005, 0.25)
+
+    let s_arr: Vec<f64> = Vec.filled(nv, 0.0)
+    let cur_arr: Vec<f64> = Vec.filled(nv, 0.0)
+    let cur_active: Vec<u64> = []
+    let is_seed: Vec<bool> = Vec.filled(nv, false)
+    let best_par: Map<u64, (u64, bloodycontext.GraphEdgeKind, f64)> = Map.new()
+
+    for sk in seed_weights.keys() {
+        let sw = seed_weights.get_cloned(sk) ?? 0.0
+        if sw <= 0.0 { continue }
+        if only_valid && node_is_superseded(g, sk) { continue }
+        if vg.node_idx.lookup(sk) is .Some(si) {
+            if cur_arr[si] == 0.0 { cur_active.push(si) }
+            cur_arr[si] += sw
+            s_arr[si] += sw
+            is_seed[si] = true
+        }
+    }
+
+    let relaxations: u64 = 0
+    for _hop in 0..hops_lim {
+        if cur_active.is_empty() || relaxations >= 512 { break }
+        let next_arr: Vec<f64> = Vec.filled(nv, 0.0)
+        let next_active: Vec<u64> = []
+        for ui in cur_active {
+            let su = cur_arr[ui]
+            if su < prune_th { continue }
+            let tw = vg.out_w[ui]
+            if tw <= 1e-12 { continue }
+            let du_ex = std.num.max(vg.adj[ui].len().saturating_sub(3), 1).to_f64()
+            let hub_u = std.f64.pow(du_ex, 0.45)
+            let u_nid = vg.nodes[ui]
+            for e in vg.adj[ui] {
+                if relaxations >= 512 { break }
+                relaxations += 1
+                let raw_alloc = su * (e.weight / tw)
+                if raw_alloc < prune_th { continue }
+                let .Some(vi) = vg.node_idx.lookup(e.to) else { continue }
+                let dv_ex = std.num.max(vg.adj[vi].len().saturating_sub(3), 1).to_f64()
+                // Excess-degree hub dampening: zero penalty on crisp low-degree reasoning chains (`deg <= 4`),
+                // strong suppression (`(d - 3)^0.55`) on noisy star hubs (`deg >= 6`)!
+                let flow = damp_a * raw_alloc / (hub_u * std.f64.pow(dv_ex, 0.55))
+                if flow < prune_th * 0.40 { continue }
+                if only_valid && node_is_superseded(g, e.to) { continue }
+                if !is_seed[vi] {
+                    if next_arr[vi] == 0.0 { next_active.push(vi) }
+                    next_arr[vi] += flow
+                    // Bound non-seed accumulated flow below 0.95 so multi-edge non-seed nodes
+                    // never inflate `max_s` and deflate true direct seeds during normalization!
+                    s_arr[vi] = std.f64.min(s_arr[vi] + flow, 0.95)
+                    let prev_best = match best_par.lookup(e.to) {
+                        .Some((_, _, bf)) => bf
+                        .None => -1.0
+                    }
+                    if flow > prev_best {
+                        best_par.insert(e.to, (u_nid, e.kind, flow))
+                    }
+                }
+            }
+        }
+        cur_arr = move next_arr
+        cur_active = move next_active
+    }
+
+    // Normalize PathRAG scores cleanly to `[0, 1]` (zero noise inflation on weak turns!),
+    // while returning the exact hub-dampened semantic `RelationalPath`s for precision multi-hop paging!
+    let max_s: f64 = 0.0
+    for i in 0..nv { if s_arr[i] > max_s { max_s = s_arr[i] } }
+    if max_s > 1e-12 {
+        for i in 0..nv {
+            if s_arr[i] > 1e-9 {
+                scores.insert(vg.nodes[i], std.f64.clamp(s_arr[i] / max_s, 0.0, 1.0))
+            }
+        }
+    }
+
+    let paths: Vec<RelationalPath> = []
+    for target in best_par.keys_view() {
+        let rev_nodes: Vec<u64> = [target]
+        let rev_kinds: Vec<bloodycontext.GraphEdgeKind> = []
+        let cur = target
+        let path_seen: Set<u64> = Set.new()
+        let _ = path_seen.insert(cur)
+        let steps: u64 = 0
+        while steps < hops_lim {
+            let .Some((par, ek, _)) = best_par.lookup(cur) else { break }
+            if !path_seen.insert(par) { break }
+            rev_nodes.push(par)
+            rev_kinds.push(ek)
+            cur = par
+            steps += 1
+        }
+        if rev_nodes.len() >= 2 {
+            let fwd_nodes: Vec<u64> = []
+            let ni = rev_nodes.len()
+            while ni > 0 { ni -= 1; fwd_nodes.push(rev_nodes[ni]) }
+            let fwd_kinds: Vec<bloodycontext.GraphEdgeKind> = []
+            let ki = rev_kinds.len()
+            while ki > 0 { ki -= 1; fwd_kinds.push(rev_kinds[ki]) }
+            let sc = scores.get_cloned(target) ?? 0.0
+            paths.push(RelationalPath {
+                nodes: move fwd_nodes
+                edge_kinds: move fwd_kinds
+                flow_score: sc
+            })
+        }
+    }
+    paths.sort_by { a, b => bloodycontext.cmp_f64_desc(a.flow_score, b.flow_score) }
+    if paths.len() > 8 { paths = paths.slice(0, 8) }
+    (move scores, move paths)
+}
+
+/// PathRAG (AAAI 2025/2026) Hub-Dampened Flow-Based Relational Path Propagation & Pruning.
+pub fn ContextGraph.pathrag_flow(
+    g: ContextGraph,
+    seed_weights: std.OrderedMap<u64, f64>,
+    intent: QueryIntent,
+    max_hops: u64,
+    alpha: f64,
+    theta: f64,
+) -> (std.OrderedMap<u64, f64>, Vec<RelationalPath>) {
+    let vg = g.build_view_graph(intent)
+    g.pathrag_flow_with_view(vg, seed_weights, max_hops, alpha, theta)
+}
+
+/// G-Retriever (NeurIPS 2024/2025) Fast Prize-Collecting Steiner Tree (PCST) using a zero-clone `ViewGraph`.
+pub fn ContextGraph.extract_pcst_with_view(
+    g: ContextGraph,
+    vg: ViewGraph,
+    node_prizes: std.OrderedMap<u64, f64>,
+    node_tokens: Map<u64, u64>,
+    max_terminals: u64,
+) -> PcstSubgraph {
+    let only_valid = vg.only_valid
+
+    let ranked: Vec<(u64, f64)> = []
+    for nid in node_prizes.keys() {
+        let p = node_prizes.get_cloned(nid) ?? 0.0
+        if p >= 0.18 && !(only_valid && node_is_superseded(g, nid)) {
+            ranked.push((nid, p))
+        }
+    }
+    ranked.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+    let term_lim = std.num.min(std.num.clamp(max_terminals, 2, 8), ranked.len())
+    let terminals: Vec<u64> = []
+    let term_set: Set<u64> = Set.new()
+    let total_prize: f64 = 0.0
+    for i in 0..term_lim {
+        let tid = ranked[i].0
+        terminals.push(tid)
+        let _ = term_set.insert(tid)
+        total_prize += ranked[i].1
+    }
+    if terminals.len() < 2 {
+        return PcstSubgraph {
+            terminal_nodes: move terminals, steiner_bridges: [], edges: [],
+            total_prize, total_cost: 0.0, net_objective: total_prize
+        }
+    }
+
+    let steiner_bridges: Vec<u64> = []
+    let bridge_set: Set<u64> = Set.new()
+    let kept_edge_pairs: Set<u64> = Set.new()
+    let total_cost: f64 = 0.0
+
+    let uf_parent: Vec<u64> = []
+    for i in 0..terminals.len() { uf_parent.push(i) }
+    let cand_paths: Vec<(u64, u64, f64, f64, Vec<u64>)> = []
+    let nv = vg.nodes.len()
+
+    for ti in 0..terminals.len() {
+        let src = terminals[ti]
+        let .Some(src_i) = vg.node_idx.lookup(src) else { continue }
+        let dist: Vec<f64> = Vec.filled(nv, 1e18)
+        let hops: Vec<u64> = Vec.filled(nv, 99)
+        let prev: Vec<u64> = Vec.filled(nv, std.u64.MAX)
+        let frontier: Vec<(u64, f64)> = [(src_i, 0.0)]
+        dist[src_i] = 0.0
+        hops[src_i] = 0
+
+        let expanded: u64 = 0
+        while !frontier.is_empty() && expanded < 36 {
+            let best_i: u64 = 0
+            for k in 1..frontier.len() {
+                if frontier[k].1 < frontier[best_i].1 { best_i = k }
+            }
+            let (ui, du) = frontier.remove(best_i) catch { std.NotFound { .. } => break }
+            if du > dist[ui] + 1e-12 { continue }
+            expanded += 1
+            let hu = hops[ui]
+            if hu >= 3 { continue }
+            for e in vg.adj[ui] {
+                if only_valid && node_is_superseded(g, e.to) { continue }
+                let .Some(vi) = vg.node_idx.lookup(e.to) else { continue }
+                let v_toks = (node_tokens.lookup(e.to) ?? 64).to_f64()
+                // True Node-Weighted PCST (G-Retriever): penalize generic umbrella hub shortcuts
+                // (`GoalRequires`, `CausalParent`, `TemporalNext` on high-degree hubs) while rewarding
+                // genuine semantic reasoning bridges (`Decision`, `Error`, `Constraint`, `Spec`, `Skill`)
+                // connected via `DecidedBecause`/`TriggeredError`/`FixedBy`/`MentionsEntity`!
+                let is_sem_conn = match g.node_meta.get_view(e.to) {
+                    .Some(m) => m.category == .Decision || m.category == .Error || m.category == .Constraint || m.category == .Spec || m.category == .Skill
+                    .None => false
+                }
+                let is_umbrella = (e.kind == .GoalRequires || e.kind == .CausalParent || e.kind == .TemporalNext)
+                    && (vg.adj[ui].len() >= 4 || vg.adj[vi].len() >= 4)
+                let base_edge_c = if is_umbrella {
+                    0.85
+                } else {
+                    0.20 / std.f64.max(e.weight, 0.15)
+                }
+                let tok_scale = if is_sem_conn { 0.04 } else if v_toks > 180.0 { 0.24 } else { 0.12 }
+                let tok_pen = if term_set.contains(e.to) { 0.0 } else { tok_scale * std.f64.min(v_toks / 512.0, 2.0) }
+                let sem_disc = if !term_set.contains(e.to) && is_sem_conn && !is_umbrella { 0.12 } else { 0.0 }
+                let step_c = std.f64.max(base_edge_c + tok_pen - sem_disc, 0.04)
+                let cand = du + step_c
+                if cand + 1e-12 < dist[vi] {
+                    dist[vi] = cand
+                    hops[vi] = hu + 1
+                    prev[vi] = ui
+                    frontier.push((vi, cand))
+                }
+            }
+        }
+
+        for tj in (ti + 1)..terminals.len() {
+            let dst = terminals[tj]
+            let .Some(dst_i) = vg.node_idx.lookup(dst) else { continue }
+            let cost = dist[dst_i]
+            if cost < 1e17 {
+                let rev: Vec<u64> = [dst]
+                let cur_i = dst_i
+                let guard_c: u64 = 0
+                while cur_i != src_i && guard_c < 5 {
+                    let pi = prev[cur_i]
+                    if pi == std.u64.MAX { break }
+                    rev.push(vg.nodes[pi])
+                    cur_i = pi
+                    guard_c += 1
+                }
+                if cur_i == src_i {
+                    let fwd: Vec<u64> = []
+                    let ri = rev.len()
+                    while ri > 0 { ri -= 1; fwd.push(rev[ri]) }
+                    let pa = node_prizes.get_cloned(src) ?? 0.0
+                    let pb = node_prizes.get_cloned(dst) ?? 0.0
+                    let inter_prize: f64 = 0.0
+                    for pi in 1..(fwd.len().saturating_sub(1)) {
+                        inter_prize += node_prizes.get_cloned(fwd[pi]) ?? 0.0
+                    }
+                    let gain = (std.f64.min(pa, pb) * 0.90 + inter_prize) - cost
+                    if gain > 0.08 {
+                        cand_paths.push((ti, tj, gain, cost, move fwd))
+                    }
+                }
+            }
+        }
+    }
+
+    cand_paths.sort_by { a, b => bloodycontext.cmp_f64_desc(a.2, b.2) }
+    for cp in cand_paths {
+        let ra = cp.0
+        while uf_parent[ra] != ra { ra = uf_parent[ra] }
+        let rb = cp.1
+        while uf_parent[rb] != rb { rb = uf_parent[rb] }
+        if ra == rb { continue }
+        uf_parent[ra] = rb
+        total_cost += cp.3
+        let path = cp.4
+        for pi in 0..path.len() {
+            let nid = path[pi]
+            if pi > 0 && pi + 1 < path.len() && !term_set.contains(nid) {
+                if bridge_set.insert(nid) {
+                    steiner_bridges.push(nid)
+                    total_prize += node_prizes.get_cloned(nid) ?? 0.0
+                }
+            }
+            if pi + 1 < path.len() {
+                let lo = std.num.min(path[pi], path[pi + 1])
+                let hi = std.num.max(path[pi], path[pi + 1])
+                let _ = kept_edge_pairs.insert(lo * 1_000_003 + hi)
+            }
+        }
+    }
+
+    let kept_edges: Vec<TypedEdge> = []
+    let pcst_deg: Map<u64, u64> = Map.new()
+    for te in g.typed_edges {
+        if only_valid && te.invalidated_turn is .Some(_) { continue }
+        let lo = std.num.min(te.from, te.to)
+        let hi = std.num.max(te.from, te.to)
+        if kept_edge_pairs.contains(lo * 1_000_003 + hi) {
+            kept_edges.push(te)
+            pcst_deg.insert(te.from, (pcst_deg.lookup(te.from) ?? 0) + 1)
+            pcst_deg.insert(te.to, (pcst_deg.lookup(te.to) ?? 0) + 1)
+        }
+    }
+    // Also crown any internal `.Decision`/`.Error` connector node that bridges >= 2 kept edges inside the
+    // extracted Steiner tree (so even if it slightly cleared the terminal floor, MCKP protects it at L3Full!).
+    for nid in pcst_deg.keys_view() {
+        if (pcst_deg.lookup(nid) ?? 0) >= 2 && !bridge_set.contains(nid) {
+            if g.node_meta.get_view(nid) is .Some(m) {
+                if m.category == .Decision || m.category == .Error {
+                    let _ = bridge_set.insert(nid)
+                    steiner_bridges.push(nid)
+                }
+            }
+        }
+    }
+
+    PcstSubgraph {
+        terminal_nodes: move terminals
+        steiner_bridges: move steiner_bridges
+        edges: move kept_edges
+        total_prize
+        total_cost
+        net_objective: total_prize - total_cost
+    }
+}
+
+/// G-Retriever (NeurIPS 2024/2025) Fast Prize-Collecting Steiner Tree (PCST) Connected Subgraph Extraction.
+pub fn ContextGraph.extract_pcst_subgraph(
+    g: ContextGraph,
+    node_prizes: std.OrderedMap<u64, f64>,
+    node_tokens: Map<u64, u64>,
+    intent: QueryIntent,
+    max_terminals: u64,
+) -> PcstSubgraph {
+    let vg = g.build_view_graph(intent)
+    g.extract_pcst_with_view(vg, node_prizes, node_tokens, max_terminals)
+}
+
+/// G-Memory / GAM (2025/2026) Hierarchical Leiden Community Insight Layer:
+/// Synthesizes deterministic zero-LLM community insight cards over Leiden clusters (exemplar node,
+/// epoch span, top entities/badges, compact digest) and caches them until `g.insights_dirty`!
+pub fn ContextGraph.build_community_insights(mut g: ContextGraph) -> Vec<CommunityInsight> {
+    if !g.insights_dirty && !g.cached_insights.is_empty() {
+        return g.cached_insights.clone()
+    }
+    let comms = g.detect_leiden_communities(1.25)
+    let out: Vec<CommunityInsight> = []
+    for c in comms {
+        if c.members.len() < 2 { continue }
+        let ep_min = std.u64.MAX
+        let ep_max: u64 = 0
+        let best_ex = c.members[0]
+        let best_ex_score: f64 = -1.0
+        let ent_seen: Set<str> = Set.new()
+        let ents: Vec<str> = []
+        let dec_labels: Vec<str> = []
+        let b_seen: Set<str> = Set.new()
+        let btags: Vec<str> = []
+
+        let mem_set: Set<u64> = Set.new()
+        for mid in c.members { let _ = mem_set.insert(mid) }
+
+        for mid in c.members {
+            if node_is_superseded(g, mid) { continue }
+            if g.node_meta.get_view(mid) is .Some(m) {
+                if m.epoch > 0 && m.epoch < ep_min { ep_min = m.epoch }
+                if m.epoch > ep_max { ep_max = m.epoch }
+                let ex_s: f64 = match m.category {
+                    .Decision => 2.8
+                    .Constraint => 2.5
+                    .Spec => 2.3
+                    .Goal => 2.2
+                    .Error => 2.0
+                    .Skill => 1.9
+                    .CodeArtifact => 1.4
+                    _ => 0.8
+                }
+                for b in m.badges {
+                    let bt = b.tag()
+                    if b_seen.insert(bt.clone()) && btags.len() < 5 { btags.push(move bt) }
+                    match b {
+                        .Turn1Anchor => { ex_s += 0.9 }
+                        .Pinned => { ex_s += 0.6 }
+                        .ActiveError => { ex_s += 0.7 }
+                        .Verified => { ex_s += 0.5 }
+                        _ => {}
+                    }
+                }
+                let intra_d: u64 = 0
+                if g.adj.get_view(mid) is .Some(es) {
+                    for e in es { if mem_set.contains(e.to) { intra_d += 1 } }
+                }
+                ex_s += std.f64.min(intra_d.to_f64() * 0.25, 1.5)
+                if ex_s > best_ex_score {
+                    best_ex_score = ex_s
+                    best_ex = mid
+                }
+                if !m.label.is_empty() && m.label != "system_prompt" {
+                    let clean_lbl = m.label.trim()
+                    if m.category == .Decision && dec_labels.len() < 3 && !dec_labels.contains(clean_lbl) {
+                        dec_labels.push(clean_lbl.clone())
+                    }
+                    if ent_seen.insert(clean_lbl.clone()) && ents.len() < 5 {
+                        ents.push(move clean_lbl)
+                    }
+                }
+            }
+        }
+        if ep_min == std.u64.MAX { ep_min = 0 }
+        let ex_lbl = match g.node_meta.get_view(best_ex) {
+            .Some(em) => em.label.clone()
+            .None => "n$best_ex"
+        }
+        let digest = "[COMMUNITY C${c.id} ep=$ep_min..$ep_max nodes=${c.members.len()} exemplar=n$best_ex] $ex_lbl"
+        if !dec_labels.is_empty() {
+            let extra_d: Vec<str> = []
+            for dl in dec_labels {
+                if dl != ex_lbl { extra_d.push(dl.clone()) }
+            }
+            if !extra_d.is_empty() {
+                digest.push(" | decisions: ${std.text.join(extra_d, "; ")}")
+            }
+        } else if !ents.is_empty() {
+            let take = std.num.min(ents.len(), 3)
+            let sub: Vec<str> = []
+            for i in 0..take { sub.push(ents[i].clone()) }
+            digest.push(" | items: ${std.text.join(sub, "; ")}")
+        }
+        out.push(CommunityInsight {
+            community_id: c.id
+            member_nodes: c.members.clone()
+            exemplar_node: best_ex
+            epoch_min: ep_min
+            epoch_max: ep_max
+            key_entities: move ents
+            key_badges: move btags
+            insight_digest: move digest
+            conductance: c.conductance
+        })
+    }
+    out.sort_by { a, b =>
+        let c = b.member_nodes.len().cmp(a.member_nodes.len())
+        if c != .Equal { c } else { a.community_id.cmp(b.community_id) }
+    }
+    g.cached_insights = out.clone()
+    g.insights_dirty = false
+    out
+}
+
+// ============================================================================
+// 1C. Graphiti / Mem0 Bi-Temporal Declarative Fact Extraction & Supersession
+// ============================================================================
+
+priv fn is_fact_stop_key(k: str) -> bool {
+    match k {
+        "http" | "https" | "file" | "line" | "lines" | "turn" | "step" | "epoch"
+        | "worker" | "elapsed" | "time" | "timestamp" | "date" | "note" | "error"
+        | "warning" | "warn" | "info" | "debug" | "trace" | "status" | "summary"
+        | "head" | "tail" | "recover" | "ref" | "kind" | "bytes" | "rho" | "res"
+        | "ssa" | "node" | "region" | "count" | "total" | "name" | "path" | "dir"
+        | "cwd" | "arch" | "shell" | "editor" | "job" | "target" | "phase" | "stage"
+        | "level" | "severity" | "msg" | "message" | "idx" | "key" | "val" | "value"
+        | "var" | "let" | "pub" | "rule" | "rules" | "constraint" | "constraints"
+        | "check" | "verify" | "test" | "tests" | "code" | "exit" | "reason"
+        | "action" | "role" | "content" | "text" | "query" | "limit" | "max" | "min"
+        | "from" | "src" | "dst" | "out" | "input" | "output" | "args" | "tool"
+        | "call" | "hash" | "sha" | "uri" | "url" | "spec" | "skill" | "badge"
+        | "badges" | "syms" | "owner" | "raw" | "handle" | "updated" | "created"
+        | "changed" | "switched" | "migrated" | "replaced" | "instead" | "previously"
+        | "formerly" | "originally" | "initially" | "currently" | "now" | "use"
+        | "uses" | "using" | "example" | "note1" | "todo" | "fixme" | "result"
+        | "return" | "returns" | "param" | "params" | "type" | "class" | "struct"
+        | "enum" | "import" | "export" | "default" | "const" | "static" | "async" => true
+        _ => false
+    }
+}
+
+priv fn is_valid_fact_key(k: str) -> bool {
+    if k.len() < 3 || k.len() > 36 { return false }
+    let b0 = k.byte(0)
+    let starts_alpha = (b0 >= 97 && b0 <= 122) || (b0 >= 65 && b0 <= 90)
+    if !starts_alpha { return false }
+    for i in 0..k.len() {
+        let b = k.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if !ok { return false }
+    }
+    !is_fact_stop_key(std.text.ascii_lower_str(k))
+}
+
+priv fn trim_fact_punct(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end {
+        let b = s.byte(start)
+        if b == 34 || b == 39 || b == 40 || b == 91 || b == 123 || b == 96 { start += 1 } else { break }
+    }
+    while end > start {
+        let b = s.byte(end - 1)
+        if b == 44 || b == 46 || b == 59 || b == 41 || b == 93 || b == 125 || b == 34 || b == 39 || b == 96 || b == 58 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    if start >= end { "" } else { s[start..end].clone() }
+}
+
+priv fn is_valid_fact_value(v: str) -> bool {
+    if v.is_empty() || v.len() > 48 { return false }
+    if v.contains(" ") || v.contains("\n") || v.contains("\t") { return false }
+    let low = std.text.ascii_lower_str(v)
+    if low == "the" || low == "a" || low == "an" || low == "is" || low == "to" || low == "for"
+        || low == "and" || low == "or" || low == "with" || low == "from" || low == "in" || low == "on" {
+        return false
+    }
+    let has_alnum = false
+    for i in 0..v.len() {
+        let b = v.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) {
+            has_alnum = true; break
+        }
+    }
+    has_alnum
+}
+
+/// Extracts canonical declarative `(key, value, raw_snippet)` pairs from User/Assistant/Config text.
+pub fn extract_declarative_facts(text: str) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    let seen: Set<str> = Set.new()
+    let cap_len = std.num.min(text.len(), 2_048)
+    let sample = text[0..text.floor_char_boundary(cap_len)]
+
+    let words: Vec<str> = []
+    for raw_ln in sample.lines() {
+        for raw_w in raw_ln.split(" ") {
+            let t = raw_w.trim()
+            if !t.is_empty() { words.push(move t) }
+        }
+    }
+
+    for i in 0..words.len() {
+        let w = words[i]
+        if w.contains("=") && !w.contains("==") && !w.contains("!=") && !w.contains("<=") && !w.contains(">=") && !w.contains("=>") {
+            if (try w.find("=")).ok() is .Some(eq_i) {
+                let raw_k = trim_fact_punct(w[0..eq_i].clone())
+                let raw_v = trim_fact_punct(w[(eq_i + 1)..w.len()].clone())
+                if is_valid_fact_key(raw_k) && is_valid_fact_value(raw_v) {
+                    let nk = std.text.ascii_lower_str(raw_k)
+                    if seen.insert(nk.clone()) {
+                        out.push((move nk, raw_v.clone(), "$raw_k=$raw_v"))
+                    }
+                }
+            }
+        }
+        if w.ends_with(":") && !w.contains("://") && i + 1 < words.len() {
+            let raw_k = trim_fact_punct(w[0..(w.len() - 1)].clone())
+            let raw_v = trim_fact_punct(words[i + 1])
+            if is_valid_fact_key(raw_k) && is_valid_fact_value(raw_v) && !raw_v.contains("=") {
+                let lk = std.text.ascii_lower_str(raw_k)
+                let is_cfg_k = raw_k.contains("_") || raw_k.contains("-") || lk == "port" || lk == "host"
+                    || lk == "cipher" || lk == "backend" || lk == "engine" || lk == "model"
+                if is_cfg_k {
+                    if seen.insert(lk.clone()) {
+                        out.push((move lk, raw_v.clone(), "$raw_k: $raw_v"))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Extracts explicit Graphiti supersession transitions: `(optional_key, old_val, new_val)`.
+pub fn extract_supersession_pairs(text: str) -> Vec<(Option<str>, str, str)> {
+    let out: Vec<(Option<str>, str, str)> = []
+    let cap_len = std.num.min(text.len(), 2_048)
+    let sample = text[0..text.floor_char_boundary(cap_len)]
+    let orig: Vec<str> = []
+    let low: Vec<str> = []
+    for ln in sample.lines() {
+        for raw_w in ln.split(" ") {
+            let t = trim_fact_punct(raw_w.trim())
+            if !t.is_empty() {
+                low.push(std.text.ascii_lower_str(t))
+                orig.push(move t)
+            }
+        }
+    }
+    let n = low.len()
+    for i in 0..n {
+        let w = low[i]
+        if (w == "switched" || w == "migrated" || w == "moved" || w == "changed") && i + 4 < n {
+            if low[i + 1] == "from" && low[i + 3] == "to" {
+                let ov = orig[i + 2].clone()
+                let nv = orig[i + 4].clone()
+                if is_valid_fact_value(ov) && is_valid_fact_value(nv) {
+                    out.push((.None, move ov, move nv))
+                }
+            } else if i + 5 < n && low[i + 2] == "from" && low[i + 4] == "to" && is_valid_fact_key(orig[i + 1]) {
+                let k = std.text.ascii_lower_str(orig[i + 1])
+                let ov = orig[i + 3].clone()
+                let nv = orig[i + 5].clone()
+                if is_valid_fact_value(ov) && is_valid_fact_value(nv) {
+                    out.push((.Some(move k), move ov, move nv))
+                }
+            }
+        }
+        if w == "updated" && i + 5 < n && low[i + 2] == "from" && low[i + 4] == "to" && is_valid_fact_key(orig[i + 1]) {
+            let k = std.text.ascii_lower_str(orig[i + 1])
+            let ov = orig[i + 3].clone()
+            let nv = orig[i + 5].clone()
+            if is_valid_fact_value(ov) && is_valid_fact_value(nv) {
+                out.push((.Some(move k), move ov, move nv))
+            }
+        }
+        if (w == "replaced" || w == "replace") && i + 3 < n && low[i + 2] == "with" {
+            let ov = orig[i + 1].clone()
+            let nv = orig[i + 3].clone()
+            if is_valid_fact_value(ov) && is_valid_fact_value(nv) {
+                out.push((.None, move ov, move nv))
+            }
+        }
+        if w == "deprecated" && i + 5 < n && low[i + 2] == "in" && low[i + 3] == "favor" && low[i + 4] == "of" {
+            let ov = orig[i + 1].clone()
+            let nv = orig[i + 5].clone()
+            if is_valid_fact_value(ov) && is_valid_fact_value(nv) {
+                out.push((.None, move ov, move nv))
+            }
+        }
+    }
+    out
+}
+
+/// Records declarative facts & resolves Graphiti bi-temporal supersessions non-destructively!
+pub fn ContextGraph.record_facts_from_text(
+    mut g: ContextGraph,
+    node_id: u64,
+    turn: u64,
+    text: str,
+) -> FactResolutionOutcome {
+    let kv_facts = extract_declarative_facts(text)
+    let trans = extract_supersession_pairs(text)
+    if kv_facts.is_empty() && trans.is_empty() {
+        return FactResolutionOutcome {
+            recorded_facts: 0, superseded_fact_ids: [], superseded_nodes: [], fully_superseded_nodes: []
+        }
+    }
+
+    let sup_fids: Vec<u64> = []
+    let sup_nodes_set: Set<u64> = Set.new()
+    let sup_nodes: Vec<u64> = []
+    let recorded: u64 = 0
+    let recorded_keys: Set<str> = Set.new()
+
+    for (fk, fv, snip) in kv_facts {
+        let fv_low = std.text.ascii_lower_str(fv)
+        for i in 0..g.facts.len() {
+            let is_match = g.facts[i].invalid_at_turn is .None
+                && g.facts[i].fact_key == fk
+                && g.facts[i].source_node != node_id
+                && std.text.ascii_lower_str(g.facts[i].fact_value) != fv_low
+            if is_match {
+                let old_nid = g.facts[i].source_node
+                let old_fid = g.facts[i].fact_id
+                g.facts[i].invalid_at_turn = .Some(turn)
+                g.facts[i].superseded_by_node = .Some(node_id)
+                sup_fids.push(old_fid)
+                if sup_nodes_set.insert(old_nid) { sup_nodes.push(old_nid) }
+            }
+        }
+        let fid = g.next_fact_id
+        g.next_fact_id += 1
+        g.facts.push(BitemporalFact {
+            fact_id: fid
+            fact_key: fk.clone()
+            fact_value: fv.clone()
+            raw_snippet: snip.clone()
+            source_node: node_id
+            valid_from_turn: turn
+            invalid_at_turn: .None
+            superseded_by_node: .None
+        })
+        let _ = recorded_keys.insert(fk.clone())
+        recorded += 1
+    }
+
+    for (opt_k, old_v, new_v) in trans {
+        let old_low = std.text.ascii_lower_str(old_v)
+        let matched_key: Option<str> = opt_k.clone()
+        for i in 0..g.facts.len() {
+            if g.facts[i].invalid_at_turn is .None && g.facts[i].source_node != node_id {
+                let val_match = std.text.ascii_lower_str(g.facts[i].fact_value) == old_low
+                let key_match = match opt_k {
+                    .Some(ok) => g.facts[i].fact_key == ok
+                    .None => true
+                }
+                if val_match && key_match {
+                    let old_nid = g.facts[i].source_node
+                    let old_fid = g.facts[i].fact_id
+                    if matched_key is .None { matched_key = .Some(g.facts[i].fact_key.clone()) }
+                    g.facts[i].invalid_at_turn = .Some(turn)
+                    g.facts[i].superseded_by_node = .Some(node_id)
+                    sup_fids.push(old_fid)
+                    if sup_nodes_set.insert(old_nid) { sup_nodes.push(old_nid) }
+                }
+            }
+        }
+        if matched_key is .Some(mk) {
+            if !recorded_keys.contains(mk) {
+                let fid = g.next_fact_id
+                g.next_fact_id += 1
+                g.facts.push(BitemporalFact {
+                    fact_id: fid
+                    fact_key: mk.clone()
+                    fact_value: new_v.clone()
+                    raw_snippet: "$mk=$new_v"
+                    source_node: node_id
+                    valid_from_turn: turn
+                    invalid_at_turn: .None
+                    superseded_by_node: .None
+                })
+                let _ = recorded_keys.insert(mk)
+                recorded += 1
+            }
+        }
+    }
+
+    let fully_sup: Vec<u64> = []
+    for old_nid in sup_nodes {
+        g.add_typed_edge(node_id, old_nid, .Supersedes, 1.45, turn)
+        let has_remaining_valid = false
+        for f in g.facts {
+            if f.source_node == old_nid && f.invalid_at_turn is .None {
+                has_remaining_valid = true
+                break
+            }
+        }
+        if !has_remaining_valid {
+            g.invalidate_edges_for_node(old_nid, turn)
+            g.add_badge(old_nid, .Superseded)
+            fully_sup.push(old_nid)
+        }
+    }
+
+    FactResolutionOutcome {
+        recorded_facts: recorded
+        superseded_fact_ids: move sup_fids
+        superseded_nodes: move sup_nodes
+        fully_superseded_nodes: move fully_sup
+    }
+}
+
+/// Records an explicit decision supersession on normalized `topic` -> `choice`.
+pub fn ContextGraph.record_decision_fact(
+    mut g: ContextGraph,
+    node_id: u64,
+    turn: u64,
+    topic: str,
+    choice: str,
+) -> FactResolutionOutcome {
+    let norm_k = "decision:${std.text.ascii_lower_str(topic.trim()).replace(" ", "_")}"
+    let choice_t = choice.trim()
+    if choice_t.is_empty() {
+        return FactResolutionOutcome {
+            recorded_facts: 0, superseded_fact_ids: [], superseded_nodes: [], fully_superseded_nodes: []
+        }
+    }
+    let ch_low = std.text.ascii_lower_str(choice_t)
+    let sup_fids: Vec<u64> = []
+    let sup_nodes: Vec<u64> = []
+    let seen_n: Set<u64> = Set.new()
+    for i in 0..g.facts.len() {
+        let is_match = g.facts[i].invalid_at_turn is .None
+            && g.facts[i].fact_key == norm_k
+            && g.facts[i].source_node != node_id
+            && std.text.ascii_lower_str(g.facts[i].fact_value) != ch_low
+        if is_match {
+            let old_nid = g.facts[i].source_node
+            let old_fid = g.facts[i].fact_id
+            g.facts[i].invalid_at_turn = .Some(turn)
+            g.facts[i].superseded_by_node = .Some(node_id)
+            sup_fids.push(old_fid)
+            if seen_n.insert(old_nid) {
+                sup_nodes.push(old_nid)
+                g.add_typed_edge(node_id, old_nid, .Supersedes, 1.45, turn)
+            }
+        }
+    }
+    let fid = g.next_fact_id
+    g.next_fact_id += 1
+    g.facts.push(BitemporalFact {
+        fact_id: fid
+        fact_key: move norm_k
+        fact_value: choice_t.clone()
+        raw_snippet: "$topic=$choice_t"
+        source_node: node_id
+        valid_from_turn: turn
+        invalid_at_turn: .None
+        superseded_by_node: .None
+    })
+    FactResolutionOutcome {
+        recorded_facts: 1
+        superseded_fact_ids: move sup_fids
+        superseded_nodes: move sup_nodes
+        fully_superseded_nodes: []
+    }
+}
+
+/// True if `node_id` originated at least one Graphiti fact that was later superseded.
+pub fn ContextGraph.node_has_superseded_facts(g: ContextGraph, node_id: u64) -> bool {
+    for f in g.facts {
+        if f.source_node == node_id && f.invalid_at_turn is .Some(_) { return true }
+    }
+    false
+}
+
+/// Surgically redacts ONLY invalidated declarative fact clauses inside a retained/pinned node so
+/// permanent constraints stay 100% verbatim while stale config values cannot leak into non-temporal prompts!
+pub fn ContextGraph.redact_superseded_clauses(g: ContextGraph, node_id: u64, text: str) -> str {
+    let out = text.clone()
+    for f in g.facts {
+        if f.source_node != node_id { continue }
+        let .Some(inv_t) = f.invalid_at_turn else { continue }
+        let sup_id = f.superseded_by_node ?? 0
+        let repl = "[SUPERSEDED ${f.fact_key}@t$inv_t->n$sup_id]"
+        if !f.raw_snippet.is_empty() && out.contains(f.raw_snippet) {
+            out = out.replace(f.raw_snippet, repl)
+        } else if f.fact_value.len() >= 4 && out.contains(f.fact_value) {
+            out = out.replace(f.fact_value, repl)
+        }
+    }
+    out
+}
+
+/// Queries Graphiti bi-temporal declarative fact timeline (filtered by optional `fact_key` & validity).
+pub fn ContextGraph.query_facts(
+    g: ContextGraph,
+    fact_key: Option<str>,
+    include_invalidated: bool,
+    limit: u64,
+) -> Vec<BitemporalFact> {
+    let out: Vec<BitemporalFact> = []
+    let fk_low = match fact_key {
+        .Some(k) => std.text.ascii_lower_str(k.trim())
+        .None => ""
+    }
+    let lim = std.num.max(limit, 1)
+    let i = g.facts.len()
+    while i > 0 && out.len() < lim {
+        i -= 1
+        let f = g.facts[i]
+        if !include_invalidated && f.invalid_at_turn is .Some(_) { continue }
+        if !fk_low.is_empty() && !f.fact_key.contains(fk_low) { continue }
+        out.push(f.clone())
+    }
+    out
 }
 
 /// Zero-clone Andersen-Chung-Lang (ACL) Local Push Personalized PageRank.
@@ -1423,4 +2823,68 @@ test "graph: ACL PPR, iterative Tarjan cuts, Dijkstra confidence, Leiden, RepoMa
     hm.purge_nodes([10])
     let hscores_after = hm.query_scores([11], ["E0308"])
     assert (hscores_after.get_cloned(10) ?? 0.0) == 0.0
+}
+
+test "graph: v9 MAGMA multi-view, PathRAG hub dampening, PCST Steiner bridge, G-Memory insights & Graphiti facts" {
+    // 1. MAGMA intent classification + multi-view separation (CausalDebug vs SkillSpec)
+    assert classify_query_intent("Why did auth handshake fail with root cause error?") == .CausalDebug
+    assert classify_query_intent("What changed previously in our cache timeline?") == .TemporalEvolution
+    assert classify_query_intent("Summarize architecture overview across all subsystems") == .GlobalSynthesis
+    assert classify_query_intent("Verify compliance against spec acceptance policy") == .SkillSpec
+
+    let g = ContextGraph.new()
+    g.register_typed_node(1, .Goal, [.Turn1Anchor], "Turn 1 Goal", 1, 1)
+    g.register_typed_node(2, .Error, [.ActiveError], "Auth Panic Error", 2, 1)
+    g.register_typed_node(3, .Skill, [.ActiveSkill], "Style Skill", 3, 1)
+    g.register_typed_node(4, .Decision, [.Verified], "Root Cause Fix Decision", 4, 1)
+    g.register_typed_node(5, .CodeArtifact, [], "src/auth.rs", 5, 2)
+    g.add_typed_edge(1, 2, .TriggeredError, 1.0, 2)
+    g.add_typed_edge(2, 4, .DecidedBecause, 1.0, 4)
+    g.add_typed_edge(4, 5, .ModifiesResource, 1.0, 5)
+    g.add_typed_edge(1, 3, .SkillGuides, 1.0, 3)
+
+    let p_causal = g.magma_multiview_ppr([1], ["auth", "error"], .CausalDebug)
+    let p_spec = g.magma_multiview_ppr([1], ["style", "skill"], .SkillSpec)
+    assert (p_causal.get_cloned(2) ?? 0.0) > (p_causal.get_cloned(3) ?? 0.0)
+    assert (p_spec.get_cloned(3) ?? 0.0) > (p_spec.get_cloned(2) ?? 0.0)
+
+    // 2. PathRAG hub-dampened flow suppresses star-hub spokes & extracts clean multi-hop path 1->2->4->5
+    for sp in 10..26 {
+        g.register_typed_node(sp, .ToolAction, [], "routine spoke $sp", sp, 1)
+        g.add_typed_edge(1, sp, .GoalRequires, 0.7, sp)
+    }
+    let seeds: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    seeds.insert(2, 1.0)
+    let (flow, paths) = g.pathrag_flow(seeds, .CausalDebug, 3, 0.75, 0.02)
+    assert (flow.get_cloned(4) ?? 0.0) > (flow.get_cloned(15) ?? 0.0)
+    assert !paths.is_empty()
+
+    // 3. G-Retriever PCST retains intermediate Decision bridge (n4) connecting terminals n2 and n5!
+    let prizes: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    prizes.insert(2, 0.95)
+    prizes.insert(5, 0.90)
+    prizes.insert(4, 0.12) // low direct lexical score, but crucial Steiner bridge!
+    let toks: Map<u64, u64> = Map.new()
+    toks.insert(2, 64); toks.insert(4, 48); toks.insert(5, 96)
+    let pcst = g.extract_pcst_subgraph(prizes, toks, .CausalDebug, 6)
+    assert pcst.steiner_bridges.contains(4)
+
+    // 4. G-Memory hierarchical Leiden community insights
+    let insights = g.build_community_insights()
+    assert !insights.is_empty() && insights[0].insight_digest.contains("COMMUNITY")
+
+    // 5. Graphiti bi-temporal declarative fact supersession & surgical clause redaction!
+    let gf = ContextGraph.new()
+    gf.register_typed_node(1, .Constraint, [.Turn1Anchor, .Pinned], "Initial config", 1, 1)
+    gf.register_typed_node(2, .Goal, [], "Migration update", 2, 2)
+    let r1 = gf.record_facts_from_text(1, 1, "MUST_VERIFY_TLS. Setup cache_backend=redis_6379 auth_algo=HS256_LEGACY")
+    assert r1.recorded_facts == 2 && r1.superseded_nodes.is_empty()
+    let r2 = gf.record_facts_from_text(2, 2, "Updated config: cache_backend=dragonfly_6380 replaced HS256_LEGACY with Ed25519_V2")
+    assert r2.superseded_fact_ids.len() == 2 && r2.fully_superseded_nodes.contains(1)
+    let active_f = gf.query_facts(.None, false, 10)
+    let all_f = gf.query_facts(.None, true, 10)
+    assert active_f.len() == 2 && all_f.len() == 4
+    let red = gf.redact_superseded_clauses(1, "MUST_VERIFY_TLS. Setup cache_backend=redis_6379 auth_algo=HS256_LEGACY")
+    assert red.contains("MUST_VERIFY_TLS") && !red.contains("redis_6379") && !red.contains("HS256_LEGACY")
+    assert gf.purge_matching_facts("dragonfly_6380") == 1
 }

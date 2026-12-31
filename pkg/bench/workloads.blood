@@ -1624,7 +1624,428 @@ priv fn build_w54() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 54 benchmark workloads (`W1`–`W54`) deterministically!
+// W55: MAGMA 4-View Multi-Graph Query-Adaptive Intent Routing (8K SLM)
+priv fn build_w55() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W55_ATOMIC_BILLING: every charge must use an idempotency key"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_bill = bloodycontext.ResourceKey.file("src/billing.rs")
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Stabilize src/billing.rs and build dashboard widgets."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .SkillLoaded {
+            skill_name: "ui-styling"
+            summary: "CSS padding and typography tokens for dashboard widgets"
+            instructions: "Use 8px spacing grid and neutral gray palettes for dashboard buttons."
+            triggers: ["css", "palette"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let bill_src = "// BILLING_CORE_V9\npub fn BillingCharge_exec(key: u64) -> u64 { key }\n"
+    steps.push(read_step("w55_b1", "src/billing.rs", bill_src, [k_bill.clone()], cons))
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w55_err", tool_name: "run_test", args_json: "{\"target\":\"billing\"}",
+            raw_output: "error[ERR_IDEMPOTENCY_CLASH]: duplicate charge in src/billing.rs BillingCharge_exec",
+            effects: [
+                .ErrorSignal { signature: "ERR_IDEMPOTENCY_CLASH", target: .Some(k_bill.clone()) },
+                .TestFail { target: "billing", signature: "ERR_IDEMPOTENCY_CLASH" }
+            ],
+            is_error: true, error_signature: .Some("ERR_IDEMPOTENCY_CLASH"), reasoning: .None
+        }
+        oracle_needed_resources: [k_bill.clone()], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: after inspecting payment retry traces, transaction timeout telemetry, and lock contention metrics on src/billing.rs, the root cause of ERR_IDEMPOTENCY_CLASH requires IdempotencyLedgerGuard before commit."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Overflow 4K Edge SLM with 8 bulky UI widgets + styling notes so untyped PPR diffuses across UI spokes!
+    for i in 0..8 {
+        let p = "src/ui_widget_$i.rs"
+        steps.push(read_step("w55_ui_$i", p, synth_code("ui_widget_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        if i % 2 == 0 {
+            let note = "Dashboard styling pass $i: checked header spacing, responsive breakpoints, card elevation shadow tokens, sidebar hover states, dark theme contrast ratios, modal backdrop blur, tooltip anchor margins, and skeleton shimmer loaders for widget_$i.\n"
+            steps.push(TraceStep { event: .AssistantMessage { text: move note, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+        }
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Why did the billing error fail? Trace the root cause and decision."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["ERR_IDEMPOTENCY_CLASH", "IdempotencyLedgerGuard", "RULE_W55_ATOMIC_BILLING"])
+    BenchmarkWorkload {
+        id: "W55_MagmaMultiViewIntentRouting", name: "W55: MAGMA 4-View Multi-Graph Query-Adaptive Routing (4K Edge SLM)",
+        system_prompt: "You route multi-view graph retrieval by query intent.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W56: PathRAG Hub-Dampened Relational Flow vs 14-Spoke Star-Hub Distraction (8K SLM)
+priv fn build_w56() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W56_ZERO_DROP: never drop telemetry frames silently"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_ing = bloodycontext.ResourceKey.file("src/ingest.rs")
+    let k_pipe = bloodycontext.ResourceKey.file("src/merkle_pipe.rs")
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Audit ingest pipeline and auxiliary worker modules."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w56_ing", "src/ingest.rs", "pub struct FrameChecksumV9 { pub seed: u64 }\npub fn FrameChecksumV9_ingest(x: u64) -> u64 { x }\n", [k_ing.clone()], cons))
+    // Separate Epoch 2 for the downstream pipeline module so same-epoch co-episode peers CANNOT shortcut it:
+    // ONLY PathRAG cross-epoch multi-hop relational flow (`ingest -> Decision -> merkle_pipe`) bridges them!
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 2: Connect downstream verification stage in src/merkle_pipe.rs.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: FrameChecksumV9 delegates downstream batch integrity checks to MerkleBatchVerifier in src/merkle_pipe.rs."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Place `CRC32C_HW_FASTPATH` as a public const/signature deep inside `src/merkle_pipe.rs` (NOT line 1 head!)
+    // so stubbed head/tail previews cannot cheat — PathRAG multi-hop flow MUST genuinely demand-page it!
+    let pipe_src = "${synth_code("merkle_pipe", 1, 14)}pub const CRC32C_HW_FASTPATH: u64 = 0x1EDC6F41;\npub fn MerkleBatchVerifier_verify(x: u64) -> bool { x > 0 }\n${synth_code("merkle_pipe_tail", 2, 10)}"
+    steps.push(read_step("w56_pipe", "src/merkle_pipe.rs", pipe_src, [k_pipe.clone()], cons))
+    // 12 star-hub noise spokes across Epochs 3-4 pushing 4K SLM well past capacity so `src/merkle_pipe.rs`
+    // is distilled to a cold stub — proving PathRAG hub-dampened multi-hop flow demand-pages it with ZERO lexical match!
+    for i in 0..12 {
+        if i == 0 {
+            steps.push(TraceStep { event: .UserMessage { text: "Epoch 3: audit auxiliary spoke batch A", constraints: [], pin: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+        } else if i == 6 {
+            steps.push(TraceStep { event: .UserMessage { text: "Epoch 4: audit auxiliary spoke batch B", constraints: [], pin: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+        }
+        let p = "src/noise_spoke_$i.rs"
+        steps.push(read_step("w56_n_$i", p, synth_code("noise_spoke_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Epoch 5: Trace how src/ingest.rs FrameChecksumV9 validates batches end to end."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_ing], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CRC32C_HW_FASTPATH", "MerkleBatchVerifier", "RULE_W56_ZERO_DROP"])
+    BenchmarkWorkload {
+        id: "W56_PathRagHubNoiseDampening", name: "W56: PathRAG Hub-Dampened Flow vs 12-Spoke Star Hub (4K Edge SLM)",
+        system_prompt: "You prune star-hub noise and preserve multi-hop relational paths.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W57: G-Retriever PCST Connected Bridge Preservation Under Ultra-Tight 4K Edge SLM
+priv fn build_w57() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W57_NO_DOUBLE_CHARGE: serialize settlement nonces"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_ord = bloodycontext.ResourceKey.file("src/orders.rs")
+    let k_com = bloodycontext.ResourceKey.file("src/ledger_commit.rs")
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Refactor OrderSettlementEngine in src/orders.rs."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w57_ord", "src/orders.rs", "// ORDER_ENGINE_V9\npub fn OrderSettlementEngine_run(x: u64) -> u64 { x + 1 }\n", [k_ord.clone()], cons))
+    // Crucial intermediate PCST bridge node: place `SettlementNonceLock` past char 120 (beyond 96-char L1 badge cap!)
+    // so demoting Node B to a short L1 badge loses the needle — ONLY G-Retriever PCST preserves it at L3Full!
+    let bridge_txt = "Decision: after analyzing concurrent failover retries, quorum lease contention, and OrderSettlementEngine shard ordering, we require SettlementNonceLock via NonceEpochBarrier before finalizing mutations. Additional safety invariants: abort duplicate request envelopes before persisting journal mutations, emit structured telemetry counters on retry backoff, and ensure replay handlers stay idempotent."
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: move bridge_txt
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Overflow 4K SLM in active recent epochs with bulky live Assistant notes + files (~3,200 live tokens > 1,167 sweet spot)
+    // so MCKP MUST evict low-BM25 old Assistant nodes — unless G-Retriever PCST protects the connected Steiner bridge!
+    for i in 0..8 {
+        let p = "src/pad_4k_$i.rs"
+        steps.push(read_step("w57_p_$i", p, synth_code("pad_4k_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        let note = "Routine audit log $i for pad_4k_$i: verified memory alignment, checked numeric overflow bounds, reviewed error propagation paths, inspected benchmark allocations, validated serialization roundtrips, audited timeout retries, checked thread pool queue depth, verified connection keepalive probes, and logged latency percentiles across staging canary pods for shard_$i.\n"
+        steps.push(TraceStep {
+            event: .AssistantMessage { text: move note, reasoning: .None, is_hypothesis: false }
+            oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+        })
+    }
+    steps.push(write_step("w57_com", "src/ledger_commit.rs", "// LEDGER_COMMIT_V9\npub fn NonceEpochBarrier_commit(x: u64) -> bool { x > 0 }\n", [k_com.clone()], cons))
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Verify src/orders.rs and src/ledger_commit.rs commit safety."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_com], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["SettlementNonceLock", "LEDGER_COMMIT_V9", "RULE_W57_NO_DOUBLE_CHARGE"])
+    BenchmarkWorkload {
+        id: "W57_PcstConnectedBridgePreservation", name: "W57: G-Retriever PCST Bridge Preservation (4K Edge SLM)",
+        system_prompt: "You preserve connected Steiner reasoning bridges under tight 4K budgets.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W58: G-Memory Hierarchical Leiden Community Synthesis Across 3 Subsystems (8K SLM)
+priv fn build_w58() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W58_FULL_MAP: cover every subsystem in architecture summaries"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Epoch 1: Design AuthSubsystem in src/auth_core.rs."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w58_a1", "src/auth_core.rs", "// AUTH_SUB\npub fn AuthSubsystem_sign(x: u64) -> u64 { x }\n", [bloodycontext.ResourceKey.file("src/auth_core.rs")], cons))
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: after evaluating asymmetric signing performance and token revocation overhead across edge gateways, AuthSubsystem adopts ZeroTrustPasetoV4 in src/auth_core.rs. Detailed rollout checklist: rotate Ed25519 root keys every 90 days, pin strict issuer audience validation, reject unsigned bearer fallbacks, enforce clock-skew window <= 30s, log revocation cache misses, verify constant-time footer verification, and benchmark verifier p99 under 50k RPS burst load across regional ingress POPs."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 2: Design StorageSubsystem in src/wal_store.rs.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w58_s1", "src/wal_store.rs", "// WAL_SUB\npub fn StorageSubsystem_flush(x: u64) -> u64 { x }\n", [bloodycontext.ResourceKey.file("src/wal_store.rs")], cons))
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: after measuring crash-recovery fsync latency and corruption checksum costs on NVMe volumes, StorageSubsystem adopts PageAlignedWalCRC64 in src/wal_store.rs. Detailed rollout checklist: align segment frames to 4096-byte page boundaries, preallocate ring extents to eliminate metadata fragmentation, verify torn-write replay truncation on cold start, scrub cold packfile pages during GDPR erasure, cap background compaction IOPS, and track write-amplification ratios in production."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 3: Design SchedulerSubsystem in src/dag_sched.rs.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w58_d1", "src/dag_sched.rs", "// SCHED_SUB\npub fn SchedulerSubsystem_poll(x: u64) -> u64 { x }\n", [bloodycontext.ResourceKey.file("src/dag_sched.rs")], cons))
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: after benchmarking tail-latency spikes under imbalanced multi-tenant fanout workloads, SchedulerSubsystem adopts WorkStealingFiberPool in src/dag_sched.rs. Detailed rollout checklist: bound per-worker Chase-Lev deque capacity, randomize victim selection during cross-NUMA work stealing, apply fair tenant token-bucket preemption, park idle fibers with futex backoff, prevent priority inversion on blocking I/O bridges, and expose runnable queue depth gauges per core."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Push 2 later distractor epochs with bulky live Assistant reviews + telemetry files (~3,400 live tokens on 4K SLM!)
+    // so earlier subsystem Decisions are evicted under flat retrieval — proving G-Memory Leiden community cards recover ALL 3!
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 4: Inspect telemetry batch A.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..5 {
+        let p = "src/telemetry_$i.rs"
+        steps.push(read_step("w58_t_$i", p, synth_code("telemetry_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        let rev = "Telemetry review $i: sampled histogram buckets, inspected exporter flush intervals, checked Prometheus scrape payload bytes, verified trace context headers, confirmed zero dropped span batches, checked ring-buffer occupancy, and tuned sampling thresholds for exporter_$i.\n"
+        steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Epoch 5: Inspect telemetry batch B.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 5..10 {
+        let p = "src/telemetry_$i.rs"
+        steps.push(read_step("w58_t_$i", p, synth_code("telemetry_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        let rev = "Telemetry review $i: validated OTLP batch compression, inspected gRPC channel backoff, audited collector memory high-watermarks, checked metric cardinality caps, verified label sanitization rules, and profiled serialization overhead for collector_$i.\n"
+        steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Epoch 6: Provide a high-level architecture overview summarizing all subsystems we designed."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["ZeroTrustPasetoV4", "PageAlignedWalCRC64", "WorkStealingFiberPool", "RULE_W58_FULL_MAP"])
+    BenchmarkWorkload {
+        id: "W58_GMemoryHierarchicalCommunitySynthesis", name: "W58: G-Memory Leiden Community Cross-Subsystem Synthesis (4K Edge SLM)",
+        system_prompt: "You synthesize cross-subsystem architecture overviews using hierarchical communities.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W59: Graphiti Bi-Temporal Declarative Fact & Config Supersession (Zero Stale Leakage, 8K SLM)
+priv fn build_w59() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W59_ZERO_DOWNTIME: rolling config deploys only"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Provision gateway with cache_backend=redis_legacy_6379 auth_algo=HS256_WEAK batch_size=32"
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Configured initial cluster: cache_backend=redis_legacy_6379 auth_algo=HS256_WEAK batch_size=32"
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..4 {
+        let p = "src/worker_cfg_$i.rs"
+        steps.push(read_step("w59_w_$i", p, synth_code("worker_cfg_$i", 1, 16), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Production security upgrade: set cache_backend=dragonfly_v9_6380 and auth_algo=Ed25519_FIPS."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Throughput tuning update: set batch_size=256 for ingestion workers."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Generate the final production manifest with our active cache_backend, auth_algo, and batch_size."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["dragonfly_v9_6380", "Ed25519_FIPS", "256", "RULE_W59_ZERO_DOWNTIME"])
+    forbidden.insert(steps.len() - 1, ["redis_legacy_6379", "HS256_WEAK", "batch_size=32"])
+    BenchmarkWorkload {
+        id: "W59_GraphitiBitemporalFactSupersession", name: "W59: Graphiti Bi-Temporal Fact & Config Supersession (8K SLM)",
+        system_prompt: "You track bi-temporal fact evolution and never emit superseded config values.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+// W60: Unified ContextGraph v9 Full-Stack Marathon (8K SLM -> 200K LLM Handoff)
+priv fn build_w60() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W60_ZERO_FORGET: keep skills, specs, decisions and live config synchronized"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_hot = bloodycontext.ResourceKey.file("src/engine_hot.rs")
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Optimize SimdBloomScanner in src/engine_hot.rs with queue_driver=nats_old_v1."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .SkillLoaded {
+            skill_name: "simd-perf"
+            summary: "Cache-line alignment and SIMD vectorization checklist"
+            instructions: "SIMD_PERF_RULE: align hot ring buffers to 64-byte cache lines."
+            triggers: ["simd", "cache-line"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .SpecUpdated {
+            spec_id: "spec_hot_v9", title: "Hot Path Allocation Spec",
+            body: "Hot scan loop must satisfy ZERO_ALLOC_HOTPATH on every tick.",
+            status: .InProgress, acceptance_criteria: ["ZERO_ALLOC_HOTPATH"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(write_step("w60_hot1", "src/engine_hot.rs", "// HOT_V9\npub fn SimdBloomScanner_scan(x: u64) -> u64 { x }\n", [k_hot.clone()], cons))
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w60_err", tool_name: "run_test", args_json: "{\"target\":\"hot\"}",
+            raw_output: "error[ERR_SIMD_ALIGN_64]: unaligned load in src/engine_hot.rs SimdBloomScanner_scan",
+            effects: [
+                .ErrorSignal { signature: "ERR_SIMD_ALIGN_64", target: .Some(k_hot.clone()) },
+                .TestFail { target: "hot", signature: "ERR_SIMD_ALIGN_64" }
+            ],
+            is_error: true, error_signature: .Some("ERR_SIMD_ALIGN_64"), reasoning: .None
+        }
+        oracle_needed_resources: [k_hot.clone()], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: root cause of ERR_SIMD_ALIGN_64 in src/engine_hot.rs is solved by Align64CacheLineFix."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w60_pass", tool_name: "run_test", args_json: "{\"target\":\"hot\"}",
+            raw_output: "test hot ... ok",
+            effects: [.TestPass { target: "hot" }],
+            is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .SkillUnloaded { skill_name: "simd-perf", reason: "phase1_complete" }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .SpecUpdated {
+            spec_id: "spec_hot_v9", title: "Hot Path Allocation Spec", body: "",
+            status: .Shipped, acceptance_criteria: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Infrastructure upgrade: set queue_driver=redpanda_v9_9092."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..6 {
+        let p = "src/pad_m_$i.rs"
+        steps.push(read_step("w60_pm_$i", p, synth_code("pad_m_$i", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    // Live ModelSwitch handoff from 8K Edge SLM -> 200K Frontier LLM!
+    steps.push(TraceStep {
+        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Audit src/engine_hot.rs SimdBloomScanner against its skill, spec, alignment decision, and active queue_driver."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_hot], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["SimdBloomScanner", "SIMD_PERF_RULE", "ZERO_ALLOC_HOTPATH", "Align64CacheLineFix", "redpanda_v9_9092", "RULE_W60_ZERO_FORGET"])
+    forbidden.insert(steps.len() - 1, ["nats_old_v1"])
+    BenchmarkWorkload {
+        id: "W60_UnifiedContextGraphSlmToLlmMarathon", name: "W60: Unified ContextGraph v9 Full-Stack 8K SLM -> 200K LLM Marathon",
+        system_prompt: "You unify MAGMA, PathRAG, PCST, G-Memory, Graphiti, Skills, and Specs across SLM->LLM handoffs.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+/// Generates ALL 60 benchmark workloads (`W1`–`W60`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -1688,5 +2109,12 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w52(),
         build_w53(),
         build_w54(),
+        // Frontier 2026 Wave-8 Workloads (W55-W60: ContextGraph v9 — MAGMA, PathRAG, PCST, G-Memory, Graphiti & Full Marathon):
+        build_w55(),
+        build_w56(),
+        build_w57(),
+        build_w58(),
+        build_w59(),
+        build_w60(),
     ]
 }

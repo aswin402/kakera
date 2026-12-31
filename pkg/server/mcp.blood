@@ -39,7 +39,7 @@ pub fn McpServer.new(config: McpConfig) -> McpServer {
     }
 }
 
-/// Complete catalog of all 51 MCP tools (suffixes appended to `config.tool_prefix`).
+/// Complete catalog of all 55 MCP tools (suffixes appended to `config.tool_prefix`).
 pub fn mcp_tool_specs() -> Vec<(str, str)> {
     [
         ("fetch_artifact", "Losslessly fetch full or line-ranged artifact content by 64-hex SHA-256 hash"),
@@ -87,6 +87,10 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("shared_context_put", "Compress & store a cross-agent payload in MerkleStore returning a compact ~20-token SharedContext handle"),
         ("shared_context_get", "Retrieve a cross-agent SharedContext handle or hydrate its lossless full payload from MerkleStore"),
         ("manage_spec", "Create, transition (draft/ready/in_progress/shipped/archived), or list lifecycle-aware Spec nodes"),
+        ("query_context_paths", "MAGMA query-intent classification + PathRAG hub-dampened top-K multi-hop relational paths"),
+        ("extract_steiner_subgraph", "G-Retriever Prize-Collecting Steiner Tree (PCST) connected subgraph & bridge extraction"),
+        ("inspect_community_insights", "G-Memory hierarchical Leiden community insight summaries across session subsystems"),
+        ("query_temporal_timeline", "Graphiti bi-temporal declarative fact history (active valid facts or full supersession lineage)"),
         ("read_slice", "O(match) symlink-safe confined file read returning only target line range or exact symbol body"),
         ("grep_workspace", "O(match) symlink-safe confined workspace search returning exact path:line hits"),
         ("patch_apply", "O(diff) atomic symlink-safe unified-diff patcher with SSA & DOX drift wiring (honors --read-only)"),
@@ -452,6 +456,30 @@ priv fn dispatch_mcp_tool(
             status: json_get_str(args, "status", "")
             acceptance_criteria: json_get_str_list(args, "acceptance_criteria")
         })
+        "query_context_paths" => eng.execute_tool(.QueryContextPaths {
+            query: json_get_str(args, "query", "")
+            max_paths: json_get_u64(args, "max_paths", 6)
+            max_hops: json_get_u64(args, "max_hops", 3)
+        })
+        "extract_steiner_subgraph" => eng.execute_tool(.ExtractSteinerSubgraph {
+            query: json_get_str(args, "query", "")
+            max_terminals: json_get_u64(args, "max_terminals", 6)
+        })
+        "inspect_community_insights" => eng.execute_tool(.InspectCommunityInsights {
+            query: match args.get_view("query") {
+                .Some(v) => match v.as_str_view() { .Some(s) => .Some(s.to_owned()), .None => .None }
+                .None => .None
+            }
+            max_communities: json_get_u64(args, "max_communities", 8)
+        })
+        "query_temporal_timeline" => eng.execute_tool(.QueryTemporalTimeline {
+            fact_key: match args.get_view("fact_key") {
+                .Some(v) => match v.as_str_view() { .Some(s) => .Some(s.to_owned()), .None => .None }
+                .None => .None
+            }
+            include_invalidated: json_get_bool(args, "include_invalidated", false)
+            limit: json_get_u64(args, "limit", 32)
+        })
         "read_slice" => {
             let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let rel = json_get_str(args, "path", "")
@@ -799,6 +827,26 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_array_prop(mut wp, "acceptance_criteria", "string", "Verifiable acceptance criteria")
                 reqs.push("action")
             }
+            "query_context_paths" => {
+                write_schema_prop(mut wp, "query", "string", "Task query for MAGMA intent classification and PathRAG flow propagation")
+                write_schema_prop(mut wp, "max_paths", "integer", "Maximum top relational paths to return (default: 6)")
+                write_schema_prop(mut wp, "max_hops", "integer", "Maximum hops per relational path (1..4, default: 3)")
+                reqs.push("query")
+            }
+            "extract_steiner_subgraph" => {
+                write_schema_prop(mut wp, "query", "string", "Task query for Prize-Collecting Steiner Tree (PCST) subgraph extraction")
+                write_schema_prop(mut wp, "max_terminals", "integer", "Maximum high-prize terminal anchors (2..8, default: 6)")
+                reqs.push("query")
+            }
+            "inspect_community_insights" => {
+                write_schema_prop(mut wp, "query", "string", "Optional substring filter over Leiden community digests")
+                write_schema_prop(mut wp, "max_communities", "integer", "Maximum community insight cards to return (default: 8)")
+            }
+            "query_temporal_timeline" => {
+                write_schema_prop(mut wp, "fact_key", "string", "Optional fact key substring filter (e.g., port, cache_backend, auth_algo)")
+                write_schema_prop(mut wp, "include_invalidated", "boolean", "If true, include bi-temporally superseded historical facts (default: false)")
+                write_schema_prop(mut wp, "limit", "integer", "Maximum facts to return (default: 32)")
+            }
             "read_slice" => {
                 write_schema_prop(mut wp, "path", "string", "Workspace-relative file path (symlink-safe)")
                 write_schema_prop(mut wp, "start_line", "integer", "1-indexed start line")
@@ -879,7 +927,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.0.7")
+                        ws.key("version"); ws.str("0.0.8")
                     }
                 }
             }
@@ -988,14 +1036,14 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 51 tools, multi-tenant namespace isolation, ContextGraph skills, Specs, DOX drift, Learn, SharedContext & workspace tools" {
+test "mcp: 55 tools, multi-tenant namespace isolation, ContextGraph v9 tools, skills, Specs, DOX drift & workspace tools" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
         let srv = McpServer.new(McpConfig.default())
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
         assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        assert list_r is .Some(s) && s.contains("bloodycontext_manage_spec") && s.contains("bloodycontext_patch_apply") && s.contains("bloodycontext_read_slice") && s.contains("bloodycontext_grep_workspace") && mcp_tool_specs().len() == 51
+        assert list_r is .Some(s) && s.contains("bloodycontext_query_context_paths") && s.contains("bloodycontext_extract_steiner_subgraph") && s.contains("bloodycontext_inspect_community_insights") && s.contains("bloodycontext_query_temporal_timeline") && mcp_tool_specs().len() == 55
 
         // Ingest real turn into namespace "alpha" using alias `text` (not only `content`), verify namespace "beta" is cleanly isolated!
         let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation","pin":true}}}"#)

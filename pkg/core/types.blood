@@ -518,6 +518,8 @@ pub enum GraphEdgeKind {
     GovernsScope
     SharedHandoff
     ImplementsSpec
+    TemporalNext
+    MentionsEntity
 }
 
 pub fn GraphEdgeKind.tag(k: GraphEdgeKind) -> str {
@@ -535,6 +537,8 @@ pub fn GraphEdgeKind.tag(k: GraphEdgeKind) -> str {
         .GovernsScope => "GOVERNS_SCOPE"
         .SharedHandoff => "SHARED_HANDOFF"
         .ImplementsSpec => "IMPLEMENTS_SPEC"
+        .TemporalNext => "TEMPORAL_NEXT"
+        .MentionsEntity => "MENTIONS_ENTITY"
     }
 }
 

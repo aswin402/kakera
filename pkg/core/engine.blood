@@ -150,6 +150,9 @@ pub struct Engine {
     pub shared_context: std.OrderedMap<str, bloodycontext.governance.SharedContextEntry>
     priv skill_unloaded_epoch: Map<u64, u64>
     priv spec_shipped_epoch: Map<u64, u64>
+    priv last_node_by_resource: Map<str, u64>
+    priv entity_origin_node: Map<str, u64>
+    priv last_decision_nodes: Vec<(u64, str)>
     priv cached_bridges: Set<u64>
     priv graph_dirty: bool
     priv materialized_order: Vec<u64>
@@ -226,6 +229,9 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
         shared_context: std.OrderedMap.new()
         skill_unloaded_epoch: Map.new()
         spec_shipped_epoch: Map.new()
+        last_node_by_resource: Map.new()
+        entity_origin_node: Map.new()
+        last_decision_nodes: []
         cached_bridges: Set.new()
         graph_dirty: false
         materialized_order: []
@@ -320,7 +326,9 @@ priv fn index_dag_node(mut e: Engine, node: bloodycontext.DagNode) {
         let lbl = match node.kind {
             .System(_) => "system_prompt"
             .User { text, .. } => bounded_prefix_str(text, 72)
-            .Assistant { text, .. } => bounded_prefix_str(text, 72)
+            .Assistant { text, .. } => {
+                if node.category == .Decision { bounded_prefix_str(text, 220) } else { bounded_prefix_str(text, 72) }
+            }
             .ToolSpan(sp) => {
                 if !node.referenced_resources.is_empty() {
                     "${sp.tool_name}:${node.referenced_resources[0].display()}"
@@ -365,6 +373,184 @@ priv fn track_active_paths(mut e: Engine, text: str) {
     if e.active_paths.len() > 32 {
         let start = e.active_paths.len() - 32
         e.active_paths = e.active_paths.slice(start, e.active_paths.len())
+    }
+}
+
+priv fn looks_like_decision_text(text: str) -> bool {
+    let low = std.text.ascii_lower_str(bounded_prefix_str(text, 512))
+    low.contains("decision:") || low.contains("decided ") || low.contains("rationale:")
+        || low.contains("root cause:") || low.contains("architecture:") || low.contains("adr:")
+        || low.contains("we must use ") || low.contains("chosen because ")
+}
+
+priv fn is_common_entity_noise(low: str) -> bool {
+    match low {
+        "return" | "struct" | "string" | "option" | "result" | "module" | "config"
+        | "helper" | "worker" | "status" | "handle" | "output" | "update" | "create"
+        | "delete" | "render" | "engine" | "context" | "system" | "default" | "public"
+        | "private" | "import" | "export" | "function" | "method" | "object" | "vector"
+        | "assert" | "verify" | "should" | "always" | "before" | "change" | "switch" => true
+        _ => false
+    }
+}
+
+priv fn is_distinctive_camel_entity(s: str) -> bool {
+    if s.len() < 6 { return false }
+    let uppers: u64 = 0
+    let lowers: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 { uppers += 1 }
+        else if b >= 97 && b <= 122 { lowers += 1 }
+    }
+    // True CamelCase / PascalCase / UPPER_CONST entity (e.g., OrderSettlementEngine, NonceEpochBarrier,
+    // FrameChecksumV9, MerkleBatchVerifier, CRC32C_HW_FASTPATH) — rejects lowercase boilerplate like
+    // `telemetry`, `pad_4k`, `worker` AND single-capitalized prose words like `Routine`, `Episode`, `Module`!
+    uppers >= 2 && (lowers >= 2 || s.contains("_"))
+}
+
+/// Wires MAGMA / PathRAG / PCST / G-Memory typed edges (`ModifiesResource`, `TriggeredError`,
+/// `MentionsEntity`, `DecidedBecause`) during live ingestion!
+priv fn wire_v9_typed_edges(
+    mut e: Engine,
+    nid: bloodycontext.NodeId,
+    turn: u64,
+    text: str,
+    syms: [str],
+    ref_res: [bloodycontext.ResourceKey],
+    is_error: bool,
+    is_decision: bool,
+) {
+    let v9_on = e.config.flags.graph.unified_typed_context_graph && (
+        e.config.flags.graph.magma_multiview_routing
+        || e.config.flags.graph.pathrag_hub_dampened_flow
+        || e.config.flags.graph.pcst_connected_subgraph
+        || e.config.flags.graph.gmemory_community_insights
+    )
+    if !v9_on { return }
+
+    // 1. Resource continuity (`ModifiesResource`) and error causal links (`TriggeredError`).
+    for rk in ref_res {
+        let disp = rk.display()
+        if e.last_node_by_resource.lookup(disp) is .Some(prev_id) {
+            if prev_id != nid.raw {
+                if is_error {
+                    e.index.graph.add_typed_edge(prev_id, nid.raw, .TriggeredError, 1.50, turn)
+                } else {
+                    e.index.graph.add_typed_edge(prev_id, nid.raw, .ModifiesResource, 1.20, turn)
+                }
+                e.graph_dirty = true
+            }
+        }
+        e.last_node_by_resource.insert(move disp, nid.raw)
+    }
+
+    // 2. Distinctive CamelCase entity / type-stem links (`MentionsEntity`):
+    //    Strictly filters to true multi-word CamelCase/UPPER_CONST identifiers (including stems like
+    //    `NonceEpochBarrier_commit` -> `NonceEpochBarrier`) so lowercase prefixes like `telemetry` never form fake hubs!
+    let sym_lim = std.num.min(syms.len(), 12)
+    let seen_stems: Set<str> = Set.new()
+    for i in 0..sym_lim {
+        let s = syms[i]
+        if s.len() < 6 { continue }
+        let cands_ek: Vec<str> = []
+        if is_distinctive_camel_entity(s) {
+            cands_ek.push(std.text.ascii_lower_str(s))
+        }
+        if s.contains("_") {
+            for seg in s.split("_") {
+                if is_distinctive_camel_entity(seg) {
+                    cands_ek.push(std.text.ascii_lower_str(seg))
+                }
+            }
+        }
+        for ek in move cands_ek {
+            if !seen_stems.insert(ek.clone()) { continue }
+            if is_common_entity_noise(ek) { continue }
+            if e.entity_origin_node.lookup(ek) is .Some(orig_id) {
+                if orig_id != nid.raw {
+                    e.index.graph.add_typed_edge(orig_id, nid.raw, .MentionsEntity, 1.20, turn)
+                    e.graph_dirty = true
+                }
+            } else if e.entity_origin_node.len() < 160 {
+                e.entity_origin_node.insert(move ek, nid.raw)
+            }
+        }
+    }
+
+    // 3. Decision-to-Entity & Goal-to-Decision wiring (`DecidedBecause`).
+    let t_low = std.text.ascii_lower_str(bounded_prefix_str(text, 384))
+    if is_decision {
+        if e.active_goal_node is .Some(gid) && gid.raw != nid.raw {
+            e.index.graph.add_typed_edge(gid.raw, nid.raw, .DecidedBecause, 1.35, turn)
+            e.graph_dirty = true
+        }
+        for rdisp in e.last_node_by_resource.keys_view() {
+            let short_p = rdisp.replace("file:", "")
+            if short_p.len() >= 4 && t_low.contains(std.text.ascii_lower_str(short_p)) {
+                if e.last_node_by_resource.lookup(rdisp) is .Some(rid) && rid != nid.raw {
+                    e.index.graph.add_typed_edge(rid, nid.raw, .DecidedBecause, 1.30, turn)
+                    e.graph_dirty = true
+                }
+            }
+        }
+        e.last_decision_nodes.push((nid.raw, t_low.clone()))
+        if e.last_decision_nodes.len() > 16 {
+            e.last_decision_nodes = e.last_decision_nodes.slice(e.last_decision_nodes.len() - 16, e.last_decision_nodes.len())
+        }
+    } else if !e.last_decision_nodes.is_empty() && (!ref_res.is_empty() || !syms.is_empty()) {
+        for (dec_id, dec_low) in e.last_decision_nodes {
+            if dec_id == nid.raw { continue }
+            let hit = false
+            for rk in ref_res {
+                let p = std.text.ascii_lower_str(rk.display().replace("file:", ""))
+                if p.len() >= 4 && dec_low.contains(p) { hit = true; break }
+            }
+            if !hit {
+                let sl = std.num.min(syms.len(), 10)
+                for i in 0..sl {
+                    let s = syms[i]
+                    if is_distinctive_camel_entity(s) && dec_low.contains(std.text.ascii_lower_str(s)) {
+                        hit = true; break
+                    }
+                    if s.contains("_") {
+                        for seg in s.split("_") {
+                            if is_distinctive_camel_entity(seg) && dec_low.contains(std.text.ascii_lower_str(seg)) {
+                                hit = true; break
+                            }
+                        }
+                        if hit { break }
+                    }
+                }
+            }
+            if hit {
+                e.index.graph.add_typed_edge(dec_id, nid.raw, .DecidedBecause, 1.40, turn)
+                e.graph_dirty = true
+            }
+        }
+    }
+}
+
+/// Applies Graphiti bi-temporal declarative fact resolution & non-destructive supersession!
+priv fn apply_graphiti_fact_resolution(mut e: Engine, nid: bloodycontext.NodeId, turn: u64, text: str) {
+    if !e.config.flags.graph.graphiti_fact_supersession { return }
+    let fres = e.index.graph.record_facts_from_text(nid.raw, turn, text)
+    if fres.superseded_nodes.is_empty() { return }
+    e.graph_dirty = true
+    for old_nid in fres.superseded_nodes {
+        e.sched.tito.invalidate(old_nid)
+    }
+    for old_nid in fres.fully_superseded_nodes {
+        if e.ledger_c.ledger.get_cloned(bloodycontext.NodeId.new(old_nid)) is .Some(on) {
+            on.add_badge(.Superseded)
+            let is_protected_pin = on.pinned_override || on.stability_zone == .Zone0Immutable
+                || on.stability_zone == .Zone1Stable || on.has_badge(.Turn1Anchor)
+            if !is_protected_pin {
+                on.marked_dead = true
+            }
+            let _ = e.ledger_c.ledger.update_node(move on)
+            e.sched.tito.invalidate(old_nid)
+        }
     }
 }
 
@@ -449,6 +635,10 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                         e.index.graph.add_typed_edge(sk_id.raw, src.raw, .SkillGuides, 1.15, turn)
                     }
                 }
+            }
+            if e.config.flags.graph.graphiti_fact_supersession && src.raw > 0 {
+                let d_out = e.index.graph.record_decision_fact(src.raw, turn, scenario, choice)
+                for old_id in d_out.superseded_nodes { e.sched.tito.invalidate(old_id) }
             }
             return IngestResult {
                 node_id: src, turn_index: turn, token_count: 0,
@@ -800,14 +990,20 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             let prev_goal = e.active_goal_node
             e.active_goal_node = .Some(nid)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
+                let syms_v9 = stored.extracted_symbols.clone()
                 index_dag_node(mut e, stored)
+                wire_v9_typed_edges(mut e, nid, turn, clean, syms_v9, [], false, looks_like_decision_text(clean))
             }
             if e.config.flags.graph.unified_typed_context_graph {
                 if prev_goal is .Some(pg) {
                     e.index.graph.add_typed_edge(pg.raw, nid.raw, .CausalParent, 0.70, turn)
+                    if e.config.flags.graph.magma_multiview_routing {
+                        e.index.graph.add_typed_edge(pg.raw, nid.raw, .TemporalNext, 0.90, turn)
+                    }
                     e.graph_dirty = true
                 }
             }
+            apply_graphiti_fact_resolution(mut e, nid, turn, clean)
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: toks,
                 was_crushed: false, was_spilled: false, quarantined: mut_quar, phase_shifted: mut_phase,
@@ -830,6 +1026,13 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
             let toks = e.sched.ingress.estimate_tokens(clean)
             let syms = bloodycontext.transform.extract_code_identifiers(clean)
+            let v9_dec_on = e.config.flags.graph.magma_multiview_routing
+                || e.config.flags.graph.pathrag_hub_dampened_flow
+                || e.config.flags.graph.pcst_connected_subgraph
+                || e.config.flags.graph.gmemory_community_insights
+            let is_dec = v9_dec_on && looks_like_decision_text(clean)
+            let a_cat: bloodycontext.ContextCategory = if is_dec { .Decision } else { .Thought }
+            let a_badges: Vec<bloodycontext.ContextBadge> = if is_dec { [.Verified] } else { [] }
             let node = bloodycontext.DagNode {
                 id: bloodycontext.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
@@ -846,21 +1049,24 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 extracted_symbols: move syms
                 referenced_resources: []
                 marked_dead: false
-                category: .Thought
-                badges: []
+                category: a_cat
+                badges: move a_badges
                 resolution: .L3Full
             }
             let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
             let _ = e.gov.trust.register_node(nid, clean, bloodycontext.governance.IfcLabel.verified_tool())
             let _ = e.live_set.insert(nid.raw)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
+                let syms_v9 = stored.extracted_symbols.clone()
                 index_dag_node(mut e, stored)
+                wire_v9_typed_edges(mut e, nid, turn, clean, syms_v9, [], false, is_dec)
             }
             if e.config.flags.graph.unified_typed_context_graph {
                 if e.active_goal_node is .Some(gid) {
                     e.index.graph.add_typed_edge(gid.raw, nid.raw, .CausalParent, 0.55, turn)
                 }
             }
+            apply_graphiti_fact_resolution(mut e, nid, turn, clean)
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: toks,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: mut_phase,
@@ -1153,13 +1359,20 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 e.sched.cache.on_phase_boundary(e.analysis.phase_detector.current_phase)
             }
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
+                let syms_v9 = stored.extracted_symbols.clone()
+                let res_v9 = stored.referenced_resources.clone()
                 index_dag_node(mut e, stored)
+                wire_v9_typed_edges(mut e, nid, turn, bounded_prefix_str(working_body, 1_024), syms_v9, res_v9, is_error, false)
             }
             // Unified ContextGraph typed edge wiring: link Goal -> Tool, ActiveSkill -> Tool (for automatic
             // skill reload when returning to this file later!), and Error -> Goal!
             if e.config.flags.graph.unified_typed_context_graph {
                 if e.active_goal_node is .Some(gid) {
-                    e.index.graph.add_typed_edge(gid.raw, nid.raw, .GoalRequires, 0.75, turn)
+                    if is_error && e.config.flags.graph.magma_multiview_routing {
+                        e.index.graph.add_typed_edge(gid.raw, nid.raw, .TriggeredError, 1.35, turn)
+                    } else {
+                        e.index.graph.add_typed_edge(gid.raw, nid.raw, .GoalRequires, 0.75, turn)
+                    }
                     e.graph_dirty = true
                 }
                 for sk_k in e.active_skill_nodes.keys() {
@@ -1173,6 +1386,12 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                         e.index.graph.add_typed_edge(nid.raw, sp_id.raw, .ImplementsSpec, 1.25, turn)
                         e.graph_dirty = true
                     }
+                }
+            }
+            if e.config.flags.graph.graphiti_fact_supersession && !is_error {
+                let ckind = bloodycontext.transform.classify_content(working_body, tool_name)
+                if ckind == .Config {
+                    apply_graphiti_fact_resolution(mut e, nid, turn, working_body)
                 }
             }
             return IngestResult {
@@ -1483,7 +1702,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
     let zero_pressure = live_active_toks <= (sweet_spot * 7) / 10
-        && !(uncached_horizon && has_offloaded_stubs)
+        && !((uncached_horizon || e.config.flags.graph.unified_typed_context_graph) && has_offloaded_stubs)
         && !(e.config.flags.graph.unified_typed_context_graph && has_reloadable_skills)
 
     // v4 Upgrade (LastKV Cross-Depth Feedback): feed distilled "deep" state from active DecisionLedger
@@ -1534,6 +1753,11 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     }
 
     // 1. Compute 6 orthogonal relevance signals (only when under pressure or dead nodes present!).
+    let q_intent = if e.config.flags.graph.magma_multiview_routing {
+        bloodycontext.graph.classify_query_intent(q)
+    } else {
+        bloodycontext.graph.QueryIntent.Balanced
+    }
     let bm25_s: std.OrderedMap<u64, f64> = if !zero_pressure { e.index.bm25.score_all(q_bm25, e.analysis.glossary) } else { std.OrderedMap.new() }
     let engram_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.info.engram_phrase_memory && n_count > 2 {
         e.index.engram.query_scores(q)
@@ -1541,16 +1765,82 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     let ward_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.graph.ward_tree && n_count > 4 {
         e.index.ward_tree.query(q, 6, 24)
     } else { std.OrderedMap.new() }
+    let need_v9_view = !zero_pressure && n_count > 2 && (
+        e.config.flags.graph.magma_multiview_routing
+        || e.config.flags.graph.pathrag_hub_dampened_flow
+        || e.config.flags.graph.pcst_connected_subgraph
+    )
+    let vg_opt: Option<bloodycontext.graph.ViewGraph> = if need_v9_view {
+        .Some(e.index.graph.build_view_graph(q_intent))
+    } else {
+        .None
+    }
     let ppr_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.graph.ppr_graph && n_count > 2 {
         let seeds: Vec<u64> = []
         let tail_start = n_count.saturating_sub(3)
         for i in tail_start..n_count { seeds.push(active_nodes[i].id.raw) }
-        if e.config.flags.graph.unified_typed_context_graph {
+        if e.config.flags.graph.magma_multiview_routing {
+            let qt_ppr = bloodycontext.info.tokenize_info_terms(q)
+            match vg_opt {
+                .Some(vg) => e.index.graph.magma_multiview_ppr_with_view(vg, seeds, qt_ppr, q_intent)
+                .None => e.index.graph.magma_multiview_ppr(seeds, qt_ppr, q_intent)
+            }
+        } else if e.config.flags.graph.unified_typed_context_graph {
             let qt_ppr = bloodycontext.info.tokenize_info_terms(q)
             e.index.graph.hipporag2_associative_ppr(seeds, qt_ppr)
         } else {
             e.index.graph.acl_local_push_ppr(seeds, 0.20, 1e-4, 1_500)
         }
+    } else { std.OrderedMap.new() }
+    // v9 PathRAG (AAAI 2025/2026) Hub-Dampened Relational Path Flow Propagation (reusing shared `ViewGraph`!):
+    let pathrag_sem_targets: Map<u64, f64> = Map.new()
+    let pathrag_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.graph.pathrag_hub_dampened_flow && n_count > 3 {
+        let flow_seeds: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+        let tail_st = n_count.saturating_sub(2)
+        for i in tail_st..n_count {
+            if !active_nodes[i].marked_dead {
+                flow_seeds.insert(active_nodes[i].id.raw, 0.55)
+            }
+        }
+        for n in active_nodes {
+            if n.marked_dead { continue }
+            let sb = bm25_s.get_cloned(n.id.raw) ?? 0.0
+            if sb >= 0.25 {
+                let prev = flow_seeds.get_cloned(n.id.raw) ?? 0.0
+                flow_seeds.insert(n.id.raw, std.f64.min(std.f64.max(prev, sb), 1.0))
+            }
+            if q_intent == .CausalDebug && n.has_badge(.ActiveError) {
+                let prev = flow_seeds.get_cloned(n.id.raw) ?? 0.0
+                flow_seeds.insert(n.id.raw, std.f64.min(std.f64.max(prev, 0.85), 1.0))
+            } else if q_intent == .SkillSpec && (n.has_badge(.ActiveSkill) || n.has_badge(.ActiveSpec)) {
+                let prev = flow_seeds.get_cloned(n.id.raw) ?? 0.0
+                flow_seeds.insert(n.id.raw, std.f64.min(std.f64.max(prev, 0.85), 1.0))
+            }
+        }
+        let (fs, rpaths) = match vg_opt {
+            .Some(vg) => e.index.graph.pathrag_flow_with_view(vg, flow_seeds, 3, 0.76, 0.02)
+            .None => e.index.graph.pathrag_flow(flow_seeds, q_intent, 3, 0.76, 0.02)
+        }
+        // Extract high-precision causal/decision multi-hop path targets (`DecidedBecause`, `TriggeredError`,
+        // `FixedBy`, `SkillGuides`, `ImplementsSpec`, or strong `MentionsEntity >= 0.28` — zero hub noise!).
+        // A clean 2-hop semantic causal path (`seed -> Decision -> target`) naturally attenuates by
+        // `alpha * (w / out_w)` per hop (~0.04..0.15), while noisy hubs are pruned below `theta`.
+        for rp in rpaths {
+            if rp.flow_score < 0.04 || rp.nodes.len() < 2 || rp.edge_kinds.is_empty() { continue }
+            let has_causal_dec = false
+            let all_sem = for ek in rp.edge_kinds {
+                if ek == .CausalParent || ek == .TemporalNext || ek == .GoalRequires || ek == .ModifiesResource { break false }
+                if ek == .DecidedBecause || ek == .TriggeredError || ek == .FixedBy || ek == .SkillGuides || ek == .ImplementsSpec {
+                    has_causal_dec = true
+                }
+            } else { true }
+            if all_sem && (has_causal_dec || rp.flow_score >= 0.28) {
+                let tgt = rp.nodes[rp.nodes.len() - 1]
+                let prev = pathrag_sem_targets.lookup(tgt) ?? 0.0
+                if rp.flow_score > prev { pathrag_sem_targets.insert(tgt, rp.flow_score) }
+            }
+        }
+        fs
     } else { std.OrderedMap.new() }
     if !zero_pressure && e.graph_dirty && e.config.flags.graph.ppr_graph && n_count > 4 {
         e.cached_bridges = e.index.graph.articulation_points()
@@ -1637,7 +1927,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 if direct_path_hit { let _ = direct_hit_eps.insert(n.user_turn_epoch) }
             }
             match n.kind {
-                .ToolSpan(sp) if uncached_horizon && has_offloaded_stubs => {
+                .ToolSpan(sp) if (uncached_horizon || e.config.flags.graph.unified_typed_context_graph) && has_offloaded_stubs => {
                     let is_pageable = match sp.outcome {
                         .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => true
                         _ => false
@@ -1648,9 +1938,22 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                             let ph = prefetch_map.lookup(rk.display()) ?? 0.0
                             if ph > s_p { s_p = ph }
                         }
-                        let base_s = std.f64.max(std.f64.max(s_b, s_h), s_p)
+                        let s_pr = if e.config.flags.graph.pathrag_hub_dampened_flow
+                            && (!n.referenced_resources.is_empty() || n.category == .Error) {
+                            match pathrag_sem_targets.lookup(n.id.raw) {
+                                .Some(pf) => std.f64.max(pf, 0.62)
+                                .None => 0.0
+                            }
+                        } else { 0.0 }
+                        // On tight edge windows (`hard_budget <= 8192`), ignore weak ungrounded co-episode noise
+                        // (`s_h < 0.55`) when unfolding bulky stubs so distractors never crowd out Decisions!
+                        let eff_h = if hard_budget <= 8_192 && !direct_path_hit && s_b < 0.25 && s_h < 0.65 { 0.0 } else { s_h }
+                        let base_s = std.f64.max(std.f64.max(s_b, eff_h), std.f64.max(s_p, s_pr))
                         let score = if direct_path_hit { std.f64.max(base_s, 0.95) } else { base_s }
-                        if score >= min_u_score {
+                        let req_thresh = if uncached_horizon {
+                            if hard_budget <= 8_192 { 0.42 } else { min_u_score }
+                        } else { 0.55 }
+                        if score >= req_thresh {
                             unfold_cands.push((n.id.raw, score, n.user_turn_epoch))
                             let _ = already_u.insert(n.id.raw)
                         }
@@ -1690,11 +1993,18 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
         }
         // LastKV Cross-Depth Co-Episode Peer Pull: pull peer resource stubs from any activated historical episode
-        // (scoring direct-path-activated co-episode peers at 0.92 so tail distractors never bump them out!).
+        // (skipping giant ungrounded distractor batches on ultra-tight 4K SLM windows when > 3 peers exist!).
         if uncached_horizon && has_offloaded_stubs && e.config.flags.graph.lastkv_cross_depth_feedback && !hit_eps.is_empty() {
+            let ep_peer_counts: Map<u64, u64> = Map.new()
+            for n in active_nodes {
+                if !n.marked_dead && !n.referenced_resources.is_empty() && hit_eps.contains(n.user_turn_epoch) {
+                    ep_peer_counts.insert(n.user_turn_epoch, (ep_peer_counts.lookup(n.user_turn_epoch) ?? 0) + 1)
+                }
+            }
             for n in active_nodes {
                 if n.marked_dead || already_u.contains(n.id.raw) || n.referenced_resources.is_empty() { continue }
                 if !hit_eps.contains(n.user_turn_epoch) { continue }
+                if hard_budget <= 8_192 && (ep_peer_counts.lookup(n.user_turn_epoch) ?? 0) > 4 { continue }
                 if n.kind is .ToolSpan(sp) {
                     let is_pageable = match sp.outcome {
                         .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => true
@@ -1709,13 +2019,27 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
         }
         let unfolded_any = false
+        let cached_prefix_mode = e.model.pricing.supports_prefix_cache && !e.model.pricing.supports_portal_visibility
         if !unfold_cands.is_empty() {
             unfold_cands.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
             let max_u: u64 = if e.config.flags.cache.lastkv_chunk_distill { 4 } else { 2 }
             let lim_u = std.num.min(unfold_cands.len(), max_u)
             for ui in 0..lim_u {
                 let uid = unfold_cands[ui].0
-                if bloodycontext.rewrite.unfold_tool_node(mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(uid), bpt) {
+                // On prefix-cached regimes (e.g., after SLM->LLM handoff), if this stubbed node is ALREADY
+                // live in the warm prefix, hydrate cleanly into Zone 3 tail so KV cache is NEVER busted!
+                if cached_prefix_mode && e.live_set.contains(uid) {
+                    if e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(uid)) is .Some(sn) {
+                        if sn.kind is .ToolSpan(sp) {
+                            let h = sp.outcome.hash_view()
+                            if (try e.ledger_c.merkle.get(h)).ok() is .Some(raw_art) {
+                                let res_tag = if !sn.referenced_resources.is_empty() { sn.referenced_resources[0].display() } else { sp.tool_name.clone() }
+                                reloaded_skill_z3.push("[ARTIFACT_HYDRATED node=n$uid res=$res_tag ref=${h.uri()}]\n$raw_art\n")
+                                let _ = demand_paged_ids.insert(uid)
+                            }
+                        }
+                    }
+                } else if bloodycontext.rewrite.unfold_tool_node(mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(uid), bpt) {
                     let _ = demand_paged_ids.insert(uid)
                     let _ = demand_epochs.insert(unfold_cands[ui].2)
                     let _ = e.evicted_set.remove(uid)
@@ -1730,7 +2054,6 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         // - On prefix-cached regimes (`supports_prefix_cache && !supports_portal_visibility`), NEVER mutate
         //   an earlier prefix node in place (which would bust the warm KV prefix!); instead inject the
         //   lossless reloaded skill cleanly into the Zone 3 dynamic tail (`reloaded_skill_z3`)!
-        let cached_prefix_mode = e.model.pricing.supports_prefix_cache && !e.model.pricing.supports_portal_visibility
         if e.config.flags.graph.unified_typed_context_graph && has_reloadable_skills {
             let sk_qterms: Set<str> = Set.new()
             if !skill_reload_ids.is_empty() {
@@ -1783,6 +2106,43 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
 
+    // v9 G-Retriever PCST Connected Subgraph Bridges & G-Memory Hierarchical Community Insights:
+    // Run PCST whenever under tight budget OR after prior evictions (`!e.evicted_set.is_empty()`),
+    // so evicted reasoning bridges connecting active terminals are rescued from Twilight pruning!
+    let pcst_bridges: Set<u64> = Set.new()
+    if !zero_pressure && e.config.flags.graph.pcst_connected_subgraph
+        && (live_active_toks > (sweet_spot * 70) / 100 || !e.evicted_set.is_empty())
+        && e.index.graph.typed_edges.len() >= 4 && n_count > 4 {
+        let n_prizes: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+        let n_toks: Map<u64, u64> = Map.new()
+        for n in active_nodes {
+            if n.marked_dead { continue }
+            let sb = bm25_s.get_cloned(n.id.raw) ?? 0.0
+            let sp = ppr_s.get_cloned(n.id.raw) ?? 0.0
+            let sf = pathrag_s.get_cloned(n.id.raw) ?? 0.0
+            let bp = if e.config.flags.graph.unified_typed_context_graph { compute_badge_priority(n) } else { 0.0 }
+            let pr = std.f64.clamp(0.50 * sb + 0.25 * std.f64.max(sp, sf) + bp, 0.0, 1.5)
+            n_prizes.insert(n.id.raw, pr)
+            n_toks.insert(n.id.raw, std.num.max(n.active_token_count(), 1))
+        }
+        let pcst = match vg_opt {
+            .Some(vg) => e.index.graph.extract_pcst_with_view(vg, n_prizes, n_toks, 6)
+            .None => e.index.graph.extract_pcst_subgraph(n_prizes, n_toks, q_intent, 6)
+        }
+        for bid in pcst.steiner_bridges { let _ = pcst_bridges.insert(bid) }
+    }
+
+    let gmem_insights: Vec<bloodycontext.graph.CommunityInsight> = []
+    let gmem_exemplar_boost: Map<u64, f64> = Map.new()
+    // Run Leiden hierarchical synthesis strictly on `GlobalSynthesis` queries (zero latency waste on local turns!).
+    if !zero_pressure && e.config.flags.graph.gmemory_community_insights
+        && q_intent == .GlobalSynthesis && n_count >= 6 {
+        gmem_insights = e.index.graph.build_community_insights()
+        for ins in gmem_insights {
+            gmem_exemplar_boost.insert(ins.exemplar_node, 0.34)
+        }
+    }
+
     // 2. Build typed `OptimizeRequest` candidates.
     let cands: Vec<bloodycontext.optimizer.CandidateItem> = Vec.with_capacity(n_count)
     for i in 0..n_count {
@@ -1791,8 +2151,14 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         let is_pinned = n.pinned_override || n.stability_zone == .Zone0Immutable || active_pins.contains(n.id.raw) || is_tail || demand_paged_ids.contains(n.id.raw)
         let s_bm = if zero_pressure { 0.8 } else { bm25_s.get_cloned(n.id.raw) ?? 0.0 }
         let s_ppr_raw = ppr_s.get_cloned(n.id.raw) ?? 0.0
+        let s_path = pathrag_s.get_cloned(n.id.raw) ?? 0.0
+        let s_graph_base = if e.config.flags.graph.pathrag_hub_dampened_flow && !pathrag_s.is_empty() {
+            std.f64.clamp(0.65 * s_ppr_raw + 0.35 * s_path, 0.0, 1.0)
+        } else {
+            s_ppr_raw
+        }
         let s_hyp = hyper_s.get_cloned(n.id.raw) ?? 0.0
-        let s_ppr = std.f64.min(std.f64.max(s_ppr_raw, s_hyp * 0.90) + 0.15 * s_hyp, 1.0)
+        let s_ppr = std.f64.min(std.f64.max(s_graph_base, s_hyp * 0.90) + 0.15 * s_hyp, 1.0)
         let s_cache = if zero_pressure { 0.8 } else { e.sched.cache.retention_prior(n.id.raw, turn) }
         let s_eng = engram_s.get_cloned(n.id.raw) ?? 0.0
         let s_ward = ward_s.get_cloned(n.id.raw) ?? 0.0
@@ -1830,26 +2196,48 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
             0.35 * w_pos
         } else if i + 6 >= n_count { 0.35 } else { 0.0 }
-        let badge_prio = if !zero_pressure && e.config.flags.graph.unified_typed_context_graph {
-            compute_badge_priority(n)
+        let is_pcst_br = pcst_bridges.contains(n.id.raw)
+        let is_superseded_stale = e.config.flags.graph.graphiti_fact_supersession
+            && q_intent != .TemporalEvolution && n.has_badge(.Superseded) && !is_pinned
+        let badge_prio = if is_superseded_stale {
+            0.0
+        } else if !zero_pressure && e.config.flags.graph.unified_typed_context_graph {
+            let bp = compute_badge_priority(n)
+            let pcst_b = if is_pcst_br { 0.48 } else { 0.0 }
+            let gmem_b = gmem_exemplar_boost.lookup(n.id.raw) ?? 0.0
+            let magma_b = if e.config.flags.graph.magma_multiview_routing {
+                if q_intent == .CausalDebug && (n.category == .Error || n.category == .Decision) { 0.16 }
+                else if q_intent == .SkillSpec && (n.category == .Skill || n.category == .Spec) { 0.16 }
+                else { 0.0 }
+            } else { 0.0 }
+            std.f64.min(bp + pcst_b + gmem_b + magma_b, 0.92)
         } else { 0.0 }
-        let badge_elig = if e.config.flags.opt.unified_mckp_resolution && !n.marked_dead {
+        let badge_elig = if e.config.flags.opt.unified_mckp_resolution && !n.marked_dead && !is_superseded_stale {
             n.has_badge(.Turn1Anchor) || n.has_badge(.Pinned) || n.has_badge(.UnloadedSkill)
                 || n.has_badge(.ActiveSkill) || n.category == .Constraint
                 || n.category == .Decision || n.category == .Skill || n.category == .Spec
+                || is_pcst_br || (gmem_exemplar_boost.lookup(n.id.raw) ?? 0.0) >= 0.25
                 || (!n.referenced_resources.is_empty() && (s_bm >= 0.35 || hard_budget <= 8_192))
         } else { false }
+        let stale_damp = if is_superseded_stale { 0.10 } else { 1.0 }
         cands.push(bloodycontext.optimizer.CandidateItem {
             node_id: n.id.raw
             turn: n.turn_index
             tokens: std.num.max(n.active_token_count(), 1)
             is_pinned
-            is_dead: n.marked_dead && !is_pinned
+            is_dead: (n.marked_dead && !is_pinned) || is_superseded_stale
             is_incumbent: e.live_set.contains(n.id.raw)
-            is_articulation_bridge: e.cached_bridges.contains(n.id.raw)
+            is_articulation_bridge: e.cached_bridges.contains(n.id.raw) || is_pcst_br
             is_kv_cached: e.live_set.contains(n.id.raw)
             raw_text: if zero_pressure { "" } else { bounded_prefix_str(n.searchable_text(), 1_536) }
-            signals: [std.f64.min(s_bm + rec_boost + step_coh, 1.0), s_ppr, s_cache, s_eng, s_ward, s_look]
+            signals: [
+                std.f64.min(s_bm + rec_boost + step_coh, 1.0) * stale_damp,
+                s_ppr * stale_damp,
+                s_cache * stale_damp,
+                s_eng * stale_damp,
+                s_ward * stale_damp,
+                s_look * stale_damp,
+            ]
             badge_priority: badge_prio
             badge_anchor_tokens: 20
             badge_eligible: badge_elig
@@ -2007,9 +2395,9 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             let _ = distill_completed_epoch_scratchpad(mut e, active_pins, active_err_epochs, prot_d, distill_cold_res, bpt)
         }
     }
-    let rw = bloodycontext.rewrite.enforce_hard_budget_s1_s5(
+    let rw = bloodycontext.rewrite.enforce_hard_budget_s1_s5_protected(
         mut e.ledger_c.ledger, mut e.ledger_c.merkle, e.analysis.ssa, e.gov.guard,
-        dead_set, turn, e.user_turn_epoch, hard_budget, bpt
+        dead_set, demand_paged_ids, turn, e.user_turn_epoch, hard_budget, bpt
     )
     rewrite_stage = rw.max_stage_reached
 
@@ -2057,7 +2445,16 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             && (sweep_dec.should_sweep || !e.live_set.contains(n.id.raw))
         let lbl = e.gov.trust.label_of(n.id)
         let sink_dec = bloodycontext.governance.check_sink_policy(lbl, .PromptZone3)
-        let raw_txt = if is_l1_badge { n.render_badge_anchor() } else { n.searchable_text() }
+        let raw_txt_base = if is_l1_badge { n.render_badge_anchor() } else { n.searchable_text() }
+        // v9 Graphiti Surgical Clause Redaction: preserve pinned Turn-1 constraints verbatim while
+        // scrubbing ONLY superseded declarative config clauses in non-temporal mode!
+        let raw_txt = if e.config.flags.graph.graphiti_fact_supersession
+            && q_intent != .TemporalEvolution
+            && e.index.graph.node_has_superseded_facts(n.id.raw) {
+            e.index.graph.redact_superseded_clauses(n.id.raw, raw_txt_base)
+        } else {
+            raw_txt_base
+        }
         let safe_txt = match sink_dec {
             .Allow => raw_txt
             .SanitizeAndAllow { reason } => {
@@ -2229,6 +2626,43 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             skip_kv_save: false
             in_ssd_tier: false
         })
+    }
+    // v9 G-Memory Top-Down Hierarchical Community Insight Card (GlobalSynthesis queries only, zero duplication!):
+    // Compare against `sel_set` (full L3/L2 selection, NOT truncated 96-char L1 badges!) so any subsystem whose
+    // architectural decision was evicted or collapsed to a short badge under 4K/8K pressure is cleanly recovered!
+    if e.config.flags.graph.gmemory_community_insights && q_intent == .GlobalSynthesis && !gmem_insights.is_empty() {
+        let gmem_blk = ""
+        let added_c: u64 = 0
+        for ins in gmem_insights {
+            if added_c >= 6 { break }
+            let all_decs_full = sel_set.contains(ins.exemplar_node) && {
+                for mid in ins.member_nodes {
+                    if !sel_set.contains(mid) {
+                        if e.index.graph.node_meta.get_view(mid) is .Some(mm) {
+                            if mm.category == .Decision { break false }
+                        }
+                    }
+                } else { true }
+            }
+            if all_decs_full { continue }
+            gmem_blk.push(ins.insight_digest)
+            gmem_blk.push("\n")
+            added_c += 1
+        }
+        if !gmem_blk.is_empty() {
+            let g_toks = e.sched.ingress.estimate_tokens(gmem_blk)
+            if wire_tok_acc + g_toks <= hard_budget.saturating_sub(32) {
+                z3.push(gmem_blk)
+                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    role: "system"
+                    content: move gmem_blk
+                    node_id: 0
+                    cache_breakpoint: false
+                    skip_kv_save: false
+                    in_ssd_tier: false
+                })
+            }
+        }
     }
 
     let aligned = e.sched.aligner.align(
@@ -2428,7 +2862,7 @@ pub fn Engine.forget_semantic(
         e.index.bm25.scrub_matching(needle)
         mut_lessons = e.analysis.ssa.scrub_matching(needle)
         mut_decisions = e.gov.decisions.redact_matching_decisions(needle)
-        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle)
+        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle)
         mut_asks = e.gov.guard.scrub_matching(needle) + e.gov.profile.scrub_matching(needle)
         e.sched.lookahead.scrub_matching(needle)
     }
@@ -2977,6 +3411,78 @@ pub fn Engine.execute_tool(
                 bloodycontext.tools.ToolOutput.ok_json("manage_spec", "spec $spec_id -> ${st.tag()} (${ir.node_id.label()})", std.json.encode(ir), ir.token_count)
             }
         }
+        .QueryContextPaths { query, max_paths, max_hops } => {
+            let intent = bloodycontext.graph.classify_query_intent(query)
+            let bm = e.index.bm25.score_all(query, e.analysis.glossary)
+            let seeds: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+            for n in e.ledger_c.ledger.active_nodes() {
+                if n.marked_dead { continue }
+                let sb = bm.get_cloned(n.id.raw) ?? 0.0
+                if sb >= 0.20 { seeds.insert(n.id.raw, sb) }
+            }
+            if seeds.is_empty() {
+                if e.ledger_c.ledger.head() is .Some(h) { seeds.insert(h.raw, 1.0) }
+            }
+            let (_, mut_paths) = e.index.graph.pathrag_flow(seeds, intent, std.num.clamp(max_hops, 1, 4), 0.74, 0.02)
+            let lim = std.num.min(std.num.max(max_paths, 1), mut_paths.len())
+            let trimmed = mut_paths.slice(0, lim)
+            let w = std.json.Writer.new()
+            w.object { mut w2 =>
+                w2.key("intent"); w2.str(intent.tag())
+                w2.key("path_count"); w2.u64(trimmed.len())
+                w2.key("paths")
+                let _ = try { w2.raw(std.json.encode(trimmed))? } catch { std.json.Bad { .. } => w2.array { _ => {} } }
+            }
+            bloodycontext.tools.ToolOutput.ok_json(
+                "query_context_paths",
+                "intent=${intent.tag()} paths=${trimmed.len()}",
+                std.json.Writer.finish(move w), trimmed.len()
+            )
+        }
+        .ExtractSteinerSubgraph { query, max_terminals } => {
+            let intent = bloodycontext.graph.classify_query_intent(query)
+            let bm = e.index.bm25.score_all(query, e.analysis.glossary)
+            let prizes: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+            let toks: Map<u64, u64> = Map.new()
+            for n in e.ledger_c.ledger.active_nodes() {
+                if n.marked_dead { continue }
+                let sb = bm.get_cloned(n.id.raw) ?? 0.0
+                let bp = compute_badge_priority(n)
+                prizes.insert(n.id.raw, std.f64.clamp(sb + bp, 0.0, 1.5))
+                toks.insert(n.id.raw, std.num.max(n.active_token_count(), 1))
+            }
+            let sub = e.index.graph.extract_pcst_subgraph(prizes, toks, intent, std.num.clamp(max_terminals, 2, 8))
+            let summary = "intent=${intent.tag()} terminals=${sub.terminal_nodes.len()} bridges=${sub.steiner_bridges.len()}"
+            bloodycontext.tools.ToolOutput.ok_json("extract_steiner_subgraph", summary, std.json.encode(sub), sub.steiner_bridges.len())
+        }
+        .InspectCommunityInsights { query, max_communities } => {
+            let insights = e.index.graph.build_community_insights()
+            let q_low = match query {
+                .Some(qs) => std.text.ascii_lower_str(qs.trim())
+                .None => ""
+            }
+            let filtered: Vec<bloodycontext.graph.CommunityInsight> = []
+            let lim = std.num.max(max_communities, 1)
+            for ins in insights {
+                if filtered.len() >= lim { break }
+                if q_low.is_empty() || std.text.ascii_lower_str(ins.insight_digest).contains(q_low) {
+                    filtered.push(ins.clone())
+                }
+            }
+            bloodycontext.tools.ToolOutput.ok_json(
+                "inspect_community_insights",
+                "communities=${filtered.len()}",
+                std.json.encode(filtered), filtered.len()
+            )
+        }
+        .QueryTemporalTimeline { fact_key, include_invalidated, limit } => {
+            let facts = e.index.graph.query_facts(fact_key, include_invalidated, std.num.max(limit, 1))
+            bloodycontext.tools.ToolOutput.ok_json(
+                "query_temporal_timeline",
+                "facts=${facts.len()} include_invalidated=$include_invalidated",
+                std.json.encode(facts), facts.len()
+            )
+        }
     }
 }
 
@@ -3237,6 +3743,13 @@ pub fn Engine.replay_from_events(
             if !n.marked_dead {
                 let _ = eng.live_set.insert(nid.raw)
             }
+            if eng.config.flags.graph.graphiti_fact_supersession {
+                match n.kind {
+                    .User { text, .. } => { let _ = eng.index.graph.record_facts_from_text(nid.raw, n.turn_index, text) }
+                    .Assistant { text, .. } => { let _ = eng.index.graph.record_facts_from_text(nid.raw, n.turn_index, text) }
+                    _ => {}
+                }
+            }
             index_dag_node(mut eng, n)
         }
     }
@@ -3484,5 +3997,58 @@ test "engine: BloodyContext v6/v7 (DOX monotonic drift, zero-LLM LearnFromSessio
             action: "list", spec_id: "", title: "", body: "", status: "", acceptance_criteria: []
         })
         assert sp_l.ok && sp_l.payload_json.contains("\"shipped_specs\":1")
+    }
+}
+
+test "engine: BloodyContext v9 (MAGMA, PathRAG, PCST, G-Memory insights, Graphiti fact supersession & 4 tools)" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v9())
+        eng.set_system_prompt("BloodyContext v9 ContextGraph test.")
+        let _ = eng.ingest(.UserMessage {
+            text: "Turn 1: Deploy cache gateway with cache_backend=redis_6379 auth_algo=HS256_OLD"
+            constraints: ["RULE_V9_KEEP_TLS"]
+            pin: true
+        })
+        let _ = eng.ingest(.AssistantMessage {
+            text: "Decision: we must use TokenBucketLimiter in src/gateway.rs because burst traffic spikes 10x."
+            reasoning: .None
+            is_hypothesis: false
+        })
+        let gw_body = "// GATEWAY_V9_ANCHOR\npub fn TokenBucketLimiter_check() -> bool { true }\n"
+        let h_gw = bloodycontext.ledger.hash_str(gw_body)
+        let _ = eng.ingest(.ToolExecution {
+            call_id: "c_gw", tool_name: "edit_file", args_json: "{\"path\":\"src/gateway.rs\"}",
+            raw_output: gw_body, effects: [.Write { key: bloodycontext.ResourceKey.file("src/gateway.rs"), content_hash: h_gw }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        // Supersede Turn-1 config facts non-destructively via Graphiti!
+        let _ = eng.ingest(.UserMessage {
+            text: "Turn 2: Migrated config to cache_backend=dragonfly_6380 and replaced HS256_OLD with Ed25519_V9."
+            constraints: [], pin: false
+        })
+        let _ = eng.ingest(.UserMessage {
+            text: "Turn 3: Confirm active production settings for src/gateway.rs"
+            constraints: [], pin: false
+        })
+        let mat = eng.materialize_prompt("")
+        let wire = ""
+        for m in mat.wire.messages { wire.push(m.content); wire.push("\n") }
+        assert wire.contains("RULE_V9_KEEP_TLS")
+        assert wire.contains("dragonfly_6380") && wire.contains("Ed25519_V9")
+        // Verify Graphiti surgical clause redaction scrubbed stale Turn-1 config values from Turn 1!
+        assert !wire.contains("cache_backend=redis_6379")
+        assert !wire.contains("auth_algo=HS256_OLD")
+
+        // Verify all 4 new v9 ContextGraph SDK tools!
+        let qp = eng.execute_tool(.QueryContextPaths { query: "Why src/gateway.rs TokenBucketLimiter", max_paths: 4, max_hops: 3 })
+        assert qp.ok && qp.payload_json.contains("\"intent\":\"CAUSAL_DEBUG\"")
+        let ps = eng.execute_tool(.ExtractSteinerSubgraph { query: "src/gateway.rs TokenBucketLimiter", max_terminals: 6 })
+        assert ps.ok && ps.payload_json.contains("\"terminal_nodes\"")
+        let ci = eng.execute_tool(.InspectCommunityInsights { query: .None, max_communities: 6 })
+        assert ci.ok && ci.payload_json.contains("COMMUNITY")
+        let tl_act = eng.execute_tool(.QueryTemporalTimeline { fact_key: .None, include_invalidated: false, limit: 10 })
+        let tl_all = eng.execute_tool(.QueryTemporalTimeline { fact_key: .None, include_invalidated: true, limit: 10 })
+        assert tl_act.ok && tl_act.payload_json.contains("dragonfly_6380") && !tl_act.payload_json.contains("redis_6379")
+        assert tl_all.ok && tl_all.payload_json.contains("redis_6379") && tl_all.payload_json.contains("dragonfly_6380")
     }
 }

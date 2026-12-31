@@ -137,6 +137,7 @@ pub struct EpistemicSnapshot {
     pub namespace_id: str
     pub contracts: Vec<PersistedContract>
     pub typed_edges: Vec<bloodycontext.graph.TypedEdge>
+    pub facts: Vec<bloodycontext.graph.BitemporalFact> = []
 }
 
 pub struct PersistentEngine {
@@ -191,6 +192,15 @@ pub fn PersistentEngine.open(
                     eng.index.graph.typed_edges.push(te)
                 }
             }
+            // Restore persisted Graphiti bitemporal facts verbatim if snapshot holds them!
+            if !snap.facts.is_empty() {
+                eng.index.graph.facts = snap.facts.clone()
+                let max_fid: u64 = 0
+                for f in eng.index.graph.facts {
+                    if f.fact_id > max_fid { max_fid = f.fact_id }
+                }
+                eng.index.graph.next_fact_id = max_fid + 1
+            }
         }
     }
 
@@ -224,13 +234,14 @@ pub fn PersistentEngine.flush(mut pe: PersistentEngine) needs { std.sys.Fs } fai
         let _ = pe.wal.append_events(delta)?
         pe.synced_event_cursor = all_ev.len()
     }
-    // 3. Persist epistemic metadata + ContextGraph typed edges atomically.
+    // 3. Persist epistemic metadata + ContextGraph typed edges & bitemporal facts atomically.
     let ep_path = std.path.join(pe.dir, "epistemic_state.json")
     let snap = EpistemicSnapshot {
         system_prompt: pe.engine.system_prompt.clone()
         namespace_id: pe.engine.namespace_id.clone()
         contracts: pe.contracts_log.clone()
         typed_edges: pe.engine.index.graph.typed_edges.clone()
+        facts: pe.engine.index.graph.facts.clone()
     }
     std.sys.Fs.write_atomic(ep_path, std.json.encode(snap))?
 }
@@ -275,6 +286,7 @@ pub fn PersistentEngine.forget_semantic(
             namespace_id: pe.engine.namespace_id.clone()
             contracts: pe.contracts_log.clone()
             typed_edges: pe.engine.index.graph.typed_edges.clone()
+            facts: pe.engine.index.graph.facts.clone()
         }
         std.sys.Fs.write_atomic(ep_path, std.json.encode(snap))?
     }

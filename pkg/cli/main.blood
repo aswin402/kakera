@@ -1,11 +1,11 @@
 namespace bloodycontext.cli
 
 // Thin Native Blood CLI Binary (`bloodycontext`) exposing:
-//   - `bench`      : Run full 40-workload x 15-strategy arena (4K SLM -> 1M LLM) + paired McNemar significance
-//   - `ablate`     : Run single-layer controlled ablation matrix across all 40 workloads
-//   - `stress`     : Run adversarial, UTF-8, erasure, SLM, Skill-Lifecycle & Frontier 2026 stress verification
-//   - `demo-tools` : Interactive demonstration of core SDK + ContextGraph tools
-//   - `mcp`        : Start 43-tool MCP JSON-RPC 2.0 stdio server (`--tool-prefix`, `--model`, `--max-namespaces`)
+//   - `bench`      : Run full 60-workload x 19-strategy arena (4K SLM -> 1M LLM) + paired McNemar significance
+//   - `ablate`     : Run 29-layer controlled ablation matrix across all 60 workloads
+//   - `stress`     : Run adversarial, UTF-8, erasure, SLM, ContextGraph v9 & Frontier 2026 stress verification
+//   - `demo-tools` : Interactive demonstration of core SDK + ContextGraph v9 tools
+//   - `mcp`        : Start 55-tool MCP JSON-RPC 2.0 stdio server (`--tool-prefix`, `--model`, `--max-namespaces`)
 //   - `proxy`      : Start native streaming HTTP/1.1 reverse proxy (`--port`, `--upstream`, `--model`, `--admin-token`)
 //   - `eval`       : Symmetric real-trace JSONL replay (`--trace FILE`, `--model PRESET`)
 
@@ -27,13 +27,13 @@ priv fn has_flag(args: [str], flag: str) -> bool {
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
-bloodycontext 0.0.7 — Native Blood 0.0.24 Unified ContextGraph Compiler (4K SLM -> 1M LLM)
+bloodycontext 0.0.8 — Native Blood 0.0.24 Unified ContextGraph v9 Compiler (4K SLM -> 1M LLM)
 
 USAGE:
-  bloodycontext bench                                      Run 54-workload arena + paired McNemar
-  bloodycontext ablate                                     Run 24-layer controlled ablations
-  bloodycontext stress                                     Run adversarial / UTF-8 / ANSI / DOX / SLM stress checks
-  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph + Learn + Spec tools
+  bloodycontext bench                                      Run 60-workload arena + paired McNemar
+  bloodycontext ablate                                     Run 29-layer controlled ablations
+  bloodycontext stress                                     Run adversarial / ContextGraph v9 / ANSI / DOX / SLM stress checks
+  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph v9 + Learn + Spec tools
   bloodycontext mcp [--tool-prefix P] [--model M] [--workspace-root DIR] [--read-only] [--max-namespaces N]
   bloodycontext mcp-proxy [--model M] -- SERVER_CMD [ARGS...]
   bloodycontext squeeze [--save-dir DIR] [--min-chars N]   Native stdin -> stdout shell output squeezer
@@ -86,17 +86,17 @@ pub fn main() -> u8 {
                 }
                 "stress" => {
                     let wls = bloodycontext.bench.generate_all_workloads()
-                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53]
+                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59]
                     let results: Vec<bloodycontext.bench.StrategyMetrics> = []
                     for idx in stress_idxs {
                         if idx < wls.len() {
                             let (m, _) = bloodycontext.bench.run_engine_on_workload(
-                                "BloodyContext(v8)", bloodycontext.EngineConfig.default(), wls[idx]
+                                "BloodyContext(v9)", bloodycontext.EngineConfig.default(), wls[idx]
                             )
                             results.push(move m)
                         }
                     }
-                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, Safety-Abstain, Contrast, Coref, ANSI, DOX & SLM Workloads) ===\n\n"
+                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, ContextGraph v9, Safety-Abstain, Contrast, Coref, ANSI, DOX & SLM Workloads) ===\n\n"
                     txt.push(bloodycontext.bench.format_leaderboard(results))
                     std.sys.Stdio.write_out(txt)?
                 }

@@ -1,6 +1,6 @@
 Package {
     name: "bloodycontext.bench"
-    version: "0.0.7"
+    version: "0.0.8"
     caps: [.Fs, .Stdio, .Clock]
     deps: [
         Dep { name: "bloodycontext", source: .Path { path: "../core" }, caps: [] }

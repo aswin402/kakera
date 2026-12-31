@@ -54,6 +54,11 @@ pub struct GraphFlags {
     pub lastkv_cross_depth_feedback: bool = false
     pub unified_typed_context_graph: bool = false
     pub spec_lifecycle: bool = false
+    pub magma_multiview_routing: bool = false
+    pub pathrag_hub_dampened_flow: bool = false
+    pub pcst_connected_subgraph: bool = false
+    pub gmemory_community_insights: bool = false
+    pub graphiti_fact_supersession: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -116,6 +121,21 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v9() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v8()
+    FeatureFlags {
+        graph: GraphFlags {
+            magma_multiview_routing: true
+            pathrag_hub_dampened_flow: true
+            pcst_connected_subgraph: true
+            gmemory_community_insights: true
+            graphiti_fact_supersession: true
+            ..f.graph
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v8() -> FeatureFlags {
@@ -361,7 +381,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v8()
+    EngineConfig.bloody_v9()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -394,6 +414,10 @@ pub fn EngineConfig.bloody_v7() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v8() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v8() }
+}
+
+pub fn EngineConfig.bloody_v9() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v9() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {
