@@ -131,4 +131,6 @@ pub enum ToolCall {
         reason: str
     }
     QueryChangeContracts { target_path: Option<str>, limit: u64 }
+    RecordObservation { priority: str, category: str, scope: str, text: str, seal_now: bool }
+    QueryObservations { query: str, priority: Option<str>, reflect_now: bool, limit: u64 }
 }

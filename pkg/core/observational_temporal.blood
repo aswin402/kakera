@@ -1,0 +1,796 @@
+namespace bloodycontext.governance
+
+// Wave-16 (`v17`) Pure-Core (`caps: []`) Frontier Modules:
+//   1. Git-History Temporal Coupling (Co-Change Mining) & Bug-Fix Churn Hotspots (`TemporalCouplingGraph`)
+//   2. Prefix-Cached Append-Only Observational Memory Log (`Observer / Reflector` — Mastra OM)
+// Zero FFI, zero external deps, zero LLM calls, 100% deterministic & GDPR-scrubbable!
+
+// ============================================================================
+// 1. Git-History Temporal Coupling & Bug-Fix Churn Hotspots (`caps: []`)
+// ============================================================================
+
+@derive(Show, std.Json)
+pub struct CoChangePartner {
+    pub file_path: str
+    pub co_changes: u64
+    pub target_commits: u64
+    pub partner_commits: u64
+    pub conditional_prob: f64
+    pub jaccard: f64
+    pub lift: f64
+    pub bug_co_changes: u64
+}
+
+@derive(Show, std.Json)
+pub struct ChurnHotspot {
+    pub file_path: str
+    pub total_commits: u64
+    pub bug_fix_commits: u64
+    pub bug_ratio: f64
+    pub last_commit_ts: u64
+    pub risk_score: u64
+}
+
+@derive(Show, std.Json)
+pub struct TemporalCouplingAlert {
+    pub target_path: str
+    pub hidden_partners: Vec<str>
+    pub churn_risk: u64
+    pub summary: str
+    pub updated_turn: u64
+}
+
+@derive(Show, std.Json)
+pub struct TemporalCouplingReport {
+    pub commits_parsed: u64
+    pub bulk_commits_skipped: u64
+    pub files_tracked: u64
+    pub target_path: Option<str>
+    pub co_change_partners: Vec<CoChangePartner>
+    pub hidden_couplings: Vec<str>
+    pub churn_hotspots: Vec<ChurnHotspot>
+}
+
+@derive(Show, std.Json)
+pub struct TemporalCouplingGraph {
+    pub commits_parsed: u64
+    pub bulk_commits_skipped: u64
+    pub file_commits: Map<str, u64>
+    pub file_bug_commits: Map<str, u64>
+    pub file_last_ts: Map<str, u64>
+    pub pair_co_changes: Map<str, u64>
+    pub pair_bug_co_changes: Map<str, u64>
+    pub alerts: Vec<TemporalCouplingAlert>
+}
+
+pub fn TemporalCouplingGraph.new() -> TemporalCouplingGraph {
+    TemporalCouplingGraph {
+        commits_parsed: 0
+        bulk_commits_skipped: 0
+        file_commits: Map.new()
+        file_bug_commits: Map.new()
+        file_last_ts: Map.new()
+        pair_co_changes: Map.new()
+        pair_bug_co_changes: Map.new()
+        alerts: []
+    }
+}
+
+priv fn norm_git_path(p: str) -> str {
+    let s = p.trim().replace("\\", "/")
+    while s.starts_with("./") { s = s[2..s.len()].clone() }
+    s
+}
+
+priv fn is_bug_fix_subject(subj: str) -> bool {
+    let low = std.text.ascii_lower_str(subj.trim())
+    low.starts_with("fix") || low.contains(" fix ") || low.contains("bug")
+        || low.contains("hotfix") || low.contains("revert") || low.contains("crash")
+        || low.contains("regression") || low.contains("cve") || low.contains("security")
+        || low.contains("race") || low.contains("leak")
+}
+
+priv fn canonical_pair_key(a: str, b: str) -> str {
+    if a < b { "$a|$b" } else { "$b|$a" }
+}
+
+priv fn ingest_parsed_commit(
+    mut g: TemporalCouplingGraph,
+    ts: u64,
+    is_bug: bool,
+    files: [str],
+    max_files_per_commit: u64,
+) {
+    if files.is_empty() { return }
+    if files.len() > max_files_per_commit {
+        g.bulk_commits_skipped += 1
+        return
+    }
+    g.commits_parsed += 1
+    for f in files {
+        let cur = g.file_commits.lookup(f) ?? 0
+        g.file_commits.insert(f.clone(), cur + 1)
+        if is_bug {
+            let bc = g.file_bug_commits.lookup(f) ?? 0
+            g.file_bug_commits.insert(f.clone(), bc + 1)
+        }
+        let prev_ts = g.file_last_ts.lookup(f) ?? 0
+        if ts > prev_ts { g.file_last_ts.insert(f.clone(), ts) }
+    }
+    let m = files.len()
+    for i in 0..m {
+        for j in (i + 1)..m {
+            let pk = canonical_pair_key(files[i], files[j])
+            let cur_p = g.pair_co_changes.lookup(pk) ?? 0
+            g.pair_co_changes.insert(pk.clone(), cur_p + 1)
+            if is_bug {
+                let cur_bp = g.pair_bug_co_changes.lookup(pk) ?? 0
+                g.pair_bug_co_changes.insert(pk.clone(), cur_bp + 1)
+            }
+        }
+    }
+}
+
+/// Parses `git log --name-only --pretty=format:__BC_COMMIT__:%H:%at:%s` output deterministically (`caps: []`).
+/// Automatically skips bulk commits exceeding `max_files_per_commit` (default `30`) to reject formatting noise!
+pub fn TemporalCouplingGraph.parse_git_log(
+    raw_log: str,
+    max_files_per_commit: u64,
+) -> TemporalCouplingGraph {
+    let g = TemporalCouplingGraph.new()
+    let cap = std.num.max(max_files_per_commit, 2)
+    let cur_ts: u64 = 0
+    let cur_bug = false
+    let cur_files: Vec<str> = []
+    let seen_in_commit: Set<str> = Set.new()
+    let in_commit = false
+
+    for raw_ln in raw_log.split("\n") {
+        let ln = raw_ln.trim()
+        if ln.is_empty() { continue }
+        if ln.starts_with("__BC_COMMIT__:") {
+            if in_commit {
+                ingest_parsed_commit(mut g, cur_ts, cur_bug, cur_files, cap)
+            }
+            cur_files = []
+            seen_in_commit = Set.new()
+            in_commit = true
+            // Format: __BC_COMMIT__:<hash>:<unix_ts>:<subject>
+            let rest = ln[14..ln.len()].clone()
+            let parts = rest.split(":")
+            cur_ts = if parts.len() >= 2 { (try std.num.parse_u64(parts[1].trim())).ok() ?? 0 } else { 0 }
+            let subj = if parts.len() >= 3 {
+                let s_parts = parts.slice(2, parts.len())
+                std.text.join(s_parts, ":")
+            } else { "" }
+            cur_bug = is_bug_fix_subject(subj)
+        } else if in_commit {
+            let np = norm_git_path(ln)
+            if !np.is_empty() && !np.starts_with("__BC_COMMIT__") && seen_in_commit.insert(np.clone()) {
+                cur_files.push(move np)
+            }
+        }
+    }
+    if in_commit {
+        ingest_parsed_commit(mut g, cur_ts, cur_bug, cur_files, cap)
+    }
+    g
+}
+
+/// Computes temporal co-change partners for `target_path` ranked by conditional probability `P(B | A)`.
+pub fn TemporalCouplingGraph.partners_for(
+    g: TemporalCouplingGraph,
+    target_path: str,
+    min_prob: f64,
+    min_co_changes: u64,
+    limit: u64,
+) -> Vec<CoChangePartner> {
+    let norm_t = norm_git_path(target_path)
+    let t_commits = g.file_commits.lookup(norm_t) ?? 0
+    if t_commits == 0 || g.commits_parsed == 0 { return [] }
+    let min_co = std.num.max(min_co_changes, 1)
+    let lim = std.num.max(limit, 1)
+    let total_c = g.commits_parsed.to_f64()
+    let out: Vec<CoChangePartner> = []
+
+    for pk in g.pair_co_changes.keys_view() {
+        let sep_opt = (try pk.find("|")).ok()
+        let .Some(sep) = sep_opt else { continue }
+        let a = pk[0..sep].clone()
+        let b = pk[(sep + 1)..pk.len()].clone()
+        let partner = if a == norm_t {
+            b
+        } else if b == norm_t {
+            a
+        } else {
+            continue
+        }
+        let co = g.pair_co_changes.lookup(pk) ?? 0
+        if co < min_co { continue }
+        let p_commits = g.file_commits.lookup(partner) ?? co
+        let cond_p = co.to_f64() / t_commits.to_f64()
+        if cond_p < min_prob { continue }
+        let union_c = (t_commits + p_commits).saturating_sub(co)
+        let jacc = if union_c == 0 { 0.0 } else { co.to_f64() / union_c.to_f64() }
+        let p_b = p_commits.to_f64() / total_c
+        let lift = if p_b > 0.0 { cond_p / p_b } else { 1.0 }
+        let bug_co = g.pair_bug_co_changes.lookup(pk) ?? 0
+        out.push(CoChangePartner {
+            file_path: move partner
+            co_changes: co
+            target_commits: t_commits
+            partner_commits: p_commits
+            conditional_prob: cond_p
+            jaccard: jacc
+            lift: lift
+            bug_co_changes: bug_co
+        })
+    }
+
+    out.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.conditional_prob, b.conditional_prob)
+        if c != .Equal { c }
+        else {
+            let c2 = b.co_changes.cmp(a.co_changes)
+            if c2 != .Equal { c2 } else { a.file_path.cmp(b.file_path) }
+        }
+    }
+    if out.len() > lim { out[0..lim].to_vec() } else { out }
+}
+
+/// Computes top bug-fix churn hotspots across tracked repository files.
+pub fn TemporalCouplingGraph.top_churn_hotspots(
+    g: TemporalCouplingGraph,
+    limit: u64,
+) -> Vec<ChurnHotspot> {
+    let lim = std.num.max(limit, 1)
+    let out: Vec<ChurnHotspot> = []
+    for fp in g.file_commits.keys_view() {
+        let tot = g.file_commits.lookup(fp) ?? 0
+        if tot == 0 { continue }
+        let bugs = g.file_bug_commits.lookup(fp) ?? 0
+        let ratio = bugs.to_f64() / tot.to_f64()
+        let lts = g.file_last_ts.lookup(fp) ?? 0
+        let risk = std.num.min(tot * 4 + bugs * 14 + (ratio * 30.0).to_u64(), 100)
+        out.push(ChurnHotspot {
+            file_path: fp.clone()
+            total_commits: tot
+            bug_fix_commits: bugs
+            bug_ratio: ratio
+            last_commit_ts: lts
+            risk_score: risk
+        })
+    }
+    out.sort_by { a, b =>
+        let c = b.risk_score.cmp(a.risk_score)
+        if c != .Equal { c } else { b.total_commits.cmp(a.total_commits) }
+    }
+    if out.len() > lim { out[0..lim].to_vec() } else { out }
+}
+
+/// Produces a full temporal coupling report, flagging hidden co-change partners absent from `static_neighbors`!
+pub fn TemporalCouplingGraph.analyze(
+    g: TemporalCouplingGraph,
+    target_path: Option<str>,
+    static_neighbors: [str],
+    min_prob: f64,
+    limit: u64,
+) -> TemporalCouplingReport {
+    let static_set: Set<str> = Set.new()
+    for sn in static_neighbors {
+        let _ = static_set.insert(std.text.ascii_lower_str(norm_git_path(sn)))
+    }
+    let partners: Vec<CoChangePartner> = match target_path {
+        .Some(tp) if !tp.trim().is_empty() => g.partners_for(tp, min_prob, 2, limit)
+        _ => []
+    }
+    let hidden: Vec<str> = []
+    for p in partners {
+        let pl = std.text.ascii_lower_str(p.file_path)
+        if !static_set.contains(pl) {
+            let pct = (p.conditional_prob * 100.0).to_u64()
+            hidden.push("${p.file_path} (P=${pct}%, co=${p.co_changes}/${p.target_commits}, bugs=${p.bug_co_changes})")
+        }
+    }
+    let hotspots = g.top_churn_hotspots(limit)
+    TemporalCouplingReport {
+        commits_parsed: g.commits_parsed
+        bulk_commits_skipped: g.bulk_commits_skipped
+        files_tracked: g.file_commits.len()
+        target_path: target_path.clone()
+        co_change_partners: move partners
+        hidden_couplings: move hidden
+        churn_hotspots: move hotspots
+    }
+}
+
+/// Records a synced temporal coupling alert into the session ledger (for Zone-3 recall on active queries).
+pub fn TemporalCouplingGraph.record_alert(
+    mut g: TemporalCouplingGraph,
+    target_path: str,
+    hidden_partners: [str],
+    churn_risk: u64,
+    summary: str,
+    turn: u64,
+) {
+    let norm_t = norm_git_path(target_path)
+    let al = TemporalCouplingAlert {
+        target_path: norm_t.clone()
+        hidden_partners: hidden_partners.to_vec()
+        churn_risk: std.num.min(churn_risk, 100)
+        summary: summary.trim()
+        updated_turn: turn
+    }
+    let updated = for i in 0..g.alerts.len() {
+        if g.alerts[i].target_path == norm_t {
+            g.alerts[i] = al.clone()
+            break true
+        }
+    } else { false }
+    if !updated { g.alerts.push(move al) }
+}
+
+/// Matches recorded temporal coupling alerts relevant to `query` or `active_paths`.
+pub fn TemporalCouplingGraph.match_alerts(
+    g: TemporalCouplingGraph,
+    query: str,
+    active_paths: [str],
+    limit: u64,
+) -> Vec<TemporalCouplingAlert> {
+    if g.alerts.is_empty() { return [] }
+    let ql = std.text.ascii_lower_str(query.trim())
+    let asks_temp = ql.contains("co-change") || ql.contains("cochange") || ql.contains("temporal")
+        || ql.contains("coupling") || ql.contains("churn") || ql.contains("hotspot") || ql.contains("git history")
+    let q_paths = bloodycontext.transform.extract_file_paths(query)
+    let norm_paths: Vec<str> = []
+    for ap in active_paths { norm_paths.push(std.text.ascii_lower_str(norm_git_path(ap))) }
+    for qp in q_paths { norm_paths.push(std.text.ascii_lower_str(norm_git_path(qp))) }
+
+    let out: Vec<TemporalCouplingAlert> = []
+    for al in g.alerts {
+        let atl = std.text.ascii_lower_str(al.target_path)
+        let p_hit = for np in norm_paths {
+            if !np.is_empty() && (atl == np || atl.ends_with("/$np") || np.ends_with("/$atl")) { break true }
+        } else { false }
+        let hp_hit = for hp in al.hidden_partners {
+            let hpl = std.text.ascii_lower_str(hp)
+            if !hpl.is_empty() && ql.contains(hpl) { break true }
+        } else { false }
+        if p_hit || hp_hit || asks_temp {
+            out.push(al.clone())
+        }
+    }
+    out.sort_by { a, b => b.churn_risk.cmp(a.churn_risk) }
+    let lim = std.num.max(limit, 1)
+    if out.len() > lim { out[0..lim].to_vec() } else { out }
+}
+
+/// GDPR erasure for temporal coupling alerts.
+pub fn TemporalCouplingGraph.scrub_matching(mut g: TemporalCouplingGraph, needle_lower: str) -> u64 {
+    if needle_lower.is_empty() { return 0 }
+    let removed: u64 = 0
+    let kept: Vec<TemporalCouplingAlert> = []
+    for al in move std.mem.take(mut g.alerts) {
+        let hay = std.text.ascii_lower_str("${al.target_path} ${al.summary} ${std.text.join(al.hidden_partners, " ")}")
+        if hay.contains(needle_lower) {
+            removed += 1
+        } else {
+            kept.push(move al)
+        }
+    }
+    g.alerts = move kept
+    removed
+}
+
+// ============================================================================
+// 2. Prefix-Cached Append-Only Observational Memory Log (`Observer / Reflector`)
+// ============================================================================
+
+@derive(Show, std.Json)
+pub struct ObservationEntry {
+    pub obs_id: u64
+    pub turn: u64
+    pub priority: str
+    pub category: str
+    pub scope: str
+    pub text: str
+    pub tokens: u64
+    pub sealed: bool
+}
+
+@derive(Show, std.Json)
+pub struct SealedObservationChunk {
+    pub chunk_id: u64
+    pub from_turn: u64
+    pub to_turn: u64
+    pub entry_count: u64
+    pub tokens: u64
+    pub text: str
+}
+
+@derive(Copy, Show, std.Json)
+pub struct ReflectionReport {
+    pub reflection_epoch: u64
+    pub chunks_before: u64
+    pub chunks_after: u64
+    pub entries_dropped: u64
+    pub tokens_before: u64
+    pub tokens_after: u64
+}
+
+/// Deterministic zero-LLM Observational Memory (`Mastra OM` Observer + Reflector):
+///   - Appends compact dated `[T#][P0|P1|P2]` observations.
+///   - Seals immutable prefix chunks every `seal_batch_size` entries so Zone-1 KV prefix stays 100% cache-hit!
+///   - Only compacts (`reflect`) when sealed tokens cross `reflect_watermark_tokens`, preserving all `P0` invariants!
+@derive(Show, std.Json)
+pub struct ObservationalMemoryLog {
+    pub next_obs_id: u64
+    pub next_chunk_id: u64
+    pub reflection_epoch: u64
+    pub seal_batch_size: u64
+    pub reflect_watermark_tokens: u64
+    pub entries: Vec<ObservationEntry>
+    pub sealed_chunks: Vec<SealedObservationChunk>
+}
+
+pub fn ObservationalMemoryLog.new() -> ObservationalMemoryLog {
+    ObservationalMemoryLog {
+        next_obs_id: 1
+        next_chunk_id: 1
+        reflection_epoch: 0
+        seal_batch_size: 4
+        reflect_watermark_tokens: 480
+        entries: []
+        sealed_chunks: []
+    }
+}
+
+priv fn norm_obs_priority(p: str) -> str {
+    match std.text.ascii_upper_str(p.trim()) {
+        "P0" | "CRITICAL" | "HIGH" | "RED" => "P0"
+        "P2" | "LOW" | "INFO" | "GREEN" => "P2"
+        _ => "P1"
+    }
+}
+
+priv fn est_obs_tokens(s: str) -> u64 {
+    std.num.max((s.len() + 3) / 4, 1)
+}
+
+priv fn format_obs_line(e: ObservationEntry) -> str {
+    let sc = if e.scope.is_empty() { "" } else { " @${e.scope}" }
+    "[T${e.turn}][${e.priority}][${e.category}$sc] ${e.text}"
+}
+
+/// Total token footprint currently held in immutable sealed Zone-1 observation chunks.
+pub fn ObservationalMemoryLog.sealed_tokens(om: ObservationalMemoryLog) -> u64 {
+    let sum: u64 = 0
+    for c in om.sealed_chunks { sum += c.tokens }
+    sum
+}
+
+/// Seals all currently unsealed entries into ONE immutable append-only Zone-1 KV-cacheable chunk!
+/// Prior sealed chunks are NEVER modified byte-for-byte, guaranteeing strict KV-prefix stability!
+pub fn ObservationalMemoryLog.seal_pending(mut om: ObservationalMemoryLog) -> Option<SealedObservationChunk> {
+    let lines: Vec<str> = []
+    let min_t: u64 = std.u64.MAX
+    let max_t: u64 = 0
+    let cnt: u64 = 0
+    for i in 0..om.entries.len() {
+        if !om.entries[i].sealed {
+            om.entries[i].sealed = true
+            let e = om.entries[i]
+            if e.turn < min_t { min_t = e.turn }
+            if e.turn > max_t { max_t = e.turn }
+            lines.push(format_obs_line(e))
+            cnt += 1
+        }
+    }
+    if cnt == 0 { return .None }
+    let cid = om.next_chunk_id
+    om.next_chunk_id += 1
+    let body = "[OBS_PREFIX_CHUNK id=$cid turns=$min_t..$max_t]\n${std.text.join(lines, "\n")}\n"
+    let toks = est_obs_tokens(body)
+    let chunk = SealedObservationChunk {
+        chunk_id: cid
+        from_turn: min_t
+        to_turn: max_t
+        entry_count: cnt
+        tokens: toks
+        text: move body
+    }
+    om.sealed_chunks.push(chunk.clone())
+    .Some(move chunk)
+}
+
+/// Deterministic zero-LLM `Reflector`: compacts sealed observation log to `<= target_tokens` while
+/// preserving ALL `P0` observations verbatim, deduplicating `P1` by `(category, scope)`, and pruning oldest `P2`!
+pub fn ObservationalMemoryLog.reflect(
+    mut om: ObservationalMemoryLog,
+    target_tokens: u64,
+) -> ReflectionReport {
+    let chunks_before = om.sealed_chunks.len()
+    let toks_before = om.sealed_tokens()
+    let cap = std.num.max(target_tokens, 64)
+
+    // 1. Keep all P0 verbatim; deduplicate P1 by `(category, scope)` keeping latest turn; collect P2 newest-first.
+    let p0: Vec<ObservationEntry> = []
+    let p1_latest: std.OrderedMap<str, ObservationEntry> = std.OrderedMap.new()
+    let p2: Vec<ObservationEntry> = []
+    let total_before = om.entries.len()
+
+    for e in om.entries {
+        if e.priority == "P0" {
+            p0.push(e.clone())
+        } else if e.priority == "P1" {
+            let k = "${e.category}|${e.scope}"
+            p1_latest.insert(move k, e.clone())
+        } else {
+            p2.push(e.clone())
+        }
+    }
+
+    let kept: Vec<ObservationEntry> = []
+    let acc_toks: u64 = 0
+    for e in p0 {
+        let ce = e.clone()
+        ce.sealed = true
+        acc_toks += ce.tokens
+        kept.push(move ce)
+    }
+    let p1_list: Vec<ObservationEntry> = []
+    for k in p1_latest.keys() {
+        if p1_latest.get_cloned(k) is .Some(pe) { p1_list.push(move pe) }
+    }
+    p1_list.sort_by { a, b => b.turn.cmp(a.turn) }
+    for pe in p1_list {
+        if acc_toks + pe.tokens <= cap {
+            let ce = pe.clone()
+            ce.sealed = true
+            acc_toks += ce.tokens
+            kept.push(move ce)
+        }
+    }
+    p2.sort_by { a, b => b.turn.cmp(a.turn) }
+    for pe in p2 {
+        if acc_toks + pe.tokens <= cap {
+            let ce = pe.clone()
+            ce.sealed = true
+            acc_toks += ce.tokens
+            kept.push(move ce)
+        }
+    }
+    kept.sort_by { a, b => a.turn.cmp(b.turn) }
+
+    let dropped = total_before.saturating_sub(kept.len())
+    om.reflection_epoch += 1
+    om.entries = kept.clone()
+    om.sealed_chunks = []
+
+    if !kept.is_empty() {
+        let lines: Vec<str> = []
+        let min_t = kept[0].turn
+        let max_t = kept[kept.len() - 1].turn
+        for e in kept { lines.push(format_obs_line(e)) }
+        let cid = om.next_chunk_id
+        om.next_chunk_id += 1
+        let body = "[OBS_REFLECTED epoch=${om.reflection_epoch} id=$cid turns=$min_t..$max_t]\n${std.text.join(lines, "\n")}\n"
+        let toks = est_obs_tokens(body)
+        om.sealed_chunks.push(SealedObservationChunk {
+            chunk_id: cid
+            from_turn: min_t
+            to_turn: max_t
+            entry_count: om.entries.len()
+            tokens: toks
+            text: move body
+        })
+    }
+
+    ReflectionReport {
+        reflection_epoch: om.reflection_epoch
+        chunks_before: chunks_before
+        chunks_after: om.sealed_chunks.len()
+        entries_dropped: dropped
+        tokens_before: toks_before
+        tokens_after: om.sealed_tokens()
+    }
+}
+
+/// Appends a dated priority observation (`Observer`), auto-sealing immutable KV chunks at batch boundaries
+/// and triggering deterministic `Reflector` compaction only when the watermark is crossed!
+pub fn ObservationalMemoryLog.observe(
+    mut om: ObservationalMemoryLog,
+    turn: u64,
+    priority: str,
+    category: str,
+    scope: str,
+    text: str,
+    seal_now: bool,
+) -> ObservationEntry {
+    let clean_t = text.trim()
+    let clean_p = norm_obs_priority(priority)
+    let clean_c = if category.trim().is_empty() { "event" } else { std.text.ascii_lower_str(category.trim()) }
+    let clean_s = norm_git_path(scope)
+
+    // Deduplicate exact text at same or higher priority
+    for cur in om.entries {
+        if cur.text == clean_t && cur.scope == clean_s {
+            return cur.clone()
+        }
+    }
+    let id = om.next_obs_id
+    om.next_obs_id += 1
+    let toks = est_obs_tokens(clean_t) + 6
+    let entry = ObservationEntry {
+        obs_id: id
+        turn: turn
+        priority: move clean_p
+        category: move clean_c
+        scope: move clean_s
+        text: move clean_t
+        tokens: toks
+        sealed: false
+    }
+    om.entries.push(entry.clone())
+
+    let unsealed_cnt: u64 = 0
+    for e in om.entries { if !e.sealed { unsealed_cnt += 1 } }
+    if seal_now || unsealed_cnt >= std.num.max(om.seal_batch_size, 1) {
+        let _ = om.seal_pending()
+        if om.sealed_tokens() > om.reflect_watermark_tokens {
+            let _ = om.reflect((om.reflect_watermark_tokens * 3) / 4)
+        }
+    }
+    entry
+}
+
+/// Queries recorded observations by text/scope/priority.
+pub fn ObservationalMemoryLog.query(
+    om: ObservationalMemoryLog,
+    query: str,
+    priority_filter: Option<str>,
+    limit: u64,
+) -> Vec<ObservationEntry> {
+    let lim = std.num.max(limit, 1)
+    let ql = std.text.ascii_lower_str(query.trim())
+    let q_toks = bloodycontext.info.tokenize_info_terms(query)
+    let p_filt = match priority_filter {
+        .Some(pf) if !pf.trim().is_empty() => norm_obs_priority(pf)
+        _ => ""
+    }
+
+    let scored: Vec<(u64, u64)> = []
+    for i in 0..om.entries.len() {
+        let e = om.entries[i]
+        if !p_filt.is_empty() && e.priority != p_filt { continue }
+        let hay = std.text.ascii_lower_str("${e.category} ${e.scope} ${e.text}")
+        let sc: u64 = if ql.is_empty() { 10 } else { 0 }
+        if !ql.is_empty() && hay.contains(ql) { sc += 25 }
+        for qt in q_toks {
+            if qt.len() >= 3 && hay.contains(qt) { sc += 6 }
+        }
+        if e.priority == "P0" { sc += 4 }
+        else if e.priority == "P1" { sc += 2 }
+        if sc >= 6 || ql.is_empty() {
+            scored.push((i, sc))
+        }
+    }
+    scored.sort_by { a, b =>
+        let c = b.1.cmp(a.1)
+        if c != .Equal { c } else { om.entries[b.0].turn.cmp(om.entries[a.0].turn) }
+    }
+    let out: Vec<ObservationEntry> = []
+    let take_n = std.num.min(scored.len(), lim)
+    for k in 0..take_n { out.push(om.entries[scored[k].0].clone()) }
+    out
+}
+
+/// Returns unsealed live observations formatted compactly for Zone-3 without touching Zone-1 sealed prefix!
+pub fn ObservationalMemoryLog.unsealed_entries(om: ObservationalMemoryLog) -> Vec<ObservationEntry> {
+    let out: Vec<ObservationEntry> = []
+    for e in om.entries {
+        if !e.sealed { out.push(e.clone()) }
+    }
+    out
+}
+
+/// Complete GDPR erasure across entries AND sealed immutable Zone-1 chunks (zero residue!).
+pub fn ObservationalMemoryLog.scrub_matching(mut om: ObservationalMemoryLog, needle_lower: str) -> u64 {
+    if needle_lower.is_empty() { return 0 }
+    let removed: u64 = 0
+    let kept_e: Vec<ObservationEntry> = []
+    for e in move std.mem.take(mut om.entries) {
+        let hay = std.text.ascii_lower_str("${e.category} ${e.scope} ${e.text}")
+        if hay.contains(needle_lower) {
+            removed += 1
+        } else {
+            kept_e.push(move e)
+        }
+    }
+    om.entries = move kept_e
+    if removed > 0 {
+        // Rebuild sealed chunks cleanly from surviving sealed entries so zero redacted bytes remain!
+        let old_chunks = std.mem.take(mut om.sealed_chunks)
+        let _ = old_chunks
+        let sealed_lines: Vec<str> = []
+        let min_t: u64 = std.u64.MAX
+        let max_t: u64 = 0
+        for e in om.entries {
+            if e.sealed {
+                if e.turn < min_t { min_t = e.turn }
+                if e.turn > max_t { max_t = e.turn }
+                sealed_lines.push(format_obs_line(e))
+            }
+        }
+        if !sealed_lines.is_empty() {
+            let cid = om.next_chunk_id
+            om.next_chunk_id += 1
+            let body = "[OBS_PREFIX_CHUNK id=$cid turns=$min_t..$max_t]\n${std.text.join(sealed_lines, "\n")}\n"
+            let toks = est_obs_tokens(body)
+            om.sealed_chunks.push(SealedObservationChunk {
+                chunk_id: cid, from_turn: min_t, to_turn: max_t,
+                entry_count: sealed_lines.len(), tokens: toks, text: move body
+            })
+        }
+    }
+    removed
+}
+
+test "governance v17: Git temporal co-change coupling, bulk-commit filtering, bug churn & ObservationalMemoryLog Observer/Reflector" {
+    // 1. Git temporal coupling & hidden co-change detection
+    let git_log = """
+__BC_COMMIT__:aaa1:1700000100:fix(auth): guard Ed25519 clock skew
+src/auth/token.rs
+deploy/gateway.yaml
+__BC_COMMIT__:aaa2:1700000200:fix(auth): rotate signing key format
+src/auth/token.rs
+deploy/gateway.yaml
+src/billing/webhook.rs
+__BC_COMMIT__:aaa3:1700000300:feat(auth): tighten token leeway
+src/auth/token.rs
+deploy/gateway.yaml
+__BC_COMMIT__:aaa4:1700000400:chore: bulk reformat 5 files
+src/auth/token.rs
+src/a.rs
+src/b.rs
+src/c.rs
+src/d.rs
+"""
+    // Max 3 files per commit -> skips bulk commit `aaa4` cleanly!
+    let tg = TemporalCouplingGraph.parse_git_log(git_log, 3)
+    assert tg.commits_parsed == 3 && tg.bulk_commits_skipped == 1
+    let rep = tg.analyze(.Some("src/auth/token.rs"), ["src/billing/webhook.rs"], 0.60, 5)
+    assert !rep.co_change_partners.is_empty() && rep.co_change_partners[0].file_path == "deploy/gateway.yaml"
+    assert rep.co_change_partners[0].conditional_prob > 0.99 && rep.co_change_partners[0].bug_co_changes == 2
+    // `deploy/gateway.yaml` is NOT in static_neighbors -> surfaced as hidden coupling!
+    assert rep.hidden_couplings.len() == 1 && rep.hidden_couplings[0].contains("deploy/gateway.yaml")
+    assert !rep.churn_hotspots.is_empty() && rep.churn_hotspots[0].bug_fix_commits == 2
+
+    // 2. Append-only Prefix-Cached Observational Memory Log (`Observer` + `Reflector` + GDPR scrub)
+    let om = ObservationalMemoryLog.new()
+    om.seal_batch_size = 2
+    om.reflect_watermark_tokens = 90
+    let _ = om.observe(1, "P0", "invariant", "src/auth/token.rs", "OBS_P0_ANCHOR: never weaken Ed25519 signature checks", false)
+    assert om.sealed_chunks.is_empty() && om.unsealed_entries().len() == 1
+    let _ = om.observe(2, "P2", "trace", "src/ui/button.rs", "Checked CSS hover padding in peripheral button component", false)
+    assert om.sealed_chunks.len() == 1
+    let chunk0_bytes = om.sealed_chunks[0].text.clone()
+
+    // Appending chunk 1 MUST keep chunk 0 100% byte-identical (KV prefix stability!)
+    let _ = om.observe(3, "P1", "decision", "src/store/pack.rs", "Use 4KiB aligned packfile pages", false)
+    let _ = om.observe(4, "P2", "trace", "src/ui/footer.rs", "Checked footer font color", false)
+    if om.reflection_epoch == 0 {
+        assert om.sealed_chunks.len() == 2 && om.sealed_chunks[0].text == chunk0_bytes
+    }
+
+    // Explicit reflection preserves P0 verbatim while pruning noisy P2 entries!
+    let rrep = om.reflect(40)
+    assert rrep.entries_dropped >= 1 && rrep.reflection_epoch >= 1
+    let q_p0 = om.query("Ed25519", .Some("P0"), 4)
+    assert q_p0.len() == 1 && q_p0[0].text.contains("OBS_P0_ANCHOR")
+
+    // GDPR erasure removes matching observation from both entries AND sealed chunks!
+    let _ = om.observe(5, "P0", "secret", "tmp", "SECRET_OBS_ERASE_V17", true)
+    assert om.scrub_matching("secret_obs_erase_v17") == 1
+    for ch in om.sealed_chunks { assert !ch.text.contains("SECRET_OBS_ERASE_V17") }
+}

@@ -1,18 +1,24 @@
 namespace bloodycontext.cli
 
 // Thin Native Blood CLI Binary (`bloodycontext`) exposing:
-//   - `bench`        : Run full 86-workload x 25-strategy arena (4K SLM -> 1M LLM) + paired McNemar significance
-//   - `ablate`       : Run 38-layer controlled ablation matrix across all 86 workloads
-//   - `stress`       : Run adversarial, UTF-8, erasure, SLM, v15 ConceptGraph/ArchMetrics & Frontier 2026 stress checks
+//   - `bench`        : Run full 94-workload x 27-strategy arena (4K SLM -> 1M LLM) + paired McNemar significance
+//   - `ablate`       : Run 40-layer controlled ablation matrix across all 94 workloads
+//   - `stress`       : Run adversarial, UTF-8, erasure, SLM, v17 Observational/Temporal, v16 Flows & Frontier 2026 stress checks
 //   - `explore`      : One-shot token-budgeted CodeGraph exploration (grouped source + call paths + blast radius)
 //   - `diff-impact`  : Zero-LLM unified diff blast-radius, layer crossings, cycle/hub risk score & covering test analyzer
 //   - `tour`         : Zero-LLM layer-ordered topological onboarding tour (text, JSON, or Mermaid flowchart)
 //   - `arch`         : Structural architecture audit (Tarjan file cycles, Robert C. Martin Ca/Ce/I, hubs, SDP violations)
 //   - `trace-chain`  : Shortest call-chain tracer between two files or symbols across Stack-Graph typed edges
+//   - `flows`        : Weighted entry-point execution flow criticality tracer
+//   - `hotspots`     : Oversized-function & dead-symbol code hotspot detector
+//   - `contracts`    : Cross-service HTTP/env/SQL/gRPC provider-consumer contract analyzer
+//   - `coupling`     : Git-history temporal coupling (co-change P(B|A), Jaccard, Lift) & bug-churn hotspots
+//   - `edit-context` : One-shot pre-edit context bundle (target, callers, callees, concepts, flows, hidden co-changes)
+//   - `verify-change`: Pre-mutation ChangeContract gate (`allow | warn | refuse`) + caller acks + temporal coupling
 //   - `merge-memory` : Two-way Git-branch semantic merge of ConceptGraph / EpistemicSnapshot JSON files
 //   - `export-vault` : Zero-dep Obsidian / OKF v0.3 [[Wikilink]] vault + offline interactive `graph.html` exporter
-//   - `demo-tools`   : Interactive demonstration of core SDK + ContextGraph v15 tools
-//   - `mcp`          : Start 78-tool MCP JSON-RPC 2.0 stdio server (`--tool-profile full|core|minimal`, `--tools`)
+//   - `demo-tools`   : Interactive demonstration of core SDK + ContextGraph v17 tools
+//   - `mcp`          : Start 87-tool MCP JSON-RPC 2.0 stdio server (`--tool-profile full|core|minimal`, `--wire-format json|compact`, `--tools`)
 //   - `proxy`        : Start native streaming HTTP/1.1 reverse proxy (Anthropic, OpenAI Chat/Responses, Gemini)
 //   - `consolidate`  : Zero-LLM sleep consolidation from WAL dir into cross-session `memory_bank.json`
 //   - `eval`         : Symmetric real-trace eval (`--format auto|jsonl|locomo|longmemeval`, `--model PRESET`)
@@ -49,12 +55,12 @@ priv fn resolve_default_bin(home: str) -> str needs { std.sys.Env, std.sys.Fs } 
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
-bloodycontext 0.1.5 — Native Blood 0.0.24 Stack-Graph CodeGraph + ConceptGraph + ChangeContract + HyperGraphRAG v16 Compiler (4K SLM -> 1M LLM)
+bloodycontext 0.1.6 — Native Blood 0.0.24 Stack-Graph CodeGraph + Observational Memory + Temporal Coupling + ChangeContract v17 Compiler (4K SLM -> 1M LLM)
 
 USAGE:
-  bloodycontext bench                                      Run 90-workload arena + paired McNemar
-  bloodycontext ablate                                     Run 39-layer controlled ablations
-  bloodycontext stress                                     Run adversarial / v16 Flows & ChangeContract / v15 ConceptGraph / v14 HyperGraphRAG / SLM stress checks
+  bloodycontext bench                                      Run 94-workload arena + paired McNemar
+  bloodycontext ablate                                     Run 40-layer controlled ablations
+  bloodycontext stress                                     Run adversarial / v17 Observational & Temporal / v16 Flows & ChangeContract / SLM stress checks
   bloodycontext explore --query Q [--root DIR] [--max-tokens N] [--max-hops H]
   bloodycontext diff-impact [--diff FILE] [--root DIR] [--max-hops H]
   bloodycontext tour [--root DIR] [--max-steps N] [--max-tokens N] [--format text|json|mermaid]
@@ -63,11 +69,12 @@ USAGE:
   bloodycontext flows [--root DIR] [--filter CSV] [--max-flows N] [--max-depth D]
   bloodycontext hotspots [--root DIR] [--min-lines N] [--max-results N]
   bloodycontext contracts [--root DIR]                     Cross-service HTTP/env/SQL/gRPC provider-consumer contracts
+  bloodycontext coupling [--path FILE] [--root DIR] [--commits N] [--min-prob P]
   bloodycontext edit-context --path FILE [--symbol SYM] [--root DIR] [--max-tokens N]
   bloodycontext verify-change --path FILE [--symbol SYM] [--ack CSV] [--root DIR]
   bloodycontext merge-memory --left A.json --right B.json --out M.json
   bloodycontext export-vault --out DIR [--wal DIR] [--root DIR] [--no-codegraph]
-  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph v16 + ChangeContracts + Concepts + Hyperedges + DRIFT tools
+  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph v17 + Observations + ChangeContracts + Concepts + Hyperedges tools
   bloodycontext mcp [--tool-profile full|core|minimal] [--wire-format json|compact] [--tools CSV] [--tool-prefix P] [--model M] [--workspace-root DIR] [--read-only] [--max-namespaces N]
   bloodycontext mcp-proxy [--model M] -- SERVER_CMD [ARGS...]
   bloodycontext squeeze [--save-dir DIR] [--min-chars N]   Native stdin -> stdout shell output squeezer
@@ -111,7 +118,7 @@ pub fn main() -> u8 {
             }
             let cmd = args[0]
             if cmd == "--version" || cmd == "-V" || cmd == "version" {
-                std.sys.Stdio.write_out("bloodycontext 0.1.5\n")?
+                std.sys.Stdio.write_out("bloodycontext 0.1.6\n")?
                 return 0
             }
             match cmd {
@@ -125,17 +132,17 @@ pub fn main() -> u8 {
                 }
                 "stress" => {
                     let wls = bloodycontext.bench.generate_all_workloads()
-                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89]
+                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93]
                     let results: Vec<bloodycontext.bench.StrategyMetrics> = []
                     for idx in stress_idxs {
                         if idx < wls.len() {
                             let (m, _) = bloodycontext.bench.run_engine_on_workload(
-                                "BloodyContext(v16)", bloodycontext.EngineConfig.default(), wls[idx]
+                                "BloodyContext(v17)", bloodycontext.EngineConfig.default(), wls[idx]
                             )
                             results.push(move m)
                         }
                     }
-                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, v16 Flows/ChangeContract, v15 ConceptGraph, v14 HyperGraphRAG, v13 CodeGraph & SLM Workloads) ===\n\n"
+                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, v17 Observational/Temporal, v16 Flows/ChangeContract, v15 ConceptGraph & SLM Workloads) ===\n\n"
                     txt.push(bloodycontext.bench.format_leaderboard(results))
                     std.sys.Stdio.write_out(txt)?
                 }
@@ -250,6 +257,23 @@ pub fn main() -> u8 {
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
                 }
+                "coupling" => {
+                    let root = find_flag_value(args, "--root", ".")
+                    let p = find_flag_value(args, "--path", "")
+                    let p_opt: Option<str> = if p.trim().is_empty() { .None } else { .Some(p.clone()) }
+                    let commits = (try std.num.parse_u64(find_flag_value(args, "--commits", "200"))).ok() ?? 200
+                    let min_p = (try std.num.parse_f64(find_flag_value(args, "--min-prob", "0.40"))).ok() ?? 0.40
+                    let raw_log = bloodycontext.server.collect_git_log_text(root, commits)
+                    let tg = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(raw_log, 30)
+                    let static_nbrs: Vec<str> = if !p.trim().is_empty() {
+                        let jail = bloodycontext.store.WorkspaceJail.new(root, true)
+                        let cache = bloodycontext.store.CodeGraphCache.new(root)
+                        cache.static_neighbors_for(jail, p)
+                    } else { [] }
+                    let rep = tg.analyze(p_opt, static_nbrs, min_p, 12)
+                    let out = std.json.encode(rep)
+                    std.sys.Stdio.write_out("$out\n")?
+                }
                 "edit-context" => {
                     let p = find_flag_value(args, "--path", "")
                     if p.is_empty() {
@@ -263,6 +287,8 @@ pub fn main() -> u8 {
                     let jail = bloodycontext.store.WorkspaceJail.new(root, true)
                     let cache = bloodycontext.store.CodeGraphCache.new(root)
                     let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.default())
+                    let glog = bloodycontext.server.collect_git_log_text(root, 200)
+                    if !glog.is_empty() { eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(glog, 30) }
                     let rep = cache.get_editing_context(jail, eng, p, sym_opt, max_t)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -287,6 +313,8 @@ pub fn main() -> u8 {
                     let jail = bloodycontext.store.WorkspaceJail.new(root, true)
                     let cache = bloodycontext.store.CodeGraphCache.new(root)
                     let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.default())
+                    let glog = bloodycontext.server.collect_git_log_text(root, 200)
+                    if !glog.is_empty() { eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(glog, 30) }
                     let rep = cache.verify_change_contract(jail, mut eng, p, sym_opt, .None, acks)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -395,6 +423,8 @@ pub fn main() -> u8 {
                         wire_format: find_flag_value(args, "--wire-format", env_wire)
                     }
                     let srv = bloodycontext.server.McpServer.new(cfg)
+                    let glog = bloodycontext.server.collect_git_log_text(srv.config.workspace_root, 200)
+                    if !glog.is_empty() { srv.with_git_log(glog) }
                     srv.serve_stdio()?
                 }
                 "mcp-proxy" => {

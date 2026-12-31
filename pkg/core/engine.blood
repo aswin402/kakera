@@ -34,6 +34,8 @@ pub struct GovernanceCoordinator {
     pub memory_bank: bloodycontext.governance.MemoryBank
     pub concepts: bloodycontext.governance.ConceptGraph
     pub change_contracts: bloodycontext.governance.ChangeContractLedger
+    pub observations: bloodycontext.governance.ObservationalMemoryLog
+    pub temporal: bloodycontext.governance.TemporalCouplingGraph
     pub ttsr: bloodycontext.adapters.TtsrEngine
     pub subagents: bloodycontext.adapters.SubagentCoordinator
     pub profile: bloodycontext.adapters.DualTimescaleProfile
@@ -169,6 +171,8 @@ pub struct Engine {
     priv cached_bridges: Set<u64>
     priv graph_dirty: bool
     priv materialized_order: Vec<u64>
+    priv obs_zone1_max_chunk_id: u64
+    priv obs_zone1_reflected_epoch: u64
 }
 
 pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineConfig) -> Engine {
@@ -202,6 +206,8 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
             memory_bank: bloodycontext.governance.MemoryBank.new()
             concepts: bloodycontext.governance.ConceptGraph.new()
             change_contracts: bloodycontext.governance.ChangeContractLedger.new()
+            observations: bloodycontext.governance.ObservationalMemoryLog.new()
+            temporal: bloodycontext.governance.TemporalCouplingGraph.new()
             ttsr: bloodycontext.adapters.TtsrEngine.new()
             subagents: bloodycontext.adapters.SubagentCoordinator.new()
             profile: bloodycontext.adapters.DualTimescaleProfile.new()
@@ -252,6 +258,8 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
         cached_bridges: Set.new()
         graph_dirty: false
         materialized_order: []
+        obs_zone1_max_chunk_id: 0
+        obs_zone1_reflected_epoch: 0
     }
 }
 
@@ -1473,6 +1481,36 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     target_path, verdict, risk_score, required_acks, acknowledged_callers,
                     affected_flows, broken_contracts, summary, turn
                 )
+            }
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .ObservationRecorded { priority, category, scope, text, seal_now } => {
+            if e.config.flags.graph.observational_and_temporal {
+                // Scale Reflector watermark cleanly to cognitive window (ultra-lean on 4K SLM, balanced on 8K, roomy on LLMs!)
+                e.gov.observations.reflect_watermark_tokens = if e.model.effective_window <= 4_096 {
+                    110
+                } else if e.model.effective_window <= 8_192 {
+                    180
+                } else {
+                    560
+                }
+                let _ = e.gov.observations.observe(turn, priority, category, scope, text, seal_now)
+            }
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .TemporalCouplingSynced { target_path, hidden_partners, churn_risk, summary } => {
+            if e.config.flags.graph.observational_and_temporal {
+                e.gov.temporal.record_alert(target_path, hidden_partners, churn_risk, summary, turn)
             }
             let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
             return IngestResult {
@@ -3290,6 +3328,41 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     } else {
         hard_budget
     }
+    // v17 Prefix-Cached Append-Only Observational Memory Chunks (Zone 1 immutable prefix!):
+    // Already-promoted chunks stay byte-identical in Zone 1; chunks sealed mid-session append AFTER the
+    // cached working set (preventing mid-session KV prefix invalidation!) until the next LazySweep promotes them!
+    let deferred_obs_chunks: Vec<bloodycontext.governance.SealedObservationChunk> = []
+    if e.config.flags.graph.observational_and_temporal && !e.gov.observations.sealed_chunks.is_empty() {
+        let should_promote = e.materialized_order.is_empty()
+            || sweep_dec.should_sweep
+            || e.obs_zone1_reflected_epoch != e.gov.observations.reflection_epoch
+        if should_promote {
+            e.obs_zone1_reflected_epoch = e.gov.observations.reflection_epoch
+            let max_cid: u64 = 0
+            for ch in e.gov.observations.sealed_chunks {
+                if ch.chunk_id > max_cid { max_cid = ch.chunk_id }
+            }
+            e.obs_zone1_max_chunk_id = max_cid
+        }
+        for ch in e.gov.observations.sealed_chunks {
+            if ch.chunk_id <= e.obs_zone1_max_chunk_id {
+                if wire_tok_acc + ch.tokens <= wire_tok_cap {
+                    wire_tok_acc += ch.tokens
+                    stable_segments.push((ch.text.clone(), ch.tokens))
+                    wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                        role: "system"
+                        content: ch.text.clone()
+                        node_id: 0
+                        cache_breakpoint: e.model.pricing.supports_prefix_cache
+                        skip_kv_save: false
+                        in_ssd_tier: false
+                    })
+                }
+            } else {
+                deferred_obs_chunks.push(ch.clone())
+            }
+        }
+    }
     for n in ordered_nodes {
         let is_l1_badge = badge_set.contains(n.id.raw) && !sel_set.contains(n.id.raw)
             && !cut_protected.contains(n.id.raw)
@@ -3360,6 +3433,21 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             skip_kv_save: lbl.integrity == .Quarantined
             in_ssd_tier: ssd_new.contains(n.id.raw)
         })
+    }
+    // Append any mid-session newly sealed observation chunks AFTER cached working-set turns (strictly append-only!)
+    for ch in deferred_obs_chunks {
+        if wire_tok_acc + ch.tokens <= wire_tok_cap {
+            wire_tok_acc += ch.tokens
+            stable_segments.push((ch.text.clone(), ch.tokens))
+            wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                role: "system"
+                content: ch.text.clone()
+                node_id: 0
+                cache_breakpoint: false
+                skip_kv_save: false
+                in_ssd_tier: false
+            })
+        }
     }
 
     // Assemble Zone 3 dynamic tail with Zero-Duplication Host Backstops scaled cleanly to cognitive budget!
@@ -3653,6 +3741,42 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
         }
     }
+    // v17 Live Unsealed Observations & Hidden Git Temporal Co-Change Alerts (Zone 3 zero-duplication!):
+    if e.config.flags.graph.observational_and_temporal && !q.is_empty() {
+        let v17_blk = ""
+        for ue in e.gov.observations.unsealed_entries() {
+            let already_in = for wm in wire_msgs {
+                if !ue.text.is_empty() && wm.content.contains(ue.text) { break true }
+            } else { false }
+            if already_in { continue }
+            let sc = if ue.scope.is_empty() { "" } else { " @${ue.scope}" }
+            v17_blk.push("[OBS_LIVE T${ue.turn} ${ue.priority} ${ue.category}$sc] ${ue.text}\n")
+        }
+        let t_hits = e.gov.temporal.match_alerts(q, e.active_paths, 2)
+        for ta in t_hits {
+            let already_in = for wm in wire_msgs {
+                if !ta.summary.is_empty() && wm.content.contains(ta.summary) { break true }
+            } else { false }
+            if already_in { continue }
+            let hp_s = if ta.hidden_partners.is_empty() { "" } else { " co_change=${std.text.join(ta.hidden_partners, ",")}" }
+            v17_blk.push("[TEMPORAL_COUPLING path=${ta.target_path} churn=${ta.churn_risk}$hp_s] ${ta.summary}\n")
+        }
+        if !v17_blk.is_empty() {
+            let v17_toks = e.sched.ingress.estimate_tokens(v17_blk)
+            if wire_tok_acc + v17_toks <= hard_budget.saturating_sub(32) {
+                wire_tok_acc += v17_toks
+                z3.push(v17_blk)
+                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    role: "system"
+                    content: move v17_blk
+                    node_id: 0
+                    cache_breakpoint: false
+                    skip_kv_save: false
+                    in_ssd_tier: false
+                })
+            }
+        }
+    }
     // v14 HyperGraphRAG Joint N-ary Fact Card (strict Zero-Duplication Backstop!):
     // Surfaces multi-entity joint hyperedges (`matched_entities >= 2`) ONLY when none of their source nodes
     // survived full L3/L2 selection under tight 4K/8K SLM pressure!
@@ -3925,7 +4049,7 @@ pub fn Engine.forget_semantic(
         e.index.bm25.scrub_matching(needle)
         mut_lessons = e.analysis.ssa.scrub_matching(needle)
         mut_decisions = e.gov.decisions.redact_matching_decisions(needle)
-        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle) + e.index.graph.purge_matching_hyperedges(needle) + e.gov.memory_bank.redact_matching(needle) + e.gov.concepts.scrub_matching(needle) + e.gov.change_contracts.scrub_matching(needle)
+        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle) + e.index.graph.purge_matching_hyperedges(needle) + e.gov.memory_bank.redact_matching(needle) + e.gov.concepts.scrub_matching(needle) + e.gov.change_contracts.scrub_matching(needle) + e.gov.observations.scrub_matching(needle) + e.gov.temporal.scrub_matching(needle)
         mut_asks = e.gov.guard.scrub_matching(needle) + e.gov.profile.scrub_matching(needle)
         e.sched.lookahead.scrub_matching(needle)
     }
@@ -4729,6 +4853,26 @@ pub fn Engine.execute_tool(
                 "query_change_contracts",
                 "contracts=${cs.len()}",
                 std.json.encode(cs), cs.len()
+            )
+        }
+        .RecordObservation { priority, category, scope, text, seal_now } => {
+            let ob = e.gov.observations.observe(e.turn_index, priority, category, scope, text, seal_now)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "record_observation",
+                "obs #${ob.obs_id} [${ob.priority}/${ob.category}] sealed_chunks=${e.gov.observations.sealed_chunks.len()}",
+                std.json.encode(ob), ob.tokens
+            )
+        }
+        .QueryObservations { query, priority, reflect_now, limit } => {
+            let ref_info = if reflect_now {
+                let rr = e.gov.observations.reflect(std.num.min(e.gov.observations.reflect_watermark_tokens, 360))
+                " reflected(epoch=${rr.reflection_epoch},dropped=${rr.entries_dropped})"
+            } else { "" }
+            let hits = e.gov.observations.query(query, priority, limit)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "query_observations",
+                "hits=${hits.len()} sealed_chunks=${e.gov.observations.sealed_chunks.len()}$ref_info",
+                std.json.encode(hits), hits.len()
             )
         }
     }
@@ -5654,5 +5798,45 @@ test "engine v16: ChangeContractRecorded verdict/ack lifecycle, Zone-3 surfacing
 
         let er = eng.forget_semantic("CHARGE_GATE_V16", "gdpr_cc_scrub", false)
         assert er.scrubbed_facts >= 1 && eng.gov.change_contracts.records.is_empty()
+    }
+}
+
+test "engine v17: prefix-cached ObservationalMemoryLog (KVHit + Reflector), TemporalCouplingSynced & GDPR scrub" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v17())
+        // Cross Anthropic's real 1024-token prefix-cache activation cliff so KV cache hits trigger authentically!
+        let sys_p = "BloodyContext v17 Observational Memory System Specification:\n"
+        for i in 0..80 {
+            sys_p.push("Rule $i: preserve immutable Zone-1 prefix chunks, maintain deterministic Ed25519 verification, and never leak scrubbed tokens.\n")
+        }
+        eng.set_system_prompt(sys_p)
+        let o1 = eng.execute_tool(.RecordObservation {
+            priority: "P0", category: "invariant", scope: "src/auth/token.rs",
+            text: "OBS_PREFIX_KV_V17: stateless Ed25519 signature check must stay constant-time",
+            seal_now: true
+        })
+        assert o1.ok && eng.gov.observations.sealed_chunks.len() == 1
+        let _ = eng.ingest(.TemporalCouplingSynced {
+            target_path: "src/auth/token.rs"
+            hidden_partners: ["deploy/gateway.yaml (P=90%)"]
+            churn_risk: 72
+            summary: "HIDDEN_COCHANGE_V17: gateway.yaml changed in 90% of token.rs commits"
+        })
+        let _ = eng.ingest(.UserMessage { text: "Check temporal coupling and auth invariants for src/auth/token.rs", constraints: [], pin: false })
+        let m1 = eng.materialize_prompt("Check temporal coupling and auth invariants for src/auth/token.rs")
+        let joined = ""
+        for wm in m1.wire.messages { joined.push(wm.content) }
+        assert joined.contains("OBS_PREFIX_CHUNK") && joined.contains("OBS_PREFIX_KV_V17") && joined.contains("HIDDEN_COCHANGE_V17")
+
+        // Second turn preserves sealed prefix chunk byte-for-byte -> positive KV cache hit above 1024-tok cliff!
+        let _ = eng.ingest(.UserMessage { text: "Proceed with refactor after checking src/auth/token.rs", constraints: [], pin: false })
+        let m2 = eng.materialize_prompt("Proceed with refactor after checking src/auth/token.rs")
+        assert m2.matched_kv_tokens >= 1_024
+
+        let qo = eng.execute_tool(.QueryObservations { query: "Ed25519", priority: .Some("P0"), reflect_now: true, limit: 4 })
+        assert qo.ok && qo.payload_json.contains("OBS_PREFIX_KV_V17")
+
+        let er = eng.forget_semantic("OBS_PREFIX_KV_V17", "gdpr_obs_scrub", false)
+        assert er.scrubbed_facts >= 1 && eng.gov.observations.entries.is_empty() && eng.gov.observations.sealed_chunks.is_empty()
     }
 }

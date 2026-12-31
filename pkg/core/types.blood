@@ -1609,6 +1609,19 @@ pub enum TurnEvent {
         broken_contracts: Vec<str>
         summary: str
     }
+    ObservationRecorded {
+        priority: str
+        category: str
+        scope: str
+        text: str
+        seal_now: bool
+    }
+    TemporalCouplingSynced {
+        target_path: str
+        hidden_partners: Vec<str>
+        churn_risk: u64
+        summary: str
+    }
 }
 
 /// Capability-typed security descriptor for harness tools (default-deny for ReadOnly subagents).

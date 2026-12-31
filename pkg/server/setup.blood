@@ -285,7 +285,7 @@ pub fn run_doctor(home_dir: str, binary_path: str) -> DoctorReport needs { std.s
         }
     }
     errdefer { child.abort() }
-    let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"bloodycontext-doctor\",\"version\":\"0.1.5\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
+    let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"bloodycontext-doctor\",\"version\":\"0.1.6\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
     let _ = try { child.write_all(reqs)? } catch {
         std.sys.IoError { .. } => {
             child.abort()
@@ -323,10 +323,10 @@ pub fn run_doctor(home_dir: str, binary_path: str) -> DoctorReport needs { std.s
         }
     }
     DoctorReport {
-        mcp_ok: tcount >= 84 && !ver.is_empty()
+        mcp_ok: tcount >= 87 && !ver.is_empty()
         mcp_version: move ver
         mcp_tool_count: tcount
-        mcp_error: if tcount >= 84 { "" } else { "expected >=84 tools from MCP tools/list" }
+        mcp_error: if tcount >= 87 { "" } else { "expected >=87 tools from MCP tools/list" }
         harnesses: move harnesses
     }
 }

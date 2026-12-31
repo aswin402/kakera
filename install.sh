@@ -10,7 +10,7 @@
 
 set -eu
 
-VERSION="${BLOODYCONTEXT_VERSION:-0.1.5}"
+VERSION="${BLOODYCONTEXT_VERSION:-0.1.6}"
 BLOOD_VERSION="${BLOOD_VERSION:-0.0.24}"
 REPO_URL="${BLOODYCONTEXT_REPO_URL:-https://github.com/aswin402/bloodycontext.git}"
 RELEASE_BASE="${BLOODYCONTEXT_RELEASE_BASE:-https://github.com/aswin402/bloodycontext/releases}"
@@ -45,7 +45,7 @@ die() {
 
 usage() {
     cat <<'EOF'
-BloodyContext Installer & Setup (v0.1.5)
+BloodyContext Installer & Setup (v0.1.6)
 
 USAGE:
   ./install.sh [OPTIONS]
@@ -624,14 +624,15 @@ EOF
 
 Quick Commands:
   bloodycontext --version                                # Verify installed version
-  bloodycontext doctor                                   # Live 84-tool MCP health check
-  bloodycontext bench                                    # Run 90-workload benchmark arena
+  bloodycontext doctor                                   # Live 87-tool MCP health check
+  bloodycontext bench                                    # Run 94-workload benchmark arena
+  bloodycontext coupling --path FILE --root .            # Git co-change coupling & bug-churn hotspots
   bloodycontext explore --query "auth verification"      # One-shot grouped source + call paths
   bloodycontext arch --root .                            # Tarjan cycles, Ca/Ce/I coupling & top hubs
   bloodycontext flows --root . --max-flows 8             # Entry-point execution flows & criticality
   bloodycontext hotspots --root . --min-lines 80         # Large-function & dead-symbol hotspots
   bloodycontext contracts --root .                       # Cross-service HTTP/env/SQL/gRPC contracts
-  bloodycontext edit-context --path FILE --root .        # One-shot pre-edit bundle (snippet+callers+DOX)
+  bloodycontext edit-context --path FILE --root .        # One-shot pre-edit bundle (snippet+callers+co-change)
   bloodycontext verify-change --path FILE --root .       # Structural allow|warn|refuse gate + caller ack
   bloodycontext trace-chain --from A --to B --root .     # Shortest call chain with line numbers
   git diff | bloodycontext diff-impact                   # Zero-LLM diff blast radius, flows & hub risk

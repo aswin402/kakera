@@ -1,0 +1,42 @@
+namespace bloodycontext.server
+
+// Zero-FFI Native Git-History Temporal Coupling Collector (`v17`, `caps: [.Process]`):
+// Runs `git -C <root_dir> log --name-only --pretty=format:__BC_COMMIT__:%H:%at:%s -n <max_commits>`
+// once at startup or on-demand CLI invocation; degrades gracefully to empty string outside Git repos.
+
+/// Collects raw commit-to-files history from `root_dir` via native `git` subprocess (safe, read-only).
+pub fn collect_git_log_text(root_dir: str, max_commits: u64) -> str needs { std.sys.Process } {
+    let dir = if root_dir.trim().is_empty() { "." } else { root_dir.trim() }
+    let lim = std.num.clamp(max_commits, 10, 1_000)
+    let cmd = std.sys.command("git")
+    cmd.args.push("-C")
+    cmd.args.push(dir.clone())
+    cmd.args.push("log")
+    cmd.args.push("--name-only")
+    cmd.args.push("--no-merges")
+    cmd.args.push("--pretty=format:__BC_COMMIT__:%H:%at:%s")
+    cmd.args.push("-n")
+    cmd.args.push("$lim")
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Capture
+        stderr: .Null
+        own_group: false
+        reset_sigpipe: false
+    }
+    let child_res = try std.sys.spawn_io(cmd, opts)
+    let .Ok(child) = child_res else { return "" }
+    errdefer { child.abort() }
+
+    let raw_out = std.bytes.Bytes.with_capacity(32_768)
+    let chunk = std.bytes.Bytes.with_capacity(8_192)
+    loop {
+        chunk.clear()
+        let n = try { child.read_stdout_some(mut chunk)? } catch { std.sys.IoError { .. } => break }
+        if n == 0 { break }
+        raw_out.push_bytes(chunk.view_of())
+        if raw_out.len() >= 4_194_304 { break }
+    }
+    let _ = child.close_exit() catch { std.sys.IoError { .. } => return "" }
+    raw_out.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(raw_out.view_of()) }
+}

@@ -68,6 +68,7 @@ pub struct GraphFlags {
     pub hypergraph_nary_and_stack_scope: bool = false
     pub concept_graph_and_arch_metrics: bool = false
     pub change_contract_and_flows: bool = false
+    pub observational_and_temporal: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -131,6 +132,17 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v17() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v16()
+    FeatureFlags {
+        graph: GraphFlags {
+            observational_and_temporal: true
+            ..f.graph
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v16() -> FeatureFlags {
@@ -477,7 +489,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v16()
+    EngineConfig.bloody_v17()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -542,6 +554,10 @@ pub fn EngineConfig.bloody_v15() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v16() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v16() }
+}
+
+pub fn EngineConfig.bloody_v17() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v17() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

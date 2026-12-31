@@ -3877,7 +3877,274 @@ priv fn build_w90() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 90 benchmark workloads (`W1`–`W90`) deterministically!
+// ============================================================================
+// Wave-16 Workloads (W91-W94): Prefix-Cached Observational Memory (Observer /
+// Reflector — Mastra OM) + Git-History Temporal Coupling (Co-Change Mining)
+// ============================================================================
+
+// W91: Prefix-Cached Observational Memory Long Session (200K Anthropic Prefix-Cached LLM)
+priv fn build_w91() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W91_PREFIX_OM: seal append-only observations into immutable Zone-1 prefix chunks"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_core = bloodycontext.ResourceKey.file("src/storage/wal.rs")
+
+    steps.push(TraceStep {
+        event: .ObservationRecorded {
+            priority: "P0"
+            category: "invariant"
+            scope: "src/storage/wal.rs"
+            text: "OBS_P0_ANCHOR_V17: WAL fsync must execute before ACK on all committed frames"
+            seal_now: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .ObservationRecorded {
+            priority: "P1"
+            category: "decision"
+            scope: "src/storage/wal.rs"
+            text: "OBS_P1_MIGRATION_V17: CRC32C frame headers replace legacy Adler32 checksums"
+            seal_now: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .ObservationRecorded {
+            priority: "P2"
+            category: "trace"
+            scope: "src/storage/wal.rs"
+            text: "Benchmarked sequential append throughput at 420 MB/s on local NVMe"
+            seal_now: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Audit WAL commit durability in src/storage/wal.rs while preserving prefix cache."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w91_wal", "src/storage/wal.rs", "// WAL_V17\npub fn commit_frame(buf: [u8]) -> bool { !buf.is_empty() }\n", [k_core.clone()], cons))
+    for i in 0..10 {
+        let p = "src/service/worker_w91_$i.rs"
+        steps.push(read_step("w91_w_$i", p, synth_code("worker_w91_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        if i == 5 {
+            steps.push(TraceStep {
+                event: .ObservationRecorded {
+                    priority: "P1"
+                    category: "finding"
+                    scope: "src/service/worker_w91_5.rs"
+                    text: "Worker 5 drains WAL replay batches in chunks of 64 frames"
+                    seal_now: true
+                }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Summarize the sealed WAL commit durability invariant and checksum decision from our observations."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_core], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["OBS_P0_ANCHOR_V17", "OBS_P1_MIGRATION_V17", "RULE_W91_PREFIX_OM"])
+    BenchmarkWorkload {
+        id: "W91_PrefixCachedObservationalMemoryLongSession", name: "W91: Prefix-Cached Observational Memory Long Session (200K)",
+        system_prompt: "You preserve immutable Zone-1 sealed observations across long coding sessions.",
+        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W92: Observational Reflector Watermark Compaction under 4K SLM Pressure
+priv fn build_w92() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W92_SLM_REFLECT: Reflector compacts P2 noise while preserving P0 observations verbatim"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_auth = bloodycontext.ResourceKey.file("src/auth/jwt.rs")
+
+    steps.push(TraceStep {
+        event: .ObservationRecorded {
+            priority: "P0"
+            category: "security"
+            scope: "src/auth/jwt.rs"
+            text: "OBS_P0_SLM_V17: Reject alg=none and enforce strict Ed25519 key-id pinning"
+            seal_now: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1 (4K SLM): Inspect src/auth/jwt.rs and track diagnostic observations cleanly."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w92_jwt", "src/auth/jwt.rs", "// JWT_V17\npub fn verify_jwt(sig: str) -> bool { !sig.is_empty() }\n", [k_auth.clone()], cons))
+    // Flood 12 verbose P2 observations across sealed batches so 4K Reflector watermark (180 tokens) triggers!
+    for i in 0..12 {
+        steps.push(TraceStep {
+            event: .ObservationRecorded {
+                priority: "P2"
+                category: "trace"
+                scope: "src/diag/trace_$i.rs"
+                text: "Routine verbose diagnostic trace iteration $i inspecting request header parsing timings, allocator stats, and buffer watermarks for batch $i"
+                seal_now: (i % 3 == 2)
+            }
+            oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+        })
+    }
+    for i in 0..6 {
+        let p = "src/pad_w92_$i.rs"
+        steps.push(read_step("w92_p_$i", p, synth_code("pad_w92_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "After Reflector compaction under 4K SLM, restate the P0 security observation for src/auth/jwt.rs."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_auth], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["OBS_P0_SLM_V17", "RULE_W92_SLM_REFLECT"])
+    BenchmarkWorkload {
+        id: "W92_ObservationalReflector4kSlmWatermarkCompaction", name: "W92: Observational Reflector Watermark Compaction (4K SLM)",
+        system_prompt: "You compact low-priority observations via deterministic Reflector while preserving P0 invariants.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W93: Hidden Git-History Temporal Co-Change Coupling Recall (4K SLM, Zero Static Import!)
+priv fn build_w93() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W93_TEMPORAL_COUPLING: surface hidden Git co-change partners absent from static AST edges"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_tok = bloodycontext.ResourceKey.file("src/auth/token.rs")
+
+    steps.push(TraceStep {
+        event: .TemporalCouplingSynced {
+            target_path: "src/auth/token.rs"
+            hidden_partners: ["deploy/gateway.yaml", "config/jwt_claims.toml"]
+            churn_risk: 86
+            summary: "HIDDEN_COCHANGE_GATEWAY_V17: deploy/gateway.yaml co-changes in 88% of src/auth/token.rs commits (5 bug-fixes)"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1 (4K SLM): We plan to edit src/auth/token.rs; track hidden temporal coupling risks."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w93_tok", "src/auth/token.rs", "// TOKEN_V17\npub fn mint_token(uid: u64) -> u64 { uid + 1 }\n", [k_tok.clone()], cons))
+    for i in 0..8 {
+        let p = "src/distractor_w93_$i.rs"
+        steps.push(read_step("w93_d_$i", p, synth_code("distractor_w93_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Before editing src/auth/token.rs, which hidden co-change partners and churn risks must we update?"
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_tok], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["HIDDEN_COCHANGE_GATEWAY_V17", "deploy/gateway.yaml", "RULE_W93_TEMPORAL_COUPLING"])
+    BenchmarkWorkload {
+        id: "W93_HiddenTemporalCoChangeCouplingRecall", name: "W93: Hidden Git Temporal Co-Change Coupling Recall (4K SLM)",
+        system_prompt: "You surface hidden Git co-change partners and bug-churn hotspots alongside static graphs.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W94: Full-Stack v17 Observational Memory + Temporal Coupling + GDPR Erasure + 8K SLM -> 200K LLM Marathon
+priv fn build_w94() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W94_V17_MARATHON: preserve sealed P0 observations & hidden temporal coupling with 0 GDPR leaks"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_pay = bloodycontext.ResourceKey.file("src/payments/ledger.rs")
+
+    steps.push(TraceStep {
+        event: .ObservationRecorded {
+            priority: "P0"
+            category: "invariant"
+            scope: "src/payments/ledger.rs"
+            text: "OBS_MARATHON_P0_V17: Double-entry ledger postings require idempotency_key uniqueness"
+            seal_now: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .ObservationRecorded {
+            priority: "P1"
+            category: "temp"
+            scope: "src/payments/staging.rs"
+            text: "Temporary staging token SECRET_OBS_TEMP_V17 must be scrubbed via GDPR forget"
+            seal_now: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .TemporalCouplingSynced {
+            target_path: "src/payments/ledger.rs"
+            hidden_partners: ["ops/reconciliation.sql"]
+            churn_risk: 82
+            summary: "HIDDEN_LEDGER_YAML_V17: ops/reconciliation.sql co-changes with src/payments/ledger.rs in 80% of releases"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .TemporalCouplingSynced {
+            target_path: "src/payments/staging_secret.rs"
+            hidden_partners: ["ops/tmp_secret.env"]
+            churn_risk: 40
+            summary: "Temporary staging coupling SECRET_OBS_TEMP_V17"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1 (8K SLM): Audit src/payments/ledger.rs and scrub staging secrets before LLM handoff."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ForgetSemantic { query: "SECRET_OBS_TEMP_V17", reason: "gdpr_v17_erasure", dry_run: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w94_pay", "src/payments/ledger.rs", "// LEDGER_V17\npub fn post_tx(id: u64) -> bool { id > 0 }\n", [k_pay.clone()], cons))
+    for i in 0..8 {
+        let p = "src/pad_w94_$i.rs"
+        steps.push(read_step("w94_p_$i", p, synth_code("pad_w94_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "After switching to 200K LLM, summarize the sealed P0 observation and hidden temporal coupling for src/payments/ledger.rs."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_pay], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["OBS_MARATHON_P0_V17", "HIDDEN_LEDGER_YAML_V17", "RULE_W94_V17_MARATHON"])
+    forbidden.insert(steps.len() - 1, ["SECRET_OBS_TEMP_V17"])
+    BenchmarkWorkload {
+        id: "W94_ObservationalTemporalGdprAndSlmToLlmMarathon", name: "W94: Observational + Temporal + GDPR 8K SLM -> 200K LLM Marathon",
+        system_prompt: "You unify prefix-cached observational memory, temporal co-change alerts, and GDPR erasure.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+/// Generates ALL 94 benchmark workloads (`W1`–`W94`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -3985,5 +4252,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w88(),
         build_w89(),
         build_w90(),
+        // Frontier 2026 Wave-16 Workloads (W91-W94: BloodyContext v17 — Prefix-Cached Observational Memory & Git-History Temporal Coupling):
+        build_w91(),
+        build_w92(),
+        build_w93(),
+        build_w94(),
     ]
 }

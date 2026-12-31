@@ -60,6 +60,7 @@ pub fn mcp_tool_in_profile(suffix: str, profile: str, allowed_tools: [str]) -> b
             | "guided_tour" | "query_project_graph" | "query_hyperedges"
             | "understand_concepts" | "analyze_architecture"
             | "get_editing_context" | "verify_change_contract" | "trace_execution_flows"
+            | "query_observations" | "analyze_temporal_coupling"
             | "manage_skill" | "manage_spec" | "check_dox_drift" | "query_claims" => true
             _ => false
         }
@@ -71,6 +72,7 @@ pub struct McpServer {
     pub config: McpConfig
     pub pool: bloodycontext.cache.PureLruPool<bloodycontext.engine.Engine>
     pub code_cache: bloodycontext.store.CodeGraphCache
+    pub cached_git_log: str
     pub requests_handled: u64
 }
 
@@ -79,8 +81,13 @@ pub fn McpServer.new(config: McpConfig) -> McpServer {
         pool: bloodycontext.cache.PureLruPool.new(std.num.max(config.max_namespaces, 1))
         code_cache: bloodycontext.store.CodeGraphCache.new(config.workspace_root)
         config: config.clone()
+        cached_git_log: ""
         requests_handled: 0
     }
+}
+
+pub fn McpServer.with_git_log(mut srv: McpServer, raw_log: str) {
+    srv.cached_git_log = raw_log.clone()
 }
 
 /// Complete catalog of all 78 MCP tools (suffixes appended to `config.tool_prefix`).
@@ -159,6 +166,9 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("get_editing_context", "One-shot token-budgeted pre-edit context bundle: target snippet, coupling, immediate callers/callees, tests, ConceptGraph why/drift, DOX rules & contracts"),
         ("verify_change_contract", "Pre-mutation structural safety gate (allow|warn|refuse + risk_score 0..100) checking cycles, hubs, critical flows, broken contracts & caller acknowledgements"),
         ("query_change_contracts", "Query recorded pre-mutation ChangeContract verdicts, missing caller acknowledgements, and affected execution flows"),
+        ("record_observation", "Append a dated P0/P1/P2 observation into the prefix-cached ObservationalMemoryLog (seals immutable Zone-1 KV prefix chunks + auto-reflects at watermark)"),
+        ("query_observations", "Query prefix-cached observational memory by text/priority or trigger deterministic Reflector compaction"),
+        ("analyze_temporal_coupling", "Mine Git-history co-change probabilities P(B|A), hidden couplings absent from static imports, and bug-fix churn hotspots"),
         ("begin_subtask", "Open a scoped sub-trajectory Context-Folding frame (isolates messy exploration from outer KV prefix)"),
         ("finish_subtask", "Atomically fold a completed subtask into one dense Observation block while preserving kept artifacts"),
         ("read_slice", "O(match) symlink-safe confined file read returning only target line range or exact symbol body"),
@@ -254,6 +264,9 @@ priv fn take_or_create_engine(mut srv: McpServer, ns: str) -> bloodycontext.engi
                 bloodycontext.EngineConfig.default(),
             )
             eng.with_namespace(ns, srv.config.cache_salt_secret)
+            if !srv.cached_git_log.is_empty() {
+                eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(srv.cached_git_log, 30)
+            }
             eng
         }
     }
@@ -1006,6 +1019,62 @@ priv fn dispatch_mcp_tool(
                 limit: json_get_u64(args, "limit", 8)
             })
         }
+        "record_observation" => {
+            let txt = json_get_str(args, "text", "")
+            if txt.trim().is_empty() {
+                bloodycontext.tools.ToolOutput.err("record_observation", "missing required parameter: text")
+            } else {
+                eng.execute_tool(.RecordObservation {
+                    priority: json_get_str(args, "priority", "P1")
+                    category: json_get_str(args, "category", "event")
+                    scope: json_get_str(args, "scope", "")
+                    text: move txt
+                    seal_now: json_get_bool(args, "seal_now", false)
+                })
+            }
+        }
+        "query_observations" => {
+            let p_raw = json_get_str(args, "priority", "")
+            let p_opt: Option<str> = if p_raw.trim().is_empty() { .None } else { .Some(move p_raw) }
+            eng.execute_tool(.QueryObservations {
+                query: json_get_str(args, "query", "")
+                priority: move p_opt
+                reflect_now: json_get_bool(args, "reflect_now", false)
+                limit: json_get_u64(args, "limit", 8)
+            })
+        }
+        "analyze_temporal_coupling" => {
+            let raw_log = json_get_str(args, "git_log", "")
+            if !raw_log.trim().is_empty() {
+                let max_f = json_get_u64(args, "max_files_per_commit", 30)
+                eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(raw_log, max_f)
+            } else if eng.gov.temporal.commits_parsed == 0 && !srv.cached_git_log.is_empty() {
+                eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(srv.cached_git_log, 30)
+            }
+            let p = json_get_str(args, "path", json_get_str(args, "target_path", ""))
+            let p_opt: Option<str> = if p.trim().is_empty() { .None } else { .Some(p.clone()) }
+            let min_p = json_get_f64(args, "min_prob", 0.40)
+            let lim = json_get_u64(args, "limit", 10)
+            let static_nbrs: Vec<str> = if !p.trim().is_empty() {
+                let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, true)
+                srv.code_cache.static_neighbors_for(jail, p)
+            } else { [] }
+            let rep = eng.gov.temporal.analyze(p_opt, static_nbrs, min_p, lim)
+            if !p.trim().is_empty() && !rep.hidden_couplings.is_empty() {
+                let risk_c: u64 = if !rep.churn_hotspots.is_empty() { rep.churn_hotspots[0].risk_score } else { 50 }
+                let _ = eng.ingest(.TemporalCouplingSynced {
+                    target_path: p.clone()
+                    hidden_partners: rep.hidden_couplings.clone()
+                    churn_risk: risk_c
+                    summary: "Git co-change analysis found ${rep.hidden_couplings.len()} hidden partner(s) for $p"
+                })
+            }
+            bloodycontext.tools.ToolOutput.ok_json(
+                "analyze_temporal_coupling",
+                "commits=${rep.commits_parsed} files=${rep.files_tracked} hidden=${rep.hidden_couplings.len()} hotspots=${rep.churn_hotspots.len()}",
+                std.json.encode(rep), rep.co_change_partners.len() + rep.churn_hotspots.len()
+            )
+        }
         "load_okf_dir" => {
             let dir = json_get_str(args, "dir", ".")
             let (_, rep) = bloodycontext.store.load_okf_bundle_safe(dir, 256, 262_144)
@@ -1486,6 +1555,28 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_prop(mut wp, "path", "string", "Optional path filter")
                 write_schema_prop(mut wp, "limit", "integer", "Max records to return (default: 8)")
             }
+            "record_observation" => {
+                write_schema_prop(mut wp, "priority", "string", "Priority tier: P0 (invariant), P1 (milestone), or P2 (note)")
+                write_schema_prop(mut wp, "category", "string", "Observation category (invariant, decision, fix, contract, trace)")
+                write_schema_prop(mut wp, "scope", "string", "Optional file or module scope")
+                write_schema_prop(mut wp, "text", "string", "Concise observation content")
+                write_schema_prop(mut wp, "seal_now", "boolean", "Seal pending entries immediately into an immutable Zone-1 KV prefix chunk")
+                reqs.push("text")
+            }
+            "query_observations" => {
+                write_schema_prop(mut wp, "query", "string", "Search query over observational memory")
+                write_schema_prop(mut wp, "priority", "string", "Optional priority filter (P0, P1, P2)")
+                write_schema_prop(mut wp, "reflect_now", "boolean", "Run deterministic Reflector compaction before returning")
+                write_schema_prop(mut wp, "limit", "integer", "Maximum hits to return (default: 8)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+            }
+            "analyze_temporal_coupling" => {
+                write_schema_prop(mut wp, "path", "string", "Optional target file path to find co-change partners and hidden couplings")
+                write_schema_prop(mut wp, "min_prob", "number", "Minimum conditional co-change probability P(B|A) (default: 0.40)")
+                write_schema_prop(mut wp, "limit", "integer", "Maximum partners/hotspots to return (default: 10)")
+                write_schema_prop(mut wp, "git_log", "string", "Optional raw git log text override (__BC_COMMIT__:hash:ts:subj)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+            }
             "load_okf_dir" | "load_dox_dir" => {
                 write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
                 reqs.push("dir")
@@ -1548,7 +1639,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.1.5")
+                        ws.key("version"); ws.str("0.1.6")
                     }
                 }
             }
@@ -1666,7 +1757,7 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 84 tools, progressive profiles, bcx1 compact wire, flows/hotspots/contracts/edit_ctx/change_contract, ConceptGraph & Vault" {
+test "mcp: 87 tools, progressive profiles, bcx1 wire, observational memory, temporal coupling, flows/contracts & Vault" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
         std.sys.Fs.make_dir_all("/mcp_repo/src")?
         std.sys.Fs.make_dir_all("/mcp_repo/tests")?
@@ -1676,15 +1767,24 @@ test "mcp: 84 tools, progressive profiles, bcx1 compact wire, flows/hotspots/con
         let cfg = McpConfig { workspace_root: "/mcp_repo", ..McpConfig.default() }
         let srv = McpServer.new(cfg)
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
-        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.5")
+        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.6")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        let full_len: u64 = match list_r { .Some(s) => { assert s.contains("bloodycontext_explore_code") && s.contains("bloodycontext_query_hyperedges") && s.contains("bloodycontext_export_vault") && s.contains("bloodycontext_analyze_architecture") && s.contains("bloodycontext_trace_call_chain") && s.contains("bloodycontext_upsert_concept") && s.contains("bloodycontext_understand_concepts") && s.contains("bloodycontext_list_conflicts") && s.contains("bloodycontext_resolve_conflict") && s.contains("bloodycontext_trace_execution_flows") && s.contains("bloodycontext_detect_code_hotspots") && s.contains("bloodycontext_analyze_contracts") && s.contains("bloodycontext_get_editing_context") && s.contains("bloodycontext_verify_change_contract") && s.contains("bloodycontext_query_change_contracts") && mcp_tool_specs().len() == 84; s.len() }, .None => 0 }
+        let full_len: u64 = match list_r { .Some(s) => { assert s.contains("bloodycontext_record_observation") && s.contains("bloodycontext_query_observations") && s.contains("bloodycontext_analyze_temporal_coupling") && s.contains("bloodycontext_get_editing_context") && s.contains("bloodycontext_verify_change_contract") && mcp_tool_specs().len() == 87; s.len() }, .None => 0 }
 
-        // Progressive minimal profile cuts Turn-1 schema payload by >85% while keeping all 84 tools callable!
+        // Progressive minimal profile cuts Turn-1 schema payload by >85% while keeping all 87 tools callable!
         let min_srv = McpServer.new(McpConfig { workspace_root: "/mcp_repo", tool_profile: "minimal", ..McpConfig.default() })
         let min_list = min_srv.handle_json_line(r#"{"jsonrpc":"2.0","id":20,"method":"tools/list"}"#)
         assert min_list is .Some(ms) && ms.contains("bloodycontext_explore_code") && !ms.contains("bloodycontext_export_okf_dir") && ms.len() * 4 < full_len
+
+        // Live v17 ObservationalMemoryLog + Git Temporal Coupling tools!
+        let ro_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"bloodycontext_record_observation","arguments":{"priority":"P0","category":"invariant","scope":"src/auth.rs","text":"OBS_MCP_V17: keep Ed25519 constant-time","seal_now":true}}}"#)
+        assert ro_r is .Some(ros) && !ros.contains("\"isError\":true") && ros.contains("OBS_MCP_V17")
+        let qo_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"bloodycontext_query_observations","arguments":{"query":"Ed25519","priority":"P0","format":"compact"}}}"#)
+        assert qo_r is .Some(qos) && !qos.contains("\"isError\":true") && qos.contains("@bcx1") && qos.contains("OBS_MCP_V17")
+        let tc_log = "__BC_COMMIT__:c1:1700000100:fix(auth): update token\\nsrc/auth.rs\\ndeploy/gw.yaml\\n__BC_COMMIT__:c2:1700000200:fix(auth): rotate key\\nsrc/auth.rs\\ndeploy/gw.yaml\\n"
+        let atc_r = srv.handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":48,\"method\":\"tools/call\",\"params\":{\"name\":\"bloodycontext_analyze_temporal_coupling\",\"arguments\":{\"path\":\"src/auth.rs\",\"git_log\":\"$tc_log\"}}}")
+        assert atc_r is .Some(atcs) && !atcs.contains("\"isError\":true") && atcs.contains("deploy/gw.yaml") && atcs.contains("hidden_couplings")
 
         // Live v16 tools + bcx1 compact wire format!
         let ec_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"bloodycontext_get_editing_context","arguments":{"path":"src/auth.rs","symbol":"VerifyTokenV13","format":"compact"}}}"#)

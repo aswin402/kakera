@@ -101,6 +101,7 @@ pub struct EditingContextReport {
     pub concepts: Vec<EditingConceptNote>
     pub active_dox_rules: Vec<str>
     pub related_contracts: Vec<str>
+    pub hidden_co_changes: Vec<str> = []
 }
 
 @derive(Show, std.Json)
@@ -118,6 +119,7 @@ pub struct ChangeContractVerdictReport {
     pub stale_concepts: Vec<str>
     pub active_dox_rules: Vec<str>
     pub covering_tests: Vec<str>
+    pub hidden_co_changes: Vec<str> = []
     pub summary: str
 }
 
@@ -719,11 +721,18 @@ pub fn CodeGraphCache.get_editing_context(
 
     let callers: Vec<str> = []
     let callees: Vec<str> = []
+    let static_nbrs: Vec<str> = []
     if target_idx is .Some(tidx) {
         for (u, v, ek, sym) in edges {
             if ek == "tests" { continue }
-            if v == tidx && u != tidx { push_unique_str(mut callers, "${files[u].rel_path} ($ek:$sym)") }
-            if u == tidx && v != tidx { push_unique_str(mut callees, "${files[v].rel_path} ($ek:$sym)") }
+            if v == tidx && u != tidx {
+                push_unique_str(mut callers, "${files[u].rel_path} ($ek:$sym)")
+                push_unique_str(mut static_nbrs, files[u].rel_path)
+            }
+            if u == tidx && v != tidx {
+                push_unique_str(mut callees, "${files[v].rel_path} ($ek:$sym)")
+                push_unique_str(mut static_nbrs, files[v].rel_path)
+            }
         }
     }
     let cov_tests: Vec<str> = []
@@ -763,7 +772,15 @@ pub fn CodeGraphCache.get_editing_context(
         }
     }
 
-    let used_est = (snippet.len() + callers.len() * 28 + callees.len() * 24 + c_notes.len() * 80 + dox_rules.len() * 48) / 4
+    // Fuse Git-history hidden temporal co-changes (files that change together with `norm_t` without static imports!)
+    let hidden_co: Vec<str> = if eng.gov.temporal.commits_parsed > 0 {
+        let trep = eng.gov.temporal.analyze(.Some(norm_t.clone()), static_nbrs, 0.45, 5)
+        trep.hidden_couplings
+    } else {
+        []
+    }
+
+    let used_est = (snippet.len() + callers.len() * 28 + callees.len() * 24 + c_notes.len() * 80 + dox_rules.len() * 48 + hidden_co.len() * 32) / 4
     EditingContextReport {
         target_path: move norm_t
         layer: move layer_s
@@ -781,7 +798,30 @@ pub fn CodeGraphCache.get_editing_context(
         concepts: move c_notes
         active_dox_rules: move dox_rules
         related_contracts: move rel_contracts
+        hidden_co_changes: move hidden_co
     }
+}
+
+/// Returns direct static neighbor paths (callers + callees) for `target_path` to isolate hidden temporal co-changes.
+pub fn CodeGraphCache.static_neighbors_for(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+    target_path: str,
+) -> Vec<str> needs { std.sys.Fs } {
+    let norm_t = norm_store_path(target_path)
+    let (files, _, _) = refresh_cached_sources(mut cache, jail, 384)
+    let edges = build_static_typed_edges(files)
+    let tidx_opt: Option<u64> = for i in 0..files.len() {
+        if files[i].rel_path == norm_t || files[i].rel_path.ends_with("/$norm_t") { break .Some(i) }
+    } else { .None }
+    let nbrs: Vec<str> = []
+    if tidx_opt is .Some(tidx) {
+        for (u, v, _, _) in edges {
+            if v == tidx && u != tidx { push_unique_str(mut nbrs, files[u].rel_path) }
+            if u == tidx && v != tidx { push_unique_str(mut nbrs, files[v].rel_path) }
+        }
+    }
+    nbrs
 }
 
 /// Pre-Mutation Structural Change Contract Gate (`gortex` `change_contract` + `verify_change` + Caller `ack`).
@@ -878,23 +918,41 @@ pub fn CodeGraphCache.verify_change_contract(
     let load_bearing = ca >= 2 || in_cyc || max_flow_crit >= 60
     let req_acks: Vec<str> = if load_bearing { caller_paths.clone() } else { [] }
 
+    // Fuse hidden Git-history co-change partners absent from static callers!
+    let hidden_co: Vec<str> = if eng.gov.temporal.commits_parsed > 0 {
+        let trep = eng.gov.temporal.analyze(.Some(norm_t.clone()), caller_paths, 0.45, 5)
+        trep.hidden_couplings
+    } else {
+        []
+    }
+
     let risk_raw: u64 = ca * 10
         + (if in_cyc { 22 } else { 0 })
         + (max_flow_crit / 3)
         + broken_contracts.len() * 35
         + (if cov_tests.is_empty() && ca > 0 { 14 } else { 0 })
         + stale_concepts.len() * 8
+        + std.num.min(hidden_co.len() * 8, 20)
     let risk_score = std.num.min(risk_raw, 100)
 
     let sym_label = symbol_opt ?? "*"
     let raw_verdict = if !broken_contracts.is_empty() || (load_bearing && !req_acks.is_empty()) {
         "refuse"
-    } else if risk_score >= 40 || !dox_rules.is_empty() || !stale_concepts.is_empty() {
+    } else if risk_score >= 40 || !dox_rules.is_empty() || !stale_concepts.is_empty() || !hidden_co.is_empty() {
         "warn"
     } else {
         "allow"
     }
-    let summary = "path=$norm_t sym=$sym_label risk=$risk_score ca=$ca cycle=$in_cyc flows=${aff_flows.len()} broken=${broken_contracts.len()}"
+    let summary = "path=$norm_t sym=$sym_label risk=$risk_score ca=$ca cycle=$in_cyc flows=${aff_flows.len()} broken=${broken_contracts.len()} hidden_co=${hidden_co.len()}"
+
+    if !hidden_co.is_empty() {
+        let _ = eng.ingest(.TemporalCouplingSynced {
+            target_path: norm_t.clone()
+            hidden_partners: hidden_co.clone()
+            churn_risk: risk_score
+            summary: "Hidden temporal co-changes detected for $norm_t: ${std.text.join(hidden_co, "; ")}"
+        })
+    }
 
     let _ = eng.ingest(.ChangeContractRecorded {
         target_path: norm_t.clone()
@@ -927,6 +985,7 @@ pub fn CodeGraphCache.verify_change_contract(
         stale_concepts: move stale_concepts
         active_dox_rules: move dox_rules
         covering_tests: move cov_tests
+        hidden_co_changes: move hidden_co
         summary: move summary
     }
 }
