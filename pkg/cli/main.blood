@@ -27,22 +27,28 @@ priv fn has_flag(args: [str], flag: str) -> bool {
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
-bloodycontext 0.0.6 — Native Blood 0.0.24 Unified ContextGraph Compiler (4K SLM -> 1M LLM)
+bloodycontext 0.0.7 — Native Blood 0.0.24 Unified ContextGraph Compiler (4K SLM -> 1M LLM)
 
 USAGE:
-  bloodycontext bench                                      Run 48-workload arena + paired McNemar
-  bloodycontext ablate                                     Run 20-layer controlled ablations
+  bloodycontext bench                                      Run 54-workload arena + paired McNemar
+  bloodycontext ablate                                     Run 24-layer controlled ablations
   bloodycontext stress                                     Run adversarial / UTF-8 / ANSI / DOX / SLM stress checks
   bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph + Learn + Spec tools
   bloodycontext mcp [--tool-prefix P] [--model M] [--workspace-root DIR] [--read-only] [--max-namespaces N]
   bloodycontext mcp-proxy [--model M] -- SERVER_CMD [ARGS...]
+  bloodycontext squeeze [--save-dir DIR] [--min-chars N]   Native stdin -> stdout shell output squeezer
+  bloodycontext hook pre-tool-use [--bin PATH]             Wrap noisy Bash commands via PreToolUse hook
   bloodycontext hook post-tool-use [--model M]             Compress PostToolUse hook JSON on stdin -> stdout
+  bloodycontext hook user-prompt-submit [--model M]        Compress pasted context while preserving user ask verbatim
+  bloodycontext setup [--bin PATH] [--dry-run]             Auto-discover coding agents & surgically wire MCP
+  bloodycontext uninstall                                  Surgically remove bloodycontext from agent configs
+  bloodycontext doctor [--bin PATH]                        Inspect detected agents + live MCP handshake probe
   bloodycontext proxy [--host IP] [--port P] [--upstream HOST:PORT] [--model M] [--mode auto|cache|token] [--budget USD] [--admin-token T]
   bloodycontext learn --dir WAL_DIR [--scope S] [--max-rules N]
   bloodycontext wrap [--host IP] [--port P] -- CMD [ARGS...]
   bloodycontext eval --trace PATH [--model M]              Replay JSONL agent trace symmetrically
 """
-    std.sys.Stdio.write_out(msg)?
+    std.sys.Stdio.write_out("$msg\n")?
 }
 
 priv fn run_demo_tools() -> str needs { bloodycontext.adapters.PatternMatcher } {
@@ -80,17 +86,17 @@ pub fn main() -> u8 {
                 }
                 "stress" => {
                     let wls = bloodycontext.bench.generate_all_workloads()
-                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
+                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53]
                     let results: Vec<bloodycontext.bench.StrategyMetrics> = []
                     for idx in stress_idxs {
                         if idx < wls.len() {
                             let (m, _) = bloodycontext.bench.run_engine_on_workload(
-                                "BloodyContext(v7)", bloodycontext.EngineConfig.default(), wls[idx]
+                                "BloodyContext(v8)", bloodycontext.EngineConfig.default(), wls[idx]
                             )
                             results.push(move m)
                         }
                     }
-                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, ANSI, AutoClarity, Spec, DOX & SLM Workloads) ===\n\n"
+                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, Safety-Abstain, Contrast, Coref, ANSI, DOX & SLM Workloads) ===\n\n"
                     txt.push(bloodycontext.bench.format_leaderboard(results))
                     std.sys.Stdio.write_out(txt)?
                 }
@@ -124,11 +130,45 @@ pub fn main() -> u8 {
                     for j in (cmd_idx + 1)..args.len() { c_args.push(args[j].clone()) }
                     bloodycontext.server.serve_mcp_proxy(args[cmd_idx], c_args, model)?
                 }
+                "squeeze" => {
+                    let home = std.sys.Env.var("HOME") ?? "."
+                    let def_dir = std.path.join(home, ".bloodycontext/outputs")
+                    let save_dir = find_flag_value(args, "--save-dir", def_dir)
+                    let min_c = (try std.num.parse_u64(find_flag_value(args, "--min-chars", "4000"))).ok() ?? 4_000
+                    return bloodycontext.server.run_squeeze_stdin(save_dir, min_c)?
+                }
                 "hook" => {
+                    let hook_kind = if args.len() > 1 && !args[1].starts_with("--") { args[1] } else { "post-tool-use" }
                     let model = find_flag_value(args, "--model", "anthropic-200k")
+                    let bin = find_flag_value(args, "--bin", "bloodycontext")
                     let raw_in = std.sys.Stdio.read_all_bytes(4_194_304)?.to_str()?
-                    let out_json = bloodycontext.server.process_post_tool_use_hook(raw_in, model)
+                    let out_json = match hook_kind {
+                        "pre-tool-use" => bloodycontext.server.process_pre_tool_use_hook(raw_in, bin)
+                        "user-prompt-submit" => bloodycontext.server.process_user_prompt_submit_hook(raw_in, model)
+                        _ => bloodycontext.server.process_post_tool_use_hook(raw_in, model)
+                    }
                     std.sys.Stdio.write_out("$out_json\n")?
+                }
+                "setup" => {
+                    let home = std.sys.Env.var("HOME") ?? "."
+                    let bin = find_flag_value(args, "--bin", "bloodycontext")
+                    let dry = has_flag(args, "--dry-run")
+                    let rep = bloodycontext.server.setup_harnesses(home, bin, dry)
+                    let out = std.json.encode(rep)
+                    std.sys.Stdio.write_out("$out\n")?
+                }
+                "uninstall" => {
+                    let home = std.sys.Env.var("HOME") ?? "."
+                    let rep = bloodycontext.server.uninstall_harnesses(home)
+                    let out = std.json.encode(rep)
+                    std.sys.Stdio.write_out("$out\n")?
+                }
+                "doctor" => {
+                    let home = std.sys.Env.var("HOME") ?? "."
+                    let bin = find_flag_value(args, "--bin", "./target/bloodycontext")
+                    let rep = bloodycontext.server.run_doctor(home, bin)
+                    std.sys.Stdio.write_out(bloodycontext.server.format_doctor_report(rep))?
+                    if !rep.mcp_ok { return 1 }
                 }
                 "proxy" => {
                     let cfg = bloodycontext.server.ProxyConfig.default()

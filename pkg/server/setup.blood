@@ -1,0 +1,381 @@
+namespace bloodycontext.server
+
+// One-Command Coding-Agent Auto-Discovery, Surgical Setup, Clean Uninstall & Live MCP `doctor`
+// (`supercompress/detector.js` + `doctor.js` inspiration, 100% native Blood zero-dependency!):
+//   - Auto-discovers installed coding agents (Claude Code, Cursor, Codex, Windsurf, Cline,
+//     Gemini CLI, OpenCode, Zed, Aider)
+//   - Snapshots original files once (`~/.bloodycontext/backups.json`) before first edit
+//   - Surgically merges / removes ONLY `bloodycontext` MCP & hook entries without clobbering user edits
+//   - `run_doctor` spawns a live stdio MCP `initialize` + `tools/list` probe verifying health!
+
+@derive(Show, std.Json)
+pub struct DetectedHarness {
+    pub name: str
+    pub config_dir: str
+    pub mcp_config_path: str
+    pub mcp_key: str
+    pub hooks_config_path: str
+    pub mcp_configured: bool
+    pub hooks_configured: bool
+}
+
+@derive(Show, std.Json)
+pub struct SetupReport {
+    pub dry_run: bool
+    pub detected: Vec<DetectedHarness>
+    pub configured: Vec<str>
+    pub backed_up: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct UninstallReport {
+    pub removed_from: Vec<str>
+    pub untouched: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct DoctorReport {
+    pub mcp_ok: bool
+    pub mcp_version: str
+    pub mcp_tool_count: u64
+    pub mcp_error: str
+    pub harnesses: Vec<DetectedHarness>
+}
+
+priv fn path_exists_safe(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    (try std.sys.Fs.exists(path)).ok() ?? false
+}
+
+priv fn file_mentions_bloodycontext(path: str) -> bool needs { std.sys.Fs } {
+    if !path_exists_safe(path) { return false }
+    let txt = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return false
+        std.Malformed { .. } => return false
+    }
+    std.text.ascii_lower_str(txt).contains("bloodycontext")
+}
+
+/// Auto-discovers installed coding-agent harnesses under `home_dir`.
+pub fn detect_installed_harnesses(home_dir: str) -> Vec<DetectedHarness> needs { std.sys.Fs } {
+    let specs: [(str, str, str, str, str)] = [
+        ("Claude Code", ".claude", ".claude.json", "mcpServers", ".claude/settings.json"),
+        ("Cursor", ".cursor", ".cursor/mcp.json", "mcpServers", ".cursor/hooks.json"),
+        ("Codex", ".codex", ".codex/mcp.json", "mcpServers", ".codex/hooks.json"),
+        ("Windsurf", ".windsurf", ".windsurf/mcp_config.json", "mcpServers", ""),
+        ("Cline", ".cline", ".cline/mcp_settings.json", "mcpServers", ""),
+        ("Gemini CLI", ".gemini", ".gemini/settings.json", "mcpServers", ""),
+        ("OpenCode", ".config/opencode", ".config/opencode/opencode.json", "mcp", ""),
+        ("Zed", ".config/zed", ".config/zed/settings.json", "context_servers", ""),
+        ("Aider", ".aider", "", "", ""),
+    ]
+    let out: Vec<DetectedHarness> = []
+    for (name, rel_dir, rel_mcp, mcp_key, rel_hooks) in specs {
+        let dir = std.path.join(home_dir, rel_dir)
+        let mcp_p = if rel_mcp.is_empty() { "" } else { std.path.join(home_dir, rel_mcp) }
+        let hooks_p = if rel_hooks.is_empty() { "" } else { std.path.join(home_dir, rel_hooks) }
+        if path_exists_safe(dir) || path_exists_safe(mcp_p) {
+            out.push(DetectedHarness {
+                name: name.clone()
+                config_dir: move dir
+                mcp_config_path: mcp_p.clone()
+                mcp_key: mcp_key.clone()
+                hooks_config_path: hooks_p.clone()
+                mcp_configured: file_mentions_bloodycontext(mcp_p)
+                hooks_configured: file_mentions_bloodycontext(hooks_p)
+            })
+        }
+    }
+    out
+}
+
+priv fn backup_original_once(home_dir: str, target_path: str) -> bool needs { std.sys.Fs } {
+    let bc_dir = std.path.join(home_dir, ".bloodycontext")
+    let _ = try { std.sys.Fs.make_dir_all(bc_dir)? } catch { std.sys.IoError { .. } => return false }
+    let bpath = std.path.join(bc_dir, "backups.json")
+    let existing: Map<str, str> = Map.new()
+    if path_exists_safe(bpath) {
+        if (try std.sys.Fs.read_text(bpath)).ok() is .Some(raw) {
+            if (try std.json.Value.parse(raw)).ok() is .Some(val) {
+                if val is .Object { keys, values } {
+                    for i in 0..keys.len() {
+                        if values[i].as_str_view() is .Some(sv) {
+                            existing.insert(keys[i].clone(), sv.to_owned())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if existing.contains(target_path) { return false }
+    let snap = if path_exists_safe(target_path) {
+        (try std.sys.Fs.read_text(target_path)).ok() ?? ""
+    } else {
+        ""
+    }
+    existing.insert(target_path.clone(), move snap)
+    let w = std.json.Writer.new()
+    w.object { mut wo =>
+        for k in existing.keys_view() {
+            if existing.lookup(k) is .Some(v) {
+                wo.key(k); wo.str(v)
+            }
+        }
+    }
+    let _ = try { std.sys.write_text(bpath, std.json.Writer.finish(move w))? } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Surgically adds or updates `data[container_key]["bloodycontext"]` while preserving every other key & server!
+pub fn surgical_upsert_mcp_json(raw_json: str, container_key: str, binary_path: str) -> str {
+    let src = if raw_json.trim().is_empty() { "{}" } else { raw_json.trim() }
+    let parsed = try { std.json.Value.parse(src)? } catch {
+        std.json.Bad { .. } => return raw_json.clone()
+    }
+    let .Object { keys, values } = parsed else { return raw_json.clone() }
+    let w = std.json.Writer.new()
+    let wrote_container = false
+    w.object { mut wo =>
+        for i in 0..keys.len() {
+            let k = keys[i]
+            if k == container_key {
+                wrote_container = true
+                wo.key(k)
+                wo.object { mut wc =>
+                    if values[i] is .Object { keys: skeys, values: svals } {
+                        for j in 0..skeys.len() {
+                            if skeys[j] == "bloodycontext" { continue }
+                            wc.key(skeys[j])
+                            let _ = try { wc.raw(svals[j].encode())? } catch { std.json.Bad { .. } => wc.null() }
+                        }
+                    }
+                    wc.key("bloodycontext")
+                    wc.object { mut wb =>
+                        wb.key("command"); wb.str(binary_path)
+                        wb.key("args"); wb.array { mut wa =>
+                            wa.str("mcp"); wa.str("--workspace-root"); wa.str(".")
+                        }
+                    }
+                }
+            } else {
+                wo.key(k)
+                let _ = try { wo.raw(values[i].encode())? } catch { std.json.Bad { .. } => wo.null() }
+            }
+        }
+        if !wrote_container {
+            wo.key(container_key)
+            wo.object { mut wc =>
+                wc.key("bloodycontext")
+                wc.object { mut wb =>
+                    wb.key("command"); wb.str(binary_path)
+                    wb.key("args"); wb.array { mut wa =>
+                        wa.str("mcp"); wa.str("--workspace-root"); wa.str(".")
+                    }
+                }
+            }
+        }
+    }
+    std.json.Writer.finish(move w)
+}
+
+/// Surgically removes ONLY `data[container_key]["bloodycontext"]`, leaving all user servers intact!
+pub fn surgical_remove_mcp_json(raw_json: str, container_key: str) -> (str, bool) {
+    let parsed = try { std.json.Value.parse(raw_json.trim())? } catch {
+        std.json.Bad { .. } => return (raw_json.clone(), false)
+    }
+    let .Object { keys, values } = parsed else { return (raw_json.clone(), false) }
+    let removed = false
+    let w = std.json.Writer.new()
+    w.object { mut wo =>
+        for i in 0..keys.len() {
+            let k = keys[i]
+            if k == container_key {
+                wo.key(k)
+                wo.object { mut wc =>
+                    if values[i] is .Object { keys: skeys, values: svals } {
+                        for j in 0..skeys.len() {
+                            if skeys[j] == "bloodycontext" {
+                                removed = true
+                                continue
+                            }
+                            wc.key(skeys[j])
+                            let _ = try { wc.raw(svals[j].encode())? } catch { std.json.Bad { .. } => wc.null() }
+                        }
+                    }
+                }
+            } else {
+                wo.key(k)
+                let _ = try { wo.raw(values[i].encode())? } catch { std.json.Bad { .. } => wo.null() }
+            }
+        }
+    }
+    (std.json.Writer.finish(move w), removed)
+}
+
+/// Auto-discovers installed coding agents under `home_dir` and surgically wires `bloodycontext` MCP!
+pub fn setup_harnesses(home_dir: str, binary_path: str, dry_run: bool) -> SetupReport needs { std.sys.Fs } {
+    let bin = if binary_path.trim().is_empty() { "bloodycontext" } else { binary_path.trim() }
+    let found = detect_installed_harnesses(home_dir)
+    let configured: Vec<str> = []
+    let backed_up: Vec<str> = []
+    for h in found {
+        if h.mcp_config_path.is_empty() || h.mcp_key.is_empty() { continue }
+        let cur = if path_exists_safe(h.mcp_config_path) {
+            (try std.sys.Fs.read_text(h.mcp_config_path)).ok() ?? ""
+        } else {
+            ""
+        }
+        let updated = surgical_upsert_mcp_json(cur, h.mcp_key, bin)
+        if !dry_run {
+            if backup_original_once(home_dir, h.mcp_config_path) {
+                backed_up.push(h.mcp_config_path.clone())
+            }
+            let wrote = try {
+                if (try std.path.parent(h.mcp_config_path)).ok() is .Some(pdir) {
+                    std.sys.Fs.make_dir_all(pdir)?
+                }
+                std.sys.write_text(h.mcp_config_path, updated)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if !wrote { continue }
+        }
+        configured.push("${h.name} (${h.mcp_config_path})")
+    }
+    SetupReport { dry_run, detected: move found, configured: move configured, backed_up: move backed_up }
+}
+
+/// Surgically removes `bloodycontext` entries from every detected harness config without losing user settings!
+pub fn uninstall_harnesses(home_dir: str) -> UninstallReport needs { std.sys.Fs } {
+    let found = detect_installed_harnesses(home_dir)
+    let removed_from: Vec<str> = []
+    let untouched: Vec<str> = []
+    for h in found {
+        if h.mcp_config_path.is_empty() || !path_exists_safe(h.mcp_config_path) { continue }
+        let cur = (try std.sys.Fs.read_text(h.mcp_config_path)).ok() ?? ""
+        let (cleaned, changed) = surgical_remove_mcp_json(cur, h.mcp_key)
+        if changed {
+            let _ = try { std.sys.write_text(h.mcp_config_path, cleaned)? } catch { std.sys.IoError { .. } => continue }
+            removed_from.push("${h.name} (${h.mcp_config_path})")
+        } else {
+            untouched.push(h.name.clone())
+        }
+    }
+    UninstallReport { removed_from: move removed_from, untouched: move untouched }
+}
+
+/// Live health diagnostic (`bloodycontext doctor`): inspects detected agents AND runs a live stdio
+/// MCP `initialize` + `tools/list` probe against `binary_path`!
+pub fn run_doctor(home_dir: str, binary_path: str) -> DoctorReport needs { std.sys.Fs, std.sys.Process } {
+    let harnesses = detect_installed_harnesses(home_dir)
+    let bin = if binary_path.trim().is_empty() { "bloodycontext" } else { binary_path.trim() }
+    let cmd = std.sys.command(bin)
+    cmd.args.push("mcp")
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Capture
+        own_group: false
+        reset_sigpipe: false
+    }
+    let child_res = try std.sys.spawn_io(cmd, opts)
+    let .Ok(child) = child_res else {
+        return DoctorReport {
+            mcp_ok: false, mcp_version: "", mcp_tool_count: 0,
+            mcp_error: "failed to spawn $bin mcp", harnesses: move harnesses
+        }
+    }
+    errdefer { child.abort() }
+    let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"bloodycontext-doctor\",\"version\":\"0.0.7\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
+    let _ = try { child.write_all(reqs)? } catch {
+        std.sys.IoError { .. } => {
+            child.abort()
+            return DoctorReport {
+                mcp_ok: false, mcp_version: "", mcp_tool_count: 0,
+                mcp_error: "failed writing MCP probe", harnesses: move harnesses
+            }
+        }
+    }
+    child.close_stdin()
+    let raw_out = std.bytes.Bytes.with_capacity(16_384)
+    let chunk = std.bytes.Bytes.with_capacity(4_096)
+    loop {
+        chunk.clear()
+        let n = try { child.read_stdout_some(mut chunk)? } catch { std.sys.IoError { .. } => break }
+        if n == 0 { break }
+        raw_out.push_bytes(chunk.view_of())
+    }
+    let _ = child.close_exit() catch { std.sys.IoError { .. } => return DoctorReport { mcp_ok: false, mcp_version: "", mcp_tool_count: 0, mcp_error: "mcp close_exit error", harnesses: move harnesses } }
+    let txt = raw_out.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(raw_out.view_of()) }
+    let ver = ""
+    let tcount: u64 = 0
+    for ln in txt.lines() {
+        let lt = ln.trim()
+        if lt.is_empty() { continue }
+        if (try std.json.Value.parse(lt)).ok() is .Some(rv) {
+            if rv.get_view("result") is .Some(resv) {
+                if resv.get_view("serverInfo") is .Some(siv) {
+                    ver = json_get_str(siv.to_owned(), "version", "")
+                }
+                if resv.get_view("tools") is .Some(tv) {
+                    if tv is .List { items } { tcount = items.len() }
+                }
+            }
+        }
+    }
+    DoctorReport {
+        mcp_ok: tcount >= 50 && !ver.is_empty()
+        mcp_version: move ver
+        mcp_tool_count: tcount
+        mcp_error: if tcount >= 50 { "" } else { "expected >=50 tools from MCP tools/list" }
+        harnesses: move harnesses
+    }
+}
+
+/// Formats `DoctorReport` as a clean terminal status matrix.
+pub fn format_doctor_report(rep: DoctorReport) -> str {
+    let out = "=== BloodyContext Doctor ===\n"
+    out.push("MCP Server : ${if rep.mcp_ok { "OK" } else { "ERROR" }} (version=${rep.mcp_version}, tools=${rep.mcp_tool_count})")
+    if !rep.mcp_error.is_empty() { out.push(" [${rep.mcp_error}]") }
+    out.push("\nDetected Harnesses (${rep.harnesses.len()}):\n")
+    if rep.harnesses.is_empty() {
+        out.push("  (none detected — run `bloodycontext setup` after installing Claude Code / Cursor / Codex)\n")
+    } else {
+        out.push("  Agent         | MCP | Hooks | Config\n")
+        out.push("  --------------+-----+-------+----------------------------------------\n")
+        for h in rep.harnesses {
+            let m = if h.mcp_configured { "OK " } else { " - " }
+            let k = if h.hooks_configured { "OK " } else { " - " }
+            out.push("  ${h.name} | $m | $k | ${h.mcp_config_path}\n")
+        }
+    }
+    out
+}
+
+test "setup: harness detection, surgical MCP upsert & clean uninstall preserving user servers" {
+    provide { std.sys.MemFs } {
+        let ok = try {
+            std.sys.Fs.make_dir_all("/home/dev/.cursor")?
+            std.sys.Fs.make_dir_all("/home/dev/.claude")?
+            let existing_cursor = r#"{"mcpServers":{"github":{"command":"npx","args":["github-mcp"]}},"theme":"dark"}"#
+            std.sys.write_text("/home/dev/.cursor/mcp.json", existing_cursor)?
+
+            // 1. Setup detects both Cursor & Claude Code and surgically adds bloodycontext without losing github/theme!
+            let rep = setup_harnesses("/home/dev", "/usr/local/bin/bloodycontext", false)
+            assert rep.detected.len() == 2 && rep.configured.len() == 2
+            let after = std.sys.Fs.read_text("/home/dev/.cursor/mcp.json")?
+            assert after.contains("\"bloodycontext\"") && after.contains("\"github\"") && after.contains("\"theme\":\"dark\"")
+            assert path_exists_safe("/home/dev/.bloodycontext/backups.json")
+
+            // 2. Uninstall removes ONLY bloodycontext while preserving user's github server & theme!
+            let urep = uninstall_harnesses("/home/dev")
+            assert urep.removed_from.len() == 2
+            let cleaned = std.sys.Fs.read_text("/home/dev/.cursor/mcp.json")?
+            assert !cleaned.contains("\"bloodycontext\"") && cleaned.contains("\"github\"") && cleaned.contains("\"theme\":\"dark\"")
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+            std.Malformed { .. } => false
+        }
+        assert ok
+    }
+}

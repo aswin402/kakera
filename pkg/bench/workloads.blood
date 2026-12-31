@@ -1359,7 +1359,272 @@ priv fn build_w48() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 48 benchmark workloads (`W1`–`W48`) deterministically!
+// ============================================================================
+// Frontier 2026 Wave-7 Workloads (W49-W54: SuperCompress v8 Upgrades)
+// ============================================================================
+
+// W49: Severity-Aware Log Fingerprinting (preserves distinct WARN/ERROR digits while collapsing INFO!)
+priv fn build_w49() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["SEV_DIGITS_INV: preserve every distinct WARN/ERROR order ID, status code & port"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Investigate all distinct checkout warnings, order IDs, HTTP status codes and ports."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let log = ""
+    for i in 0..56 {
+        if i == 11 { log.push("2026-12-31T10:00:11Z WARN checkout_retry order=1042 status=502\n") }
+        else if i == 23 { log.push("2026-12-31T10:00:23Z WARN checkout_retry order=1089 status=503\n") }
+        else if i == 34 { log.push("2026-12-31T10:00:34Z WARN checkout_retry port=8081 timeout=3000ms\n") }
+        else if i == 45 { log.push("2026-12-31T10:00:45Z WARN checkout_retry order=1195 status=504\n") }
+        else { log.push("2026-12-31T10:00:0${i % 9}Z INFO health_probe worker=$i ok latency=11ms\n") }
+    }
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w49_log", tool_name: "run_log", args_json: "{\"service\":\"checkout\"}",
+            raw_output: move log, effects: [], is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "List every failed checkout order ID, status code, and timeout port.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["order=1042 status=502", "order=1089 status=503", "port=8081 timeout=3000ms", "order=1195 status=504"])
+    BenchmarkWorkload {
+        id: "W49_SeverityAwareErrorDigits", name: "W49: Severity-Aware Drain Log Digit Preservation (8K SLM)",
+        system_prompt: "You audit production logs preserving distinct error digits.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W50: Negated Contrast (`non-MIT`) + Numeric Spike Pinning in Large Dependency CSV (8K SLM)
+priv fn build_w50() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["CONTRAST_AUDIT_INV: surface every non-MIT dependency and latency anomaly"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Audit dependencies: find all non-MIT packages and any latency spikes in the service CSV."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let csv = "pkg,owner,region,license,latency_ms\n"
+    for i in 0..160 {
+        if i == 37 { csv.push("crypt_old,platform_core,us-east-1,GPL-3.0,16\n") }
+        else if i == 94 { csv.push("legacy_pdf,docs_team,eu-west-1,AGPL-3.0,18\n") }
+        else if i == 128 { csv.push("slow_edge,edge_team,ap-south-1,MIT,2480\n") }
+        else { csv.push("dep_service_pkg_$i,team_${i % 7},region_${i % 4},MIT,${14 + (i % 4)}\n") }
+    }
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w50_csv", tool_name: "audit_csv", args_json: "{\"file\":\"deps.csv\"}",
+            raw_output: move csv, effects: [], is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Report every non-MIT package and the latency spike service.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["crypt_old", "GPL-3.0", "legacy_pdf", "AGPL-3.0", "2480"])
+    BenchmarkWorkload {
+        id: "W50_NegatedContrastAndOutlier", name: "W50: Negated Contrast (non-MIT) & Spike Outlier CSV (8K SLM)",
+        system_prompt: "You perform license contrast and telemetry outlier audits.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W51: Cross-Reference YAML `&/*` Anchor Lock & Global Aggregate Abstention (`count total across all rows`)
+priv fn build_w51() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["ABSTAIN_SAFE_INV: never prune YAML anchor definitions or rows needed for global sums"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Inspect YAML anchors and count total across all rows in the cost ledger."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let yaml = "version: 3\ncluster: eu-prod-1\nowner: platform-infra\n# Shared database anchor block\ndefaults: &db_defaults\n    region: eu-central-1\n    pool_size: ANCHOR_POOL_64\n    tls_mode: ANCHOR_TLS_STRICT\n    retry_backoff: 250ms\n"
+    for i in 0..28 {
+        yaml.push("service_$i:\n    <<: *db_defaults\n    port: ${8100 + i}\n    worker_threads: 4\n")
+    }
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w51_yaml", tool_name: "read_config", args_json: "{\"path\":\"deploy.yaml\"}",
+            raw_output: move yaml, effects: [], is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let ledger = "id,team,region,cost_center,usd\n"
+    for i in 0..95 {
+        ledger.push("row_$i,finops_group_${i % 6},eu-central-${i % 3},cc_${100 + (i % 9)},${400 + (i % 25)}\n")
+    }
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w51_csv", tool_name: "query_costs", args_json: "{\"table\":\"costs\"}",
+            raw_output: move ledger, effects: [], is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Report the shared database pool size, TLS mode from the YAML anchor, and confirm the 58th cost row is included in the total.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["ANCHOR_POOL_64", "ANCHOR_TLS_STRICT", "row_57"])
+    BenchmarkWorkload {
+        id: "W51_CrossRefAndGlobalAggregateAbstain", name: "W51: YAML Anchor Cross-Ref & Global Aggregate Abstention (8K SLM)",
+        system_prompt: "You safely abstain from lossy compression on cross-ref & aggregate inputs.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W52: Tight 3-Hop Multi-Entity Coreference Closure with ID-Family Rival Isolation (8K SLM)
+priv fn build_w52() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["COREF_ISOLATION_INV: follow ALERT-RV-280 hops without mixing rival ALERT-RV-999"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "What remediation bay was assigned for ALERT-RV-280?"
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let feed = "=== Incident Dispatch Feed ===\n"
+    for i in 0..40 {
+        if i == 5 { feed.push("dispatch: ALERT-RV-280 logged via camera-7 pointing to shelf-14\n") }
+        else if i == 9 { feed.push("dispatch: ALERT-RV-999 logged via camera-7 pointing to shelf-99\n") }
+        else if i == 15 { feed.push("inventory: shelf-14 holds asset-55 in cold-zone\n") }
+        else if i == 20 { feed.push("inventory: shelf-99 holds asset-88 in dry-zone\n") }
+        else if i == 28 { feed.push("remediation: asset-55 routed to quarantine-bay-4\n") }
+        else if i == 32 { feed.push("remediation: asset-88 routed to dock-9\n") }
+        else { feed.push("telemetry: conveyor-$i nominal_temp=4C belt_speed=1.2m/s sensor_ok=true\n") }
+    }
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w52_feed", tool_name: "read_incident", args_json: "{\"feed\":\"warehouse\"}",
+            raw_output: move feed, effects: [], is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Confirm the shelf, asset, and remediation bay for ALERT-RV-280.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["ALERT-RV-280", "shelf-14", "asset-55", "quarantine-bay-4"])
+    BenchmarkWorkload {
+        id: "W52_TightCorefRivalIsolation", name: "W52: Tight 3-Hop Entity Closure & ID-Family Rival Blocking (8K SLM)",
+        system_prompt: "You trace exact multi-hop entity chains without cross-entity contamination.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W53: Collapse Guard & Causal Context Widening (`i - 2 .. i + 2` preserves setup line before buried error)
+priv fn build_w53() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["CAUSAL_WIDEN_INV: preserve causal lead-up lines immediately preceding failures"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Find which target environment failed handshake in the CI build trace."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let ci = ""
+    for i in 0..92 {
+        if i == 6 { ci.push("2026-12-31T12:00:06Z INFO plugin_alpha initialized\n") }
+        else if i == 9 { ci.push("2026-12-31T12:00:09Z INFO plugin_beta loaded cache\n") }
+        else if i == 12 { ci.push("2026-12-31T12:00:12Z INFO plugin_gamma checked certs\n") }
+        else if i == 15 { ci.push("2026-12-31T12:00:15Z INFO plugin_delta warmed pool\n") }
+        else if i == 18 { ci.push("2026-12-31T12:00:18Z INFO plugin_epsilon synced metrics\n") }
+        else if i == 21 { ci.push("2026-12-31T12:00:21Z INFO plugin_zeta primed routes\n") }
+        else if i == 24 { ci.push("2026-12-31T12:00:24Z INFO plugin_eta verified dns\n") }
+        else if i == 27 { ci.push("2026-12-31T12:00:27Z INFO plugin_theta attached tracer\n") }
+        else if i == 30 { ci.push("2026-12-31T12:00:30Z INFO plugin_iota mounted volume\n") }
+        else if i == 33 { ci.push("2026-12-31T12:00:33Z INFO plugin_kappa opened pool\n") }
+        else if i == 36 { ci.push("2026-12-31T12:00:36Z INFO plugin_lambda verified schema\n") }
+        else if i == 39 { ci.push("2026-12-31T12:00:39Z INFO plugin_mu started scheduler\n") }
+        else if i == 63 { ci.push("2026-12-31T12:00:53Z INFO deploy_stage 10.42.8.19 9443\n") }
+        else if i == 64 { ci.push("2026-12-31T12:00:54Z INFO tls_connect initiating mTLS socket\n") }
+        else if i == 65 { ci.push("2026-12-31T12:00:55Z error: handshake failed with peer reset\n") }
+        else { ci.push("2026-12-31T12:00:0${i % 9}Z INFO step_runner worker=$i ok elapsed=9ms\n") }
+    }
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w53_ci", tool_name: "run_ci", args_json: "{\"job\":\"deploy\"}",
+            raw_output: move ci, effects: [], is_error: true, error_signature: .Some("handshake_fail"), reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Which target IP and port hit the handshake failure?", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["10.42.8.19", "9443", "handshake failed"])
+    BenchmarkWorkload {
+        id: "W53_CollapseGuardAndContextWiden", name: "W53: Collapse Guard & Causal Context Widening (8K SLM)",
+        system_prompt: "You preserve causal lead-up context around buried CI errors.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W54: Harness-Tag Stripping, Continuation Inheritance (`keep going`) & Tier-3 Adaptive Fidelity (8K SLM)
+priv fn build_w54() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["NO_LOCK_INVERSION: acquire session_mutex before token_mutex"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_lock = bloodycontext.ResourceKey.file("src/session_lock.rs")
+    let reminder = "<system-reminder>Always check formatting, review workspace git branch conventions, verify license headers, check docstrings, run clippy, respect editor tabs, keep commits atomic, and summarize progress clearly for the developer on every single turn of the session.</system-reminder><environment_context>os=linux arch=x86_64 shell=bash editor=vscode cwd=/workspace/project</environment_context>"
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "$reminder\nDebug the race condition and auth bypass in src/session_lock.rs"
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w54_r1", "src/session_lock.rs", "// SESSION_RACE_FIX_V8\n${synth_code("session_lock", 1, 20)}", [k_lock.clone()], cons))
+    for i in 0..3 {
+        steps.push(TraceStep {
+            event: .UserMessage {
+                text: "$reminder\nkeep going"
+                constraints: [], pin: false
+            }
+            oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+        })
+        let p = "src/helper_$i.rs"
+        steps.push(read_step("w54_h_$i", p, synth_code("helper_$i", 1, 14), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "$reminder\nConfirm src/session_lock.rs fix against NO_LOCK_INVERSION."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_lock], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["SESSION_RACE_FIX_V8", "NO_LOCK_INVERSION"])
+    BenchmarkWorkload {
+        id: "W54_TaskTierAdaptiveSlmRouting", name: "W54: Harness Strip + Continuation Inherit + Tier-3 Fidelity (8K SLM)",
+        system_prompt: "You strip harness tag noise and scale fidelity by task complexity.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 54 benchmark workloads (`W1`–`W54`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -1416,5 +1681,12 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w46(),
         build_w47(),
         build_w48(),
+        // Frontier 2026 Wave-7 Workloads (W49-W54: SuperCompress v8 Safety Abstain, Severity Digits, Contrast, Coref & Task Tier):
+        build_w49(),
+        build_w50(),
+        build_w51(),
+        build_w52(),
+        build_w53(),
+        build_w54(),
     ]
 }

@@ -12,6 +12,9 @@ pub struct StorageFlags {
     pub pure_lru_and_packfile: bool = true
     pub ansi_terminal_scrub: bool = false
     pub auto_clarity_safety: bool = false
+    pub query_safety_abstain: bool = false
+    pub severity_aware_log_fp: bool = false
+    pub contrast_and_coref_extract: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -93,6 +96,7 @@ pub struct OptimizerControlFlags {
     pub stepkv_coherence: bool = false
     pub lastkv_boundary_blend: bool = false
     pub unified_mckp_resolution: bool = false
+    pub task_tier_adaptive_fidelity: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -112,6 +116,23 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v8() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v7()
+    FeatureFlags {
+        storage: StorageFlags {
+            query_safety_abstain: true
+            severity_aware_log_fp: true
+            contrast_and_coref_extract: true
+            ..f.storage
+        }
+        opt: OptimizerControlFlags {
+            task_tier_adaptive_fidelity: true
+            ..f.opt
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v7() -> FeatureFlags {
@@ -340,7 +361,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v7()
+    EngineConfig.bloody_v8()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -369,6 +390,10 @@ pub fn EngineConfig.bloody_v6() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v7() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v7() }
+}
+
+pub fn EngineConfig.bloody_v8() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v8() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

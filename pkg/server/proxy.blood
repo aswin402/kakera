@@ -103,6 +103,7 @@ pub struct HttpProxy {
     pub config: ProxyConfig
     pub pool: bloodycontext.cache.PureLruPool<ProxyNamespaceState>
     pub idempotency_cache: bloodycontext.cache.PureLruPool<str>
+    pub block_memo: bloodycontext.cache.PureLruPool<str>
     pub total_requests: u64
     pub total_sse_usage_updates: u64
 }
@@ -112,6 +113,7 @@ pub fn HttpProxy.new(config: ProxyConfig) -> HttpProxy {
     HttpProxy {
         pool: bloodycontext.cache.PureLruPool.new(max_ns)
         idempotency_cache: bloodycontext.cache.PureLruPool.new(1_024)
+        block_memo: bloodycontext.cache.PureLruPool.new(512)
         config: config.clone()
         total_requests: 0
         total_sse_usage_updates: 0
@@ -445,15 +447,25 @@ pub fn HttpProxy.transform_llm_request(
                 state.ingested_msg_count = 0
                 state.frozen_wire_msgs.clear()
             }
+            let turn_ask = ""
             for i in 0..total_m {
                 if use_cache_freeze && i < state.ingested_msg_count && i < state.frozen_wire_msgs.len() {
-                    new_msgs.push(state.frozen_wire_msgs[i].clone())
+                    let fm = state.frozen_wire_msgs[i].clone()
+                    if json_get_str(fm, "role", "") == "user" {
+                        let (ua, _) = bloodycontext.control.strip_harness_tags(json_get_str(fm, "content", ""))
+                        if !ua.is_empty() { turn_ask = move ua }
+                    }
+                    new_msgs.push(move fm)
                     frozen_reused += 1
                     continue
                 }
                 let m = items[i].clone()
                 let role = json_get_str(m, "role", "user")
                 let content = json_get_str(m, "content", "")
+                if role == "user" {
+                    let (ua, _) = bloodycontext.control.strip_harness_tags(content)
+                    if !ua.is_empty() { turn_ask = move ua }
+                }
                 let tname_msg = json_get_str(m, "name", "tool")
                 let raw_t = state.engine.sched.ingress.estimate_tokens(content)
                 state.raw_input_tokens += raw_t
@@ -526,19 +538,32 @@ pub fn HttpProxy.transform_llm_request(
                     let final_txt = if scan.quarantined {
                         scan.sanitized.clone()
                     } else {
-                        let out = state.engine.execute_tool(.CompressPayload {
-                            payload: content.clone()
-                            tool_name: tname_msg.clone()
-                            query_hint: state.engine.last_query_hint.clone()
-                            ingest: false
-                        })
-                        saved_now += out.tokens_affected
-                        let pj = try { std.json.Value.parse(out.payload_json)? } catch { std.json.Bad { .. } => std.json.Value.Null }
-                        let comp = json_get_str(pj, "compressed", content)
-                        let comp_h = json_get_str(pj, "hash", "")
-                        if !comp_h.is_empty() && !comp.contains(comp_h) {
-                            "[artifact://$comp_h | call bloodycontext_retrieve(hash=\"$comp_h\") for full text]\n$comp"
-                        } else { comp }
+                        // Prompt-Cache-Safe Per-Turn Ask-Pinned Memoization (SuperCompress v8):
+                        // Compresses block `i` against the ask active AT TURN `i` (never the newest turn's ask!)
+                        // and memoizes by `(ns, ask_at_turn, content)` so historical prefixes stay byte-identical!
+                        let ask_for_block = if !turn_ask.is_empty() { turn_ask.clone() } else { state.engine.last_query_hint.clone() }
+                        let memo_k = bloodycontext.ledger.hash_str("$ns\n$ask_for_block\n$content").hex
+                        if px.block_memo.get_cloned(memo_k) is .Some(cached_txt) {
+                            let c_tok = state.engine.sched.ingress.estimate_tokens(cached_txt)
+                            saved_now += raw_t.saturating_sub(c_tok)
+                            cached_txt
+                        } else {
+                            let out = state.engine.execute_tool(.CompressPayload {
+                                payload: content.clone()
+                                tool_name: tname_msg.clone()
+                                query_hint: move ask_for_block
+                                ingest: false
+                            })
+                            saved_now += out.tokens_affected
+                            let pj = try { std.json.Value.parse(out.payload_json)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+                            let comp = json_get_str(pj, "compressed", content)
+                            let comp_h = json_get_str(pj, "hash", "")
+                            let wrapped = if !comp_h.is_empty() && !comp.contains(comp_h) {
+                                "[artifact://$comp_h | call bloodycontext_retrieve(hash=\"$comp_h\") for full text]\n$comp"
+                            } else { comp }
+                            let _ = px.block_memo.put(memo_k, wrapped.clone())
+                            wrapped
+                        }
                     }
                     state.compressed_input_tokens += state.engine.sched.ingress.estimate_tokens(final_txt)
                     let w_m = std.json.Writer.new()

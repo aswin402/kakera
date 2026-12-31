@@ -6,6 +6,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.0.7] - 2026-12-31
+
+Frontier Wave-7 release (**`BloodyContext v8`**, now `EngineConfig.default()`), integrating query-aware abstention safety gates, severity-aware Drain digit preservation, negated contrast & tight 3-hop coreference extraction, harness-stripping task difficulty routing, a pre-model native shell squeezer (`PreToolUse`), ask-pinned proxy memoization, and one-command harness `setup`/`uninstall`/`doctor` inspired by **[`supercompress/supercompress`](https://github.com/supercompress/supercompress)** — validated across an expanded **54-workload / 892-turn** arena (`33/33` release tests passing, `0` lint warnings).
+
+### Added
+- **Query-Aware Safety Abstention, Scoped Cross-Ref Lock & Causal Context Widening** (`pkg/core/transform.blood`, `pkg/core/ingress.blood`):
+  - Abstains from lossy pruning on verbatim asks (`requests_exact_preservation`), global aggregate asks (`requires_global_evidence_query`: `count all`, `total across`, `average`, `median`, `top N`), search-hit navigation menus (`is_search_hit_menu`), and content-kind-scoped cross-references (`has_cross_reference_dependency_for`: JSON `$ref`/`pointer`/`indices`, YAML live `&anchor`/`*alias`, Markdown `[^footnote]:` definitions/refs).
+  - Enforces both token and byte savings (`>= 5%`) and widens sparse log failures to `i - 2` unless dominant boilerplate (`group.count * 4 >= n`), lifting `W51` (`75.0% → 100.0%` Recall) and `W53` (`77.8% → 100.0%` Recall).
+- **Severity-Aware Drain Log Fingerprinting** (`pkg/core/transform.blood`):
+  - Masks variable digits/hex on `INFO`/`DEBUG` lines while preserving literal digits (order IDs, HTTP status codes, ports, timeouts) inside `WARN`/`ERROR`/`FATAL`/`CRITICAL`/`PANIC` fingerprints (`mask_log_tokens_ex`) and pinning each distinct severe signature verbatim (`W49` `+10.0` Goldi, `66.7% → 100.0%` Recall).
+- **Negated Contrast (`non-X`), Telemetry Outliers & Tight 3-Hop Multi-Entity Coreference** (`pkg/core/transform.blood`):
+  - Added `extract_negated_terms` (`non-MIT`, `not Apache`, `except staging`) pinning minority rows lacking the negated base across `compress_tabular` and `crush_json` (`W50` `+8.1` Goldi, `73.3% → 100.0%` Recall, `-57.1%` cost, `-59.7%` tokens), plus CSV `>= max(8*median, p95)` spike pinning and scarce HTTP `401/403/429/5xx` access-log pinning.
+  - Added `tight_coref_indices` & `compress_entity_trace` with **ID-family rival blocking** (`alert-rv-280 -> alert-rv`), closing multi-hop incident chains without mixing rival entities through ambient tokens (`W52` `-69.0%` cost, `-70.4%` tokens).
+  - Tightened `looks_like_yaml_or_toml` to require genuine indentation or `[section]` headers so flat `key: message` incident feeds route cleanly to `compress_entity_trace`.
+- **Harness-Stripping Task Difficulty Classifier & Adaptive Fidelity** (`pkg/core/control.blood`, `pkg/core/engine.blood`):
+  - Added `strip_harness_tags` (single-pass `O(N)` removal of 24 XML harness blocks like `<system-reminder>` and `<environment_context>`), `is_bare_continuation` (`"keep going"`, `"yes"`, `"proceed"` inheritance), and `TaskDifficultyClassifier` grading Tier `0..3` (`Simple`, `Medium`, `Complex`, `Reasoning`) with consecutive tool-failure escalation (`W54` `-13.3%` cost, `-13.1%` tokens).
+- **Pre-Model Shell Squeezer, `PreToolUse` & `UserPromptSubmit` Hooks** (`pkg/server/hooks.blood`, `pkg/cli/main.blood`):
+  - Added `bloodycontext squeeze [--save-dir DIR] [--min-chars N]` (ANSI/progress scrub + head/tail/error-window protection + template repeat collapse + lossless raw log save + `__BC_EXIT=<code>` exit status passthrough).
+  - Added `bloodycontext hook pre-tool-use [--bin PATH]` wrapping noisy Bash commands while skipping stateful, interactive, and exact-byte tools, plus `bloodycontext hook user-prompt-submit [--model M]` splitting pasted context while keeping the user ask untouched.
+- **Per-Turn Ask-Pinned Proxy Block Memoization & One-Command Harness `setup` / `uninstall` / `doctor`** (`pkg/server/proxy.blood`, `pkg/server/setup.blood`, `pkg/cli/main.blood`):
+  - Added `HttpProxy.block_memo` compressing each tool block against the stripped user ask active *at that turn* so historical prefixes stay byte-identical across turns.
+  - Added `bloodycontext setup [--bin PATH] [--dry-run]`, `bloodycontext uninstall`, and `bloodycontext doctor [--bin PATH]` (auto-detects 9 coding agents, snapshots backups once, surgically edits/cleans MCP configs without clobbering user servers, and runs a live stdio MCP `initialize` + `tools/list` probe).
+- **54-Workload Arena (`W49`–`W54`), 24-Layer Ablations & Wave-7 Research Report** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/07_supercompress_v8_2026.md`).
+
+### Benchmarks (`BloodyContext v8` vs `v7` / Baselines on 54 Workloads, 892 Turns, Native `--release`)
+- **Goldilocks Score:** **`94.0`** (`93.4` Cost-Adjusted **`Goldi$`** — highest of all 18 strategies) and the **ONLY strategy achieving `100.0%` Recall, `100.0%` Inv%, lowest Cost (`$1.2919`), lowest MeanTok (`1,748`), lowest Rot (`0.01`), and `0` Crashes** (`-56.8%` vs `HeadroomCrush`, `-63.8%` vs `KeepAll`, `-67.6%` vs `ObsMask`, `1.52 ms` p95).
+- **Zero Regressions Across `W1`–`W48` + 6/6 Strict Wins on `W49`–`W54`:** `W49` (`+10.0` Goldi), `W50` (`+8.1` Goldi, `-57.1%` cost), `W51` (`+7.0` Goldi), `W52` (`-69.0%` cost), `W53` (`+6.6` Goldi), `W54` (`-13.3%` cost).
+- **Paired Exact McNemar (892 turns):** vs `B3:ObsMask(M=10)` → **`wins=72, losses=0, p=0.000000`**; vs `B6:HeadroomCrush` → **`wins=22, losses=0, p=0.000000`**.
+- **Controlled Ablations (24 layers):** All 4 new `v8` layers (`-QuerySafetyAbstain`, `-SeverityAwareLogFp`, `-ContrastAndCoref`, `-TaskTierFidelity`) and all 20 prior layers proven strictly positive.
+
+---
+
 ## [v0.0.6] - 2026-12-31
 
 Frontier Wave-6 release (**`BloodyContext v7`**, now `EngineConfig.default()`), synthesizing high-precision file tooling, lifecycle specs, terminal noise scrubbing, Auto-Clarity safety, and universal stdio MCP/hook interception from **[`ckanthony/Chisel`](https://github.com/ckanthony/Chisel)** and **[`JayPokale/Chisle`](https://github.com/JayPokale/Chisle)** — validated across an expanded **48-workload / 867-turn** arena (`32/32` release tests passing, `0` lint warnings).

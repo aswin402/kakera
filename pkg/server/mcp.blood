@@ -879,7 +879,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.0.6")
+                        ws.key("version"); ws.str("0.0.7")
                     }
                 }
             }

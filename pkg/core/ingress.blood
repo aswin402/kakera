@@ -150,6 +150,7 @@ pub struct IngressRequest {
     pub meter_prefix_floor_guard: bool = false
     pub is_direct_resource_read: bool
     pub flags: StorageFlags
+    pub query_text: str = ""
     pub query_terms: Set<str>
     pub active_symbols: Set<str>
     pub forward_ref_keys: Map<str, u64>
@@ -218,6 +219,10 @@ pub fn IngressGate.evaluate(mut g: IngressGate, req: IngressRequest) -> IngressR
             density_rho: if req.flags.density_log_budget { .Some(density_rho) } else { .None }
             enable_ansi_scrub: req.flags.ansi_terminal_scrub
             enable_auto_clarity: req.flags.auto_clarity_safety
+            query_text: req.query_text.clone()
+            enable_query_safety_abstain: req.flags.query_safety_abstain
+            enable_severity_aware_log_fp: req.flags.severity_aware_log_fp
+            enable_contrast_and_coref: req.flags.contrast_and_coref_extract
         }
         if bloodycontext.transform.route_and_crush(sanitized, crush_ctx) is .Some(crushed) {
             if !req.flags.ingress_spill
@@ -282,10 +287,15 @@ pub fn IngressGate.evaluate(mut g: IngressGate, req: IngressRequest) -> IngressR
     // 2. Boilerplate flood & single-turn Catch-22 guard.
     let size_frac_eff = token_count.to_f64() / std.num.max(req.effective_window, 1).to_f64()
     let is_rep_dump = density_rho < std.f64.clamp(med_rho * 0.60, 0.04, 0.14) && sanitized.lines().len() >= 80
-    let should_spill = token_count > hard_single_cap
+    let abstain_keep_whole = req.flags.query_safety_abstain
+        && token_count <= hard_single_cap
+        && (bloodycontext.transform.requests_exact_preservation(req.query_text)
+            || bloodycontext.transform.has_cross_reference_dependency(sanitized)
+            || bloodycontext.transform.requires_global_evidence_query(req.query_text))
+    let should_spill = !abstain_keep_whole && (token_count > hard_single_cap
         || token_count > eff_single_cap
         || (!req.is_direct_resource_read && size_frac_eff > 0.16 && is_rep_dump)
-        || (req.is_direct_resource_read && size_frac_eff > 0.35 && is_rep_dump)
+        || (req.is_direct_resource_read && size_frac_eff > 0.35 && is_rep_dump))
 
     if should_spill {
         let meta = g.build_stub_meta(

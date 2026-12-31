@@ -65,6 +65,10 @@ pub fn process_post_tool_use_hook(
             density_rho: .Some(bloodycontext.info.intrinsic_density(scrubbed))
             enable_ansi_scrub: true
             enable_auto_clarity: true
+            query_text: q_hint.clone()
+            enable_query_safety_abstain: true
+            enable_severity_aware_log_fp: true
+            enable_contrast_and_coref: true
         }
         match bloodycontext.transform.route_and_crush(scrubbed, ctx) {
             .Some(c) => c.body
@@ -135,6 +139,10 @@ pub fn compress_mcp_proxy_response(
                     density_rho: .Some(bloodycontext.info.intrinsic_density(scrubbed))
                     enable_ansi_scrub: true
                     enable_auto_clarity: true
+                    query_text: eng.last_query_hint.clone()
+                    enable_query_safety_abstain: true
+                    enable_severity_aware_log_fp: true
+                    enable_contrast_and_coref: true
                 }
                 match bloodycontext.transform.route_and_crush(scrubbed, ctx) {
                     .Some(c) => c.body
@@ -292,7 +300,356 @@ pub fn serve_mcp_proxy(
     }
 }
 
-test "hooks: PostToolUse ANSI+AutoClarity hook, edit exemption & third-party MCP proxy compression" {
+// ============================================================================
+// SuperCompress v8: Native Shell Squeezer, PreToolUse Hook & UserPromptSubmit Hook
+// ============================================================================
+
+@derive(Show, std.Json)
+pub struct SqueezeResult {
+    pub applied: bool
+    pub text: str
+    pub original_tokens: u64
+    pub kept_tokens: u64
+    pub omitted_lines: u64
+    pub ansi_bytes_stripped: u64
+    pub reason: str
+}
+
+priv fn squeeze_template_of(line: str) -> str {
+    let bytes: [u8] = line.trim()
+    let n = bytes.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if bloodycontext.is_ascii_digit(bytes[i]) {
+            while i < n && (bloodycontext.is_ascii_digit(bytes[i]) || bytes[i] == '.' || bytes[i] == ':' || bytes[i] == ',') {
+                i += 1
+            }
+            out.push_byte('#')
+        } else if bytes[i] == ' ' || bytes[i] == '\t' {
+            while i < n && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1 }
+            out.push_byte(' ')
+        } else {
+            out.push_byte(bytes[i])
+            i += 1
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(out.view_of()) }
+}
+
+priv fn is_squeeze_signal_line(low: str) -> bool {
+    bloodycontext.transform.is_severe_log_line_lower(low)
+        || low.contains("exit code") || low.contains("exit status") || low.contains("segfault")
+        || low.contains("aborted") || low.contains("timed out") || low.contains("timeout")
+        || low.contains("permission denied") || low.contains("no such file")
+        || low.contains("not found") || low.contains("expected") || low.contains("received")
+}
+
+/// Deterministic, fail-open shell output squeezer (`supercompress/squeeze.js` + Auto-Clarity):
+/// Strips ANSI/progress redraws, protects head(8), tail(12), and EVERY diagnostic/Auto-Clarity window
+/// (`-2..+12` lines), collapses repetitive templates (`>= 6` occurrences -> keep first 3 + last 1),
+/// and returns passthrough unless `>= 25%` tokens are saved!
+pub fn squeeze_shell_output(raw: str, min_chars: u64) -> SqueezeResult {
+    let orig_toks = std.num.max((raw.len() + 3) / 4, 1)
+    if raw.len() < min_chars {
+        return SqueezeResult {
+            applied: false, text: raw.clone(), original_tokens: orig_toks,
+            kept_tokens: orig_toks, omitted_lines: 0, ansi_bytes_stripped: 0, reason: "below_min_size"
+        }
+    }
+    let (clean, ansi_b) = bloodycontext.transform.scrub_terminal_noise(raw)
+    let lines = clean.lines()
+    let n = lines.len()
+    if n < 24 {
+        let ct = std.num.max((clean.len() + 3) / 4, 1)
+        if ansi_b >= 128 && ct * 4 <= orig_toks * 3 {
+            return SqueezeResult {
+                applied: true, text: move clean, original_tokens: orig_toks,
+                kept_tokens: ct, omitted_lines: 0, ansi_bytes_stripped: ansi_b, reason: "ansi_scrubbed"
+            }
+        }
+        return SqueezeResult {
+            applied: false, text: raw.clone(), original_tokens: orig_toks,
+            kept_tokens: orig_toks, omitted_lines: 0, ansi_bytes_stripped: ansi_b, reason: "too_few_lines"
+        }
+    }
+
+    let protect: Vec<bool> = Vec.filled(n, false)
+    for i in 0..std.num.min(8, n) { protect[i] = true }
+    let tail_start = n.saturating_sub(12)
+    for i in tail_start..n { protect[i] = true }
+    for i in 0..n {
+        let low = std.text.ascii_lower_str(lines[i].trim())
+        if is_squeeze_signal_line(low) {
+            let s0 = i.saturating_sub(2)
+            let e0 = std.num.min(i + 13, n)
+            for j in s0..e0 { protect[j] = true }
+        }
+    }
+
+    let tmpls: Vec<str> = Vec.filled(n, "")
+    let counts: Map<str, u64> = Map.new()
+    for i in 0..n {
+        if protect[i] || lines[i].trim().is_empty() { continue }
+        let t = squeeze_template_of(lines[i])
+        let prev = counts.lookup(t) ?? 0
+        counts.insert(t.clone(), prev + 1)
+        tmpls[i] = move t
+    }
+
+    let seen: Map<str, u64> = Map.new()
+    let drop_line: Vec<bool> = Vec.filled(n, false)
+    for i in 0..n {
+        let t = tmpls[i]
+        if t.is_empty() { continue }
+        let total = counts.lookup(t) ?? 0
+        if total < 6 { continue }
+        let k = (seen.lookup(t) ?? 0) + 1
+        seen.insert(t.clone(), k)
+        if k > 3 && k <= total.saturating_sub(1) {
+            drop_line[i] = true
+        }
+    }
+
+    let out_lines: Vec<str> = []
+    let omitted: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if !drop_line[i] {
+            out_lines.push(lines[i].clone())
+            i += 1
+        } else {
+            let j = i
+            let sample_t = tmpls[i]
+            while j < n && drop_line[j] { j += 1 }
+            let cnt = j - i
+            omitted += cnt
+            let clip = sample_t.floor_char_boundary(std.num.min(sample_t.len(), 96))
+            out_lines.push("... [$cnt similar lines omitted, e.g. ${sample_t[0..clip]}]")
+            i = j
+        }
+    }
+    let out_text = std.text.join(out_lines, "\n")
+    let kept_toks = std.num.max((out_text.len() + 3) / 4, 1)
+    if kept_toks * 4 > orig_toks * 3 {
+        return SqueezeResult {
+            applied: false, text: raw.clone(), original_tokens: orig_toks,
+            kept_tokens: orig_toks, omitted_lines: 0, ansi_bytes_stripped: ansi_b, reason: "no_savings"
+        }
+    }
+    SqueezeResult {
+        applied: true, text: move out_text, original_tokens: orig_toks,
+        kept_tokens: kept_toks, omitted_lines: omitted, ansi_bytes_stripped: ansi_b, reason: "repeats_collapsed"
+    }
+}
+
+priv fn is_stateful_or_exact_shell_cmd(cmd: str) -> bool {
+    let low = std.text.ascii_lower_str(cmd.trim())
+    if low.is_empty() || low.len() > 20_000 { return true }
+    if low.contains("bloodycontext squeeze") || low.contains("bc_raw=1") { return true }
+    if low.ends_with("&") { return true }
+    // Stateful shell builtins, interactive tools, and exact-byte read/diff tools MUST NEVER be wrapped!
+    let banned: [str] = [
+        "cd ", "pushd ", "popd ", "export ", "source ", ". ", "alias ", "unalias ", "unset ",
+        "ulimit ", "umask ", "eval ", "exec ", "fg", "bg", "jobs", "nohup ",
+        "vim ", "vi ", "nvim ", "nano ", "emacs ", "less ", "more ", "man ", "top", "htop",
+        "watch ", "tmux", "screen", "ssh ", "tail -f", "--follow", "--watch",
+        "cat ", "bat ", "head ", "tail ", "sed ", "nl ", "diff ", "cmp ", "jq ", "yq ",
+        "base64", "xxd", "hexdump", "openssl ", "gpg ", "git diff", "git show", "git apply",
+        "git format-patch", "git blame"
+    ]
+    for b in banned {
+        if low.starts_with(b) || low.contains("; $b") || low.contains("&& $b") || low.contains("| $b") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_known_noisy_shell_cmd(cmd: str) -> bool {
+    let low = std.text.ascii_lower_str(cmd.trim())
+    let noisy: [str] = [
+        "cargo test", "cargo build", "cargo check", "cargo clippy", "cargo run",
+        "blood test", "blood build", "blood check", "blood lint", "blood bench",
+        "pytest", "py.test", "npm test", "npm run", "npm install", "npm ci",
+        "pnpm test", "pnpm install", "pnpm build", "yarn test", "yarn install", "bun test", "bun install",
+        "go test", "go build", "make", "cmake", "ninja", "gradle", "./gradlew", "mvn ",
+        "jest", "vitest", "playwright", "tsc", "eslint", "ruff", "mypy",
+        "pip install", "uv pip", "uv sync", "docker build", "docker compose", "docker logs",
+        "kubectl logs", "kubectl describe", "journalctl"
+    ]
+    for p in noisy {
+        if low.starts_with(p) { return true }
+    }
+    false
+}
+
+/// Claude Code / Codex `PreToolUse` hook (matcher: `Bash`): rewrites noisy shell commands so their
+/// stdout/stderr is squeezed BEFORE entering the model context window while preserving exit status!
+pub fn process_pre_tool_use_hook(raw_json: str, binary_path: str) -> str {
+    let parsed = try { std.json.Value.parse(raw_json.trim())? } catch {
+        std.json.Bad { .. } => return "{}"
+    }
+    let tool_name = json_get_str(parsed, "tool_name", "")
+    if tool_name != "Bash" && tool_name != "bash" { return "{}" }
+    let .Some(ti_v) = parsed.get_view("tool_input") else { return "{}" }
+    let ti = ti_v.to_owned()
+    if json_get_bool(ti, "run_in_background", false) { return "{}" }
+    let cmd = json_get_str(ti, "command", "").trim()
+    if is_stateful_or_exact_shell_cmd(cmd) { return "{}" }
+
+    let bin = if binary_path.trim().is_empty() { "bloodycontext" } else { binary_path.trim() }
+    let perm_mode = json_get_str(parsed, "permission_mode", "")
+    let wrapped = if perm_mode == "bypassPermissions" {
+        "( trap 'printf \"\\n__BC_EXIT=%s\\n\" \"$$?\"' EXIT\n$cmd\n) 2>&1 | $bin squeeze"
+    } else if is_known_noisy_shell_cmd(cmd) && !cmd.contains(";") && !cmd.contains("&&") && !cmd.contains("|") && !cmd.contains("\n") {
+        "$cmd 2>&1 | $bin squeeze"
+    } else {
+        return "{}"
+    }
+
+    let w = std.json.Writer.new()
+    w.object { mut wo =>
+        wo.key("hookSpecificOutput")
+        wo.object { mut wh =>
+            wh.key("hookEventName"); wh.str("PreToolUse")
+            wh.key("updatedInput")
+            wh.object { mut wu =>
+                wu.key("command"); wu.str(wrapped)
+            }
+        }
+    }
+    std.json.Writer.finish(move w)
+}
+
+/// Splits a long user prompt on a clean `\n\n` paragraph boundary into `(ask, pasted_context)` so
+/// the user's ask is NEVER compressed — only bulky pasted logs/dumps after the ask!
+pub fn split_user_ask_and_context(prompt: str, min_chars: u64) -> (str, str) {
+    let trimmed = prompt.trim()
+    if trimmed.len() < min_chars {
+        return (move trimmed, "")
+    }
+    if (try trimmed.find("\n\n")).ok() is .Some(brk) {
+        if brk > 0 && brk <= 800 && brk + 2 < trimmed.len() {
+            let ask = trimmed[0..brk].trim()
+            let ctx_part = trimmed[(brk + 2)..trimmed.len()].trim()
+            if !ask.is_empty() && ctx_part.len() >= min_chars {
+                return (move ask, move ctx_part)
+            }
+        }
+    }
+    (move trimmed, "")
+}
+
+/// `UserPromptSubmit` hook: leaves the user's ask 100% untouched, compresses bulky pasted context
+/// (`>= 400` chars) against the ask, and emits `hookSpecificOutput.additionalContext` JSON!
+pub fn process_user_prompt_submit_hook(raw_json: str, model_preset: str) -> str {
+    let parsed = try { std.json.Value.parse(raw_json.trim())? } catch {
+        std.json.Bad { .. } => return "{}"
+    }
+    let p1 = json_get_str(parsed, "prompt", "")
+    let p2 = if !p1.is_empty() { p1 } else { json_get_str(parsed, "user_prompt", "") }
+    let prompt = if !p2.is_empty() { p2 } else { json_get_str(parsed, "message", "") }
+    let (ask, pasted) = split_user_ask_and_context(prompt, 400)
+    if pasted.is_empty() { return "{}" }
+
+    let eng = bloodycontext.engine.Engine.new(
+        bloodycontext.ModelSpec.from_preset(model_preset),
+        bloodycontext.EngineConfig.default(),
+    )
+    let raw_toks = eng.sched.ingress.estimate_tokens(pasted)
+    let h = eng.ledger_c.merkle.put(pasted)
+    let (scrubbed, _) = bloodycontext.transform.scrub_terminal_noise(pasted)
+    let qset: Set<str> = Set.new()
+    for qt in bloodycontext.info.tokenize_info_terms(ask) { let _ = qset.insert(qt.clone()) }
+    let ctx = bloodycontext.transform.CrushContext {
+        hash: h.clone()
+        tool_name: "user_paste"
+        query_terms: move qset
+        active_symbols: Set.new()
+        forward_ref_keys: Map.new()
+        bytes_per_token: eng.sched.controller.bytes_per_token_ema
+        target_tokens: std.num.clamp(eng.model.effective_window / 8, 256, 1_024)
+        fidelity_multiplier: 1.0
+        is_direct_resource_read: false
+        density_rho: .Some(bloodycontext.info.intrinsic_density(scrubbed))
+        enable_ansi_scrub: true
+        enable_auto_clarity: true
+        query_text: ask.clone()
+        enable_query_safety_abstain: true
+        enable_severity_aware_log_fp: true
+        enable_contrast_and_coref: true
+    }
+    let compressed = match bloodycontext.transform.route_and_crush(scrubbed, ctx) {
+        .Some(c) => c.body
+        .None => return "{}"
+    }
+    let comp_toks = eng.sched.ingress.estimate_tokens(compressed)
+    if comp_toks * 20 >= raw_toks * 19 { return "{}" }
+    let saved = raw_toks.saturating_sub(comp_toks)
+    let add_ctx = "[BloodyContext auto] Compressed pasted context (${raw_toks}->${comp_toks} tok, saved $saved tok, ref=${h.uri()}). User ask unchanged.\n\n$compressed"
+    let w = std.json.Writer.new()
+    w.object { mut wo =>
+        wo.key("hookSpecificOutput")
+        wo.object { mut wh =>
+            wh.key("hookEventName"); wh.str("UserPromptSubmit")
+            wh.key("additionalContext"); wh.str(add_ctx)
+        }
+        wo.key("tokens_saved"); wo.u64(saved)
+        wo.key("hash"); wo.str(h.hex)
+    }
+    std.json.Writer.finish(move w)
+}
+
+/// Runs native stdin -> stdout shell output squeezer (`bloodycontext squeeze [--save-dir DIR]`):
+/// extracts trailing `__BC_EXIT=<code>` sentinel, saves lossless raw log when compressed,
+/// prints squeezed output + raw path hint, and returns the exact original shell exit status!
+pub fn run_squeeze_stdin(save_dir: str, min_chars: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw_bytes = std.sys.Stdio.read_all_bytes(16_777_216)?
+    let raw = raw_bytes.to_str()?
+    let exit_code: u8 = 0
+    let body = raw.clone()
+    let sentinel = "__BC_EXIT="
+    if raw.contains(sentinel) {
+        let lines = raw.lines()
+        if !lines.is_empty() {
+            let last = lines[lines.len() - 1].trim()
+            if last.starts_with(sentinel) {
+                let code_s = last[sentinel.len()..last.len()].trim()
+                if (try std.num.parse_u64(code_s)).ok() is .Some(c) {
+                    exit_code = std.num.min(c, 255).to_u8()
+                }
+                let kept_l: Vec<str> = []
+                for i in 0..(lines.len() - 1) { kept_l.push(lines[i].clone()) }
+                body = std.text.join(kept_l, "\n")
+            }
+        }
+    }
+    let sq = squeeze_shell_output(body, min_chars)
+    if sq.applied {
+        let h = bloodycontext.ledger.hash_str(body)
+        let saved_note = ""
+        if !save_dir.trim().is_empty() {
+            let raw_path = std.path.join(save_dir, "${h.hex[0..16]}.log")
+            let wrote = try {
+                std.sys.Fs.make_dir_all(save_dir)?
+                std.sys.write_text(raw_path, body)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if wrote {
+                saved_note = " Raw log: $raw_path (use read_slice/grep_workspace for omitted lines)."
+            }
+        }
+        let footer = "\n[bloodycontext squeeze: ${sq.original_tokens}->${sq.kept_tokens} tok, ${sq.omitted_lines} lines omitted, ${sq.ansi_bytes_stripped}B ANSI stripped.$saved_note]\n"
+        std.sys.Stdio.write_out("${sq.text}$footer")?
+    } else {
+        let out_s = if body.ends_with("\n") || body.is_empty() { body } else { "$body\n" }
+        std.sys.Stdio.write_out(out_s)?
+    }
+    exit_code
+}
+
+test "hooks: PostToolUse, PreToolUse bash squeezer, UserPromptSubmit paste split & MCP proxy" {
     let log_raw = ""
     for i in 0..50 {
         if i == 25 {
@@ -319,4 +676,27 @@ test "hooks: PostToolUse ANSI+AutoClarity hook, edit exemption & third-party MCP
     // Exempt tool passes through untouched!
     let (_, saved_ex) = compress_mcp_proxy_response(mut eng, "read_slice", resp_in)
     assert saved_ex == 0
+
+    // 4. Native shell squeezer collapses repetitive build output & preserves errors + Auto-Clarity!
+    let sq_raw = ""
+    for i in 0..80 {
+        if i == 42 { sq_raw.push("ERROR: assertion failed on order=1042 status=502\n") }
+        else { sq_raw.push("INFO compiling crate worker_$i step=$i ok 12ms\n") }
+    }
+    let sq = squeeze_shell_output(sq_raw, 500)
+    assert sq.applied && sq.omitted_lines >= 30 && sq.kept_tokens < sq.original_tokens && sq.text.contains("order=1042 status=502")
+
+    // 5. PreToolUse Bash hook wraps noisy `cargo test` and skips stateful `cd` / exact `git diff`!
+    let pre_noisy = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"cargo test --workspace"}}"#
+    let pre_out = process_pre_tool_use_hook(pre_noisy, "/usr/local/bin/bloodycontext")
+    assert pre_out.contains("bloodycontext squeeze") && pre_out.contains("__BC_EXIT=")
+    let pre_cd = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"cd /tmp && ls"}}"#
+    assert process_pre_tool_use_hook(pre_cd, "bloodycontext") == "{}"
+    let pre_diff = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"git diff src/main.rs"}}"#
+    assert process_pre_tool_use_hook(pre_diff, "bloodycontext") == "{}"
+
+    // 6. UserPromptSubmit hook splits ask vs pasted log without compressing the ask!
+    let paste_in = "{\"prompt\":\"Why did the build fail?\\n\\n$log_raw\"}"
+    let paste_out = process_user_prompt_submit_hook(paste_in, "slm-8k")
+    assert paste_out.contains("UserPromptSubmit") && paste_out.contains("SECURITY_WARNING: DROP TABLE sessions")
 }

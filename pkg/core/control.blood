@@ -355,7 +355,271 @@ pub fn ToolTelemetryMatrix.forward_ref_map(m: ToolTelemetryMatrix, tool_name: st
     out
 }
 
-test "control: EXP3-IX delayed fault rank archive (Bug #2), DtACI, LoopGuard is_error, TOIN forward_ref_keys" {
+// ============================================================================
+// 4. Harness-Stripping Task Difficulty Classifier & Adaptive Fidelity (SuperCompress v8)
+// ============================================================================
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TaskTier {
+    Simple
+    Medium
+    Complex
+    Reasoning
+}
+
+pub fn TaskTier.rank(t: TaskTier) -> u64 {
+    match t {
+        .Simple => 0
+        .Medium => 1
+        .Complex => 2
+        .Reasoning => 3
+    }
+}
+
+pub fn TaskTier.from_rank(r: u64) -> TaskTier {
+    match r {
+        0 => .Simple
+        1 => .Medium
+        2 => .Complex
+        _ => .Reasoning
+    }
+}
+
+pub fn TaskTier.fidelity_scale(t: TaskTier) -> f64 {
+    match t {
+        .Simple => 0.82
+        .Medium => 0.92
+        .Complex => 1.00
+        .Reasoning => 1.15
+    }
+}
+
+@derive(Show, std.Json)
+pub struct TaskClassification {
+    pub tier: TaskTier
+    pub category: str
+    pub difficulty_prob: f64
+    pub stripped_harness_bytes: u64
+    pub inherited_continuation: bool
+    pub recommended_fidelity: f64
+    pub effective_query: str
+}
+
+priv fn is_harness_tag_name(name: str) -> bool {
+    name == "system-reminder" || name == "environment_context" || name == "environment_details"
+        || name == "user_instructions" || name == "instructions" || name == "context"
+        || name == "ide_selection" || name == "ide_opened_file" || name == "ide_diagnostics"
+        || name == "command-name" || name == "command-message" || name == "command-args"
+        || name == "local-command-stdout" || name == "local-command-stderr"
+        || name == "local-command-caveat" || name == "user-prompt-submit-hook"
+        || name == "attachments" || name == "attachment" || name == "file_contents"
+        || name == "rules" || name == "memory" || name == "claude_background_info"
+        || name == "additional_metadata" || name == "custom_instructions"
+}
+
+/// Single-pass `O(N)` harness-tag stripper: removes `<system-reminder>`, `<environment_context>`,
+/// `<ide_selection>`, `<user_instructions>`, etc. so harness boilerplate NEVER inflates task difficulty
+/// or pollutes query terms! Returns `(clean_human_ask, stripped_bytes)`.
+pub fn strip_harness_tags(raw: str) -> (str, u64) {
+    if !raw.contains("<") {
+        return (raw.trim(), 0)
+    }
+    let low_all = std.text.ascii_lower_str(raw)
+    let bytes: [u8] = raw
+    let n = bytes.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if bytes[i] == '<' && i + 2 < n && bytes[i + 1] != '/' {
+            // Read lowercase tag name up to space, `>`, or max 32 chars.
+            let j = i + 1
+            while j < n && j < i + 36 && bytes[j] != '>' && bytes[j] != ' ' && bytes[j] != '\t' && bytes[j] != '\n' {
+                j += 1
+            }
+            let tag_name = low_all[(i + 1)..j].clone()
+            if is_harness_tag_name(tag_name) {
+                // Advance to end of opening tag `>`
+                let open_end = j
+                while open_end < n && bytes[open_end] != '>' { open_end += 1 }
+                if open_end < n { open_end += 1 }
+                // Find matching closing `</tag_name>` (case-insensitive) or consume to EOF if truncated!
+                let close_pat = "</$tag_name>"
+                if (try low_all.find_from(close_pat, open_end)).ok() is .Some(pos) {
+                    i = pos + close_pat.len()
+                } else {
+                    i = n
+                }
+                out.push_byte(' ')
+                continue
+            }
+        }
+        out.push_byte(bytes[i])
+        i += 1
+    }
+    let clean = (out.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(out.view_of()) }).trim()
+    let stripped = raw.len().saturating_sub(clean.len())
+    (move clean, stripped)
+}
+
+/// True when the human turn is a bare continuation (`"keep going"`, `"yes"`, `"ok"`, `"proceed"`, `"continue"`).
+pub fn is_bare_continuation(text: str) -> bool {
+    let low = std.text.ascii_lower_str(text.trim()).replace(".", "").replace("!", "").replace(",", "").trim()
+    if low.is_empty() || low.len() > 36 { return false }
+    low == "keep going" || low == "continue" || low == "go on" || low == "yes" || low == "ok"
+        || low == "okay" || low == "proceed" || low == "next" || low == "do it" || low == "retry"
+        || low == "try again" || low == "resume" || low == "finish it" || low == "lgtm"
+        || low == "yes go on" || low == "ok go on" || low == "go ahead" || low == "sure"
+        || low == "carry on" || low == "keep working"
+}
+
+/// Zero-GPU hashed FNV-1a unigram/bigram + dense shape logistic difficulty score in `[0.0, 1.0]`.
+priv fn lexical_difficulty_prob(low: str) -> f64 {
+    let n = low.len()
+    if n == 0 { return 0.10 }
+    let bytes: [u8] = low
+    let digits: u64 = 0
+    let code_chars: u64 = 0
+    let newlines: u64 = 0
+    let has_q = false
+    for i in 0..n {
+        let b = bytes[i]
+        if bloodycontext.is_ascii_digit(b) { digits += 1 }
+        else if b == '{' || b == '}' || b == '(' || b == ')' || b == ';' || b == '[' || b == ']' { code_chars += 1 }
+        else if b == '\n' { newlines += 1 }
+        else if b == '?' { has_q = true }
+    }
+    let nf = n.to_f64()
+    let z: f64 = -1.15
+        + 0.42 * (std.f64.ln(1.0 + nf) / 6.0)
+        + 0.90 * (code_chars.to_f64() / nf)
+        + 0.50 * (digits.to_f64() / nf)
+        + 0.25 * (std.f64.ln(1.0 + newlines.to_f64()) / 4.0)
+        + (if has_q { 0.12 } else { 0.0 })
+    // Weighted high-complexity domain hash signals (zero allocations, exact lexical matching).
+    if low.contains("race condition") || low.contains("deadlock") || low.contains("memory leak") || low.contains("heisenbug") { z += 1.45 }
+    if low.contains("security") || low.contains("vulnerab") || low.contains("auth bypass") || low.contains("sql injection") || low.contains("privilege escalation") { z += 1.40 }
+    if low.contains("root cause") || low.contains("root-cause") || low.contains("debug") || low.contains("regression") || low.contains("intermittent") || low.contains("flaky") { z += 1.15 }
+    if low.contains("architect") || low.contains("system design") || low.contains("migrat") || low.contains("distributed") || low.contains("consensus") || low.contains("compiler") { z += 1.10 }
+    if low.contains("refactor") || low.contains("implement") || low.contains("integration test") || low.contains("endpoint") { z += 0.55 }
+    if low.contains("rename") || low.contains("typo") || low.contains("docstring") || low.contains("commit message") || low.contains("format") { z -= 0.75 }
+    let clamped = std.f64.clamp(z, -20.0, 20.0)
+    1.0 / (1.0 + std.f64.exp(-clamped))
+}
+
+pub struct TaskDifficultyClassifier {
+    pub last_substantive_task: str
+    pub last_tier: TaskTier
+    pub last_category: str
+    pub consecutive_tool_failures: u64
+    pub total_stripped_harness_bytes: u64
+}
+
+pub fn TaskDifficultyClassifier.new() -> TaskDifficultyClassifier {
+    TaskDifficultyClassifier {
+        last_substantive_task: ""
+        last_tier: .Complex
+        last_category: "default"
+        consecutive_tool_failures: 0
+        total_stripped_harness_bytes: 0
+    }
+}
+
+pub fn TaskDifficultyClassifier.observe_tool_outcome(mut c: TaskDifficultyClassifier, is_error: bool) {
+    if is_error {
+        c.consecutive_tool_failures += 1
+        if c.consecutive_tool_failures >= 2 {
+            let next_r = std.num.min(c.last_tier.rank() + 1, 3)
+            c.last_tier = TaskTier.from_rank(next_r)
+        }
+    } else {
+        c.consecutive_tool_failures = 0
+    }
+}
+
+/// Strips harness tags, inherits prior task tier & query across bare continuations (`"keep going"`),
+/// and grades the substantive ask into Tier 0..3 with adaptive fidelity scaling!
+pub fn TaskDifficultyClassifier.classify_user_turn(
+    mut c: TaskDifficultyClassifier,
+    raw_user_text: str,
+) -> TaskClassification {
+    let (clean, stripped) = strip_harness_tags(raw_user_text)
+    c.total_stripped_harness_bytes += stripped
+
+    if is_bare_continuation(clean) && !c.last_substantive_task.is_empty() {
+        let tier = if c.consecutive_tool_failures >= 2 {
+            TaskTier.from_rank(std.num.min(c.last_tier.rank() + 1, 3))
+        } else {
+            c.last_tier
+        }
+        return TaskClassification {
+            tier
+            category: c.last_category.clone()
+            difficulty_prob: lexical_difficulty_prob(std.text.ascii_lower_str(c.last_substantive_task))
+            stripped_harness_bytes: stripped
+            inherited_continuation: true
+            recommended_fidelity: tier.fidelity_scale()
+            effective_query: c.last_substantive_task.clone()
+        }
+    }
+
+    let low = std.text.ascii_lower_str(clean)
+    let prob = lexical_difficulty_prob(low)
+    let (rank, cat): (u64, str) = if low.contains("security") || low.contains("vulnerab")
+        || low.contains("exploit") || low.contains("auth bypass") || low.contains("sql injection")
+        || low.contains("privilege escalation") || low.contains("threat model") {
+        (3, "security")
+    } else if low.contains("debug") || low.contains("root cause") || low.contains("root-cause")
+        || low.contains("race condition") || low.contains("deadlock") || low.contains("memory leak")
+        || low.contains("segfault") || low.contains("regression") || low.contains("intermittent")
+        || low.contains("investigate") || low.contains("diagnos") {
+        (3, "debug")
+    } else if low.contains("architect") || low.contains("system design") || low.contains("migrat")
+        || low.contains("distributed") || low.contains("consensus") || low.contains("review the diff")
+        || low.contains("code review") || low.contains("audit") || low.contains("prove") || low.contains("compiler") {
+        (3, "reasoning")
+    } else if low.contains("implement") || low.contains("refactor") || low.contains("write test")
+        || low.contains("add test") || low.contains("fix") || low.contains("endpoint")
+        || low.contains("feature") || low.contains("configure") || low.contains("docker") {
+        (2, "engineering")
+    } else if low.contains("rename") || low.contains("typo") || low.contains("readme")
+        || low.contains("docstring") || low.contains("commit message") || low.contains("format")
+        || low.contains("lint") || low.contains("summarize") || low.contains("changelog") {
+        (1, "quick_edit")
+    } else if clean.len() < 32 && (low.starts_with("hi") || low.starts_with("hello") || low.starts_with("hey") || low.starts_with("thanks")) {
+        (0, "greeting")
+    } else if prob >= 0.65 {
+        (3, "learned_hard")
+    } else if prob >= 0.35 || clean.len() >= 120 {
+        (2, "engineering")
+    } else {
+        (1, "question")
+    }
+
+    // Scope escalation (multi-file / codebase / production risk).
+    let scope_bump = low.contains("entire codebase") || low.contains("whole repo") || low.contains("production")
+        || low.contains("outage") || low.contains("data loss") || low.contains("across all")
+    let final_r = if scope_bump && rank >= 1 { std.num.min(rank + 1, 3) } else { rank }
+    let escalated_r = if c.consecutive_tool_failures >= 2 { std.num.min(final_r + 1, 3) } else { final_r }
+    let tier = TaskTier.from_rank(escalated_r)
+
+    if !clean.is_empty() {
+        c.last_substantive_task = clean.clone()
+    }
+    c.last_tier = tier
+    c.last_category = cat.clone()
+
+    TaskClassification {
+        tier
+        category: move cat
+        difficulty_prob: prob
+        stripped_harness_bytes: stripped
+        inherited_continuation: false
+        recommended_fidelity: tier.fidelity_scale()
+        effective_query: move clean
+    }
+}
+
+test "control: EXP3-IX delayed fault rank archive (Bug #2), DtACI, LoopGuard is_error, TOIN, TaskDifficultyClassifier" {
     let ctrl = OnlineController.new()
     ctrl.record_evictions([
         bloodycontext.optimizer.EvictedRankEntry {
@@ -381,4 +645,14 @@ test "control: EXP3-IX delayed fault rank archive (Bug #2), DtACI, LoopGuard is_
     tm.observe_downstream_text("Investigating the latency_ms spike on trace_id 991")
     let fmap = tm.forward_ref_map("query_metrics")
     assert (fmap.lookup("latency_ms") ?? 0) == 1 && (fmap.lookup("trace_id") ?? 0) == 1
+
+    // TaskDifficultyClassifier: strips <system-reminder>, classifies Tier 3 debug/security, inherits "keep going"!
+    let tc = TaskDifficultyClassifier.new()
+    let bloated = "<system-reminder>Always use tools cleanly and follow style rules.</system-reminder>\nDebug the race condition and auth bypass in src/session.rs"
+    let c1 = tc.classify_user_turn(bloated)
+    assert c1.tier == .Reasoning && c1.stripped_harness_bytes > 40 && !c1.effective_query.contains("system-reminder") && c1.recommended_fidelity >= 1.15
+    let c2 = tc.classify_user_turn("keep going")
+    assert c2.inherited_continuation && c2.tier == .Reasoning && c2.effective_query.contains("race condition")
+    let c3 = tc.classify_user_turn("Rename the typo in README.md")
+    assert c3.tier == .Medium && c3.recommended_fidelity < 1.0
 }

@@ -56,6 +56,7 @@ pub struct ScheduleCoordinator {
     pub controller: bloodycontext.control.OnlineController
     pub loop_guard: bloodycontext.control.LoopGuard
     pub telemetry: bloodycontext.control.ToolTelemetryMatrix
+    pub task_classifier: bloodycontext.control.TaskDifficultyClassifier
     pub tito: bloodycontext.adapters.TitoWireCache
     pub aligner: bloodycontext.adapters.PrefixCacheAligner
 }
@@ -205,6 +206,7 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
             controller: bloodycontext.control.OnlineController.new()
             loop_guard: bloodycontext.control.LoopGuard.new()
             telemetry: bloodycontext.control.ToolTelemetryMatrix.new()
+            task_classifier: bloodycontext.control.TaskDifficultyClassifier.new()
             tito: bloodycontext.adapters.TitoWireCache.new()
             aligner: bloodycontext.adapters.PrefixCacheAligner.new()
         }
@@ -737,8 +739,26 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         }
         .UserMessage { text, constraints, pin } => {
             e.user_turn_epoch += 1
-            let clean = bloodycontext.sanitize_utf8(text)
-            e.last_query_hint = clean.clone()
+            let clean_raw = bloodycontext.sanitize_utf8(text)
+            let clean = if e.config.flags.opt.task_tier_adaptive_fidelity {
+                let tc = e.sched.task_classifier.classify_user_turn(clean_raw)
+                if !tc.effective_query.is_empty() {
+                    e.last_query_hint = tc.effective_query.clone()
+                } else {
+                    e.last_query_hint = clean_raw.clone()
+                }
+                // Strip only known XML harness wrappers (`<system-reminder>`, `<environment_context>`, etc.)
+                // while preserving 100% of human-written text verbatim and archiving raw in MerkleStore!
+                if tc.stripped_harness_bytes >= 64 && !tc.inherited_continuation && !tc.effective_query.is_empty() {
+                    let _ = e.ledger_c.merkle.put(clean_raw)
+                    tc.effective_query
+                } else {
+                    clean_raw
+                }
+            } else {
+                e.last_query_hint = clean_raw.clone()
+                clean_raw
+            }
             e.sched.telemetry.observe_downstream_text(clean)
             track_active_paths(mut e, clean)
             if e.analysis.phase_detector.observe_text(clean) {
@@ -883,6 +903,9 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             let args_h = e.ledger_c.merkle.put(canon_args)
             let args_toks = e.sched.ingress.estimate_tokens(canon_args)
             mut_loop = e.sched.loop_guard.observe_action(tool_name, canon_args, is_error, turn)
+            if e.config.flags.opt.task_tier_adaptive_fidelity {
+                e.sched.task_classifier.observe_tool_outcome(is_error)
+            }
             track_active_paths(mut e, canon_args)
             track_active_paths(mut e, raw_output)
 
@@ -912,6 +935,15 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             } else {
                 e.config.flags.storage
             }
+            let eff_fidelity = if e.config.flags.opt.task_tier_adaptive_fidelity {
+                std.f64.clamp(
+                    e.sched.controller.compaction_fidelity * e.sched.task_classifier.last_tier.fidelity_scale(),
+                    0.65,
+                    1.65,
+                )
+            } else {
+                e.sched.controller.compaction_fidelity
+            }
             let ing = e.sched.ingress.evaluate(
                 bloodycontext.IngressRequest {
                     hash: raw_h.clone()
@@ -927,10 +959,11 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     meter_prefix_floor_guard: e.config.flags.cache.meter_prefix_floor_guard
                     is_direct_resource_read: is_direct_read
                     flags: st_flags
+                    query_text: e.last_query_hint.clone()
                     query_terms: move qterms
                     active_symbols: Set.new()
                     forward_ref_keys: move fwd_keys
-                    fidelity_multiplier: e.sched.controller.compaction_fidelity
+                    fidelity_multiplier: eff_fidelity
                 }
             )
             mut_crushed = ing.outcome.is_crushed()
@@ -2705,6 +2738,12 @@ pub fn Engine.execute_tool(
                 fidelity_multiplier: e.sched.controller.compaction_fidelity
                 is_direct_resource_read: false
                 density_rho: .Some(bloodycontext.info.intrinsic_density(payload))
+                enable_ansi_scrub: e.config.flags.storage.ansi_terminal_scrub
+                enable_auto_clarity: e.config.flags.storage.auto_clarity_safety
+                query_text: query_hint.clone()
+                enable_query_safety_abstain: e.config.flags.storage.query_safety_abstain
+                enable_severity_aware_log_fp: e.config.flags.storage.severity_aware_log_fp
+                enable_contrast_and_coref: e.config.flags.storage.contrast_and_coref_extract
             }
             let out_body = match bloodycontext.transform.route_and_crush(payload, ctx) {
                 .Some(c) => c.body

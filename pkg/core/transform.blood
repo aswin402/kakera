@@ -18,6 +18,10 @@ pub struct CrushContext {
     pub density_rho: Option<f64>
     pub enable_ansi_scrub: bool = true
     pub enable_auto_clarity: bool = true
+    pub query_text: str = ""
+    pub enable_query_safety_abstain: bool = false
+    pub enable_severity_aware_log_fp: bool = false
+    pub enable_contrast_and_coref: bool = false
 }
 
 /// Zero-alloc fast-path VT100/ANSI escape & `\r` progress-bar scrubber (`JayPokale/Chisle` inspiration).
@@ -114,6 +118,389 @@ pub fn has_auto_clarity_signal(raw: str) -> bool {
         }
     }
     false
+}
+
+// ============================================================================
+// SuperCompress-Inspired Query Safety Abstention, Cross-Ref Lock, Contrast & Coref (v8)
+// ============================================================================
+
+/// Returns `true` when the user explicitly requests verbatim / byte-for-byte preservation.
+pub fn requests_exact_preservation(query: str) -> bool {
+    let low = std.text.ascii_lower_str(query.trim())
+    if low.is_empty() { return false }
+    low.contains("verbatim") || low.contains("byte-for-byte") || low.contains("byte for byte")
+        || low.contains("word-for-word") || low.contains("do not remove") || low.contains("do not drop")
+        || low.contains("do not omit") || low.contains("do not compress") || low.contains("preserve every")
+        || low.contains("keep every line") || low.contains("keep all lines") || low.contains("preserve all lines")
+}
+
+/// Returns `true` when the query asks for a global aggregation (count/sum/avg/rank across ALL rows),
+/// where dropping peer records would silently corrupt the answer!
+pub fn requires_global_evidence_query(query: str) -> bool {
+    let low = std.text.ascii_lower_str(query.trim())
+    if low.is_empty() { return false }
+    if low.contains("on order") || low.contains("on invoice") || low.contains("seat count") || low.contains("line count") {
+        return false
+    }
+    low.contains("count all") || low.contains("count every") || low.contains("count the rows")
+        || low.contains("count the records") || low.contains("total across") || low.contains("total of all")
+        || low.contains("sum of all") || low.contains("grand total") || low.contains("sum across")
+        || low.contains("across all rows") || low.contains("across all records") || low.contains("every record")
+        || low.contains("every row") || low.contains("average ") || low.contains("median ")
+        || low.contains("distribution") || low.contains("compare all") || low.contains("rank all")
+        || low.contains("percentile") || low.contains("top 3 ") || low.contains("top 5 ")
+        || low.contains("top 10 ") || low.contains("bottom 5 ") || low.contains("how many rows")
+        || low.contains("how many records")
+}
+
+priv fn is_anchor_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || bloodycontext.is_ascii_digit(b) || b == '_' || b == '-'
+}
+
+/// Detects structural cross-reference dependencies that break if partially pruned:
+///   1. JSON `$ref` / `pointer` / `indices` / `references` keys (when `kind == .Json`)
+///   2. YAML live `&anchor` + `*anchor` alias pair (when `kind == .Config`)
+///   3. Markdown live `[^footnote]:` definition + `[^footnote]` reference (when `kind == .PlainText`)
+pub fn has_cross_reference_dependency_for(raw: str, kind: bloodycontext.ContentKind) -> bool {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return false }
+    if kind == .Json {
+        return trimmed.contains("\"$$ref\"") || trimmed.contains("\"pointer\"")
+            || trimmed.contains("\"indices\"") || trimmed.contains("\"references\"")
+    }
+    if kind == .Config {
+        let yaml_anchors: Set<str> = Set.new()
+        let lines = raw.lines()
+        for ln in lines {
+            let t = ln.trim()
+            if !t.contains("&") { continue }
+            let bytes: [u8] = t
+            let n = bytes.len()
+            for i in 0..n {
+                if bytes[i] == '&' && (i == 0 || bytes[i - 1] == ' ' || bytes[i - 1] == '-') {
+                    let j = i + 1
+                    while j < n && is_anchor_ident_byte(bytes[j]) { j += 1 }
+                    if j > i + 1 {
+                        let _ = yaml_anchors.insert(t[(i + 1)..j].clone())
+                    }
+                }
+            }
+        }
+        if !yaml_anchors.is_empty() {
+            for ln in lines {
+                let t = ln.trim()
+                if !t.contains("*") { continue }
+                let bytes: [u8] = t
+                let n = bytes.len()
+                for i in 0..n {
+                    if bytes[i] == '*' && (i == 0 || bytes[i - 1] == ' ' || bytes[i - 1] == '[' || bytes[i - 1] == ',') {
+                        let j = i + 1
+                        while j < n && is_anchor_ident_byte(bytes[j]) { j += 1 }
+                        if j > i + 1 && yaml_anchors.contains(t[(i + 1)..j]) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+    if kind == .PlainText {
+        if !raw.contains("[^") { return false }
+        let md_footnotes: Set<str> = Set.new()
+        let lines = raw.lines()
+        for ln in lines {
+            let t = ln.trim()
+            if t.starts_with("[^") {
+                if (try t.find("]:")).ok() is .Some(end_f) {
+                    if end_f > 2 { let _ = md_footnotes.insert(t[2..end_f].clone()) }
+                }
+            }
+        }
+        if !md_footnotes.is_empty() {
+            for ln in lines {
+                let t = ln.trim()
+                if t.starts_with("[^") && t.contains("]:") { continue }
+                for fn_id in md_footnotes.items_view() {
+                    if t.contains("[^$fn_id]") { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Content-kind-inferred convenience wrapper for `has_cross_reference_dependency_for`.
+pub fn has_cross_reference_dependency(raw: str) -> bool {
+    let k = classify_content(raw, "")
+    has_cross_reference_dependency_for(raw, k)
+}
+
+/// Detects grep / search-hit navigation menus (`path/file.ext:123:...` or `Line 123:...`)
+/// where every hit is a candidate the agent may navigate to next.
+pub fn is_search_hit_menu(lines: [str]) -> bool {
+    let body: u64 = 0
+    let hits: u64 = 0
+    for ln in lines {
+        let t = ln.trim()
+        if t.is_empty() { continue }
+        body += 1
+        let is_hit = if t.starts_with("Line ") && t.contains(":") {
+            true
+        } else if (try t.find(":")).ok() is .Some(c1) {
+            if c1 >= 3 && c1 + 1 < t.len() && bloodycontext.is_ascii_digit(t.byte(c1 + 1)) {
+                let prefix = t[0..c1]
+                prefix.contains(".") && !prefix.contains(" ")
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+        if is_hit { hits += 1 }
+    }
+    body >= 5 && hits <= 250 && hits * 5 >= body * 3
+}
+
+/// Extracts negated contrast terms from queries like `"non-MIT"`, `"not Apache"`, `"except staging"`.
+pub fn extract_negated_terms(query: str) -> Vec<str> {
+    let low = std.text.ascii_lower_str(query.trim())
+    let out: Vec<str> = []
+    if low.is_empty() { return out }
+    let raw_toks = low.split(" ")
+    let toks: Vec<str> = []
+    for rt in raw_toks {
+        let clean = rt.trim().replace(",", "").replace(".", "").replace("?", "").replace("!", "").replace(":", "").replace(";", "").replace("\"", "").replace("'", "")
+        if !clean.is_empty() { toks.push(move clean) }
+    }
+    for i in 0..toks.len() {
+        let t = toks[i]
+        if t.starts_with("non-") && t.len() >= 6 {
+            let base = t[4..t.len()].clone()
+            if !out.contains(base) { out.push(move base) }
+        } else if (t == "not" || t == "except" || t == "excluding" || t == "without" || t == "besides") && i + 1 < toks.len() {
+            let nxt = toks[i + 1]
+            if nxt.len() >= 2 && nxt != "a" && nxt != "an" && nxt != "the" && nxt != "in" && nxt != "to" && nxt != "of" && nxt != "be" {
+                if !out.contains(nxt) { out.push(nxt.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// True for severe log lines where numeric digits carry critical diagnostic evidence (ports, status codes, order IDs).
+pub fn is_severe_log_line_lower(low: str) -> bool {
+    is_diagnostic_line_lower(low) || is_auto_clarity_line_lower(low)
+        || low.contains(" warn ") || low.starts_with("warn ") || low.starts_with("warn:") || low.contains("[warn]")
+        || low.contains(" warning ") || low.starts_with("warning")
+        || low.contains(" error ") || low.contains("[error]") || low.contains(" critical") || low.contains(" crit ")
+        || low.contains(" severe") || low.contains("status=5") || low.contains("status=401")
+        || low.contains("status=403") || low.contains("status=429")
+        || low.contains(" 500 ") || low.contains(" 502 ") || low.contains(" 503 ") || low.contains(" 504 ")
+        || low.contains(" 401 ") || low.contains(" 403 ") || low.contains(" 429 ")
+}
+
+/// Extracts structured entity IDs (digit-bearing tokens with `-`, `_`, or `/`, e.g. `alert-rv-280`, `shelf-14`).
+pub fn extract_structured_ids(line: str) -> Vec<str> {
+    let low = std.text.ascii_lower_str(line)
+    let bytes: [u8] = low
+    let n = bytes.len()
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < n {
+        while i < n && !(is_anchor_ident_byte(bytes[i]) || bytes[i] == '/') { i += 1 }
+        if i >= n { break }
+        let start = i
+        let has_digit = false
+        let has_sep = false
+        let has_alpha = false
+        while i < n && (is_anchor_ident_byte(bytes[i]) || bytes[i] == '/') {
+            let b = bytes[i]
+            if bloodycontext.is_ascii_digit(b) { has_digit = true }
+            else if b >= 'a' && b <= 'z' { has_alpha = true }
+            else if b == '-' || b == '_' || b == '/' { has_sep = true }
+            i += 1
+        }
+        let len = i - start
+        if len >= 4 && len <= 48 && has_digit && has_sep && has_alpha {
+            let tok = low[start..i].clone()
+            // Skip ISO date-only prefixes (`2026-12-31`)
+            if !(tok.len() >= 10 && bloodycontext.is_ascii_digit(tok.byte(0)) && tok.byte(4) == '-' && tok.byte(7) == '-') {
+                if !out.contains(tok) { out.push(move tok) }
+            }
+        }
+    }
+    out
+}
+
+/// Entity ID family prefix before the trailing digit-bearing segment (`alert-rv-280` -> `alert-rv`, `shelf-14` -> `shelf`).
+pub fn id_family_of(id: str) -> Option<str> {
+    let bytes: [u8] = id
+    let n = bytes.len()
+    let last_sep: Option<u64> = .None
+    for i in 0..n {
+        if bytes[i] == '-' || bytes[i] == '_' { last_sep = .Some(i) }
+    }
+    if last_sep is .Some(sep) {
+        if sep >= 2 && sep + 1 < n {
+            let tail_has_digit = for j in (sep + 1)..n {
+                if bloodycontext.is_ascii_digit(bytes[j]) { break true }
+            } else { false }
+            if tail_has_digit {
+                return .Some(id[0..sep].clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Tight 3-round multi-hop intra-document coreference closure with ID-family rival blocking
+/// (`supercompress/fast-compress.js` inspiration): closes `ALERT-RV-280 -> shelf-14 -> asset-55 -> action`
+/// while refusing to pull rival `ALERT-RV-999` chains through a shared ambient token (`camera-7`)!
+pub fn tight_coref_indices(lines: [str], seeds: Set<u64>) -> Vec<u64> {
+    let n = lines.len()
+    if seeds.is_empty() || n < 4 { return [] }
+    let line_ids: Vec<Vec<str>> = Vec.with_capacity(n)
+    let df: Map<str, u64> = Map.new()
+    for i in 0..n {
+        let ids = extract_structured_ids(lines[i])
+        for id in ids {
+            let prev = df.lookup(id) ?? 0
+            df.insert(id.clone(), prev + 1)
+        }
+        line_ids.push(move ids)
+    }
+
+    let rarity_cap = std.num.clamp(n / 5, 3, 6)
+    let max_extra = std.num.max(n / 8, 6)
+    let kept = seeds.clone()
+
+    // Seed primary entity families (`df <= 3`) so ambient bridges cannot stitch rival same-family entities!
+    let seed_families: Map<str, Set<str>> = Map.new()
+    for idx in kept.items_view() {
+        if idx >= n { continue }
+        for id in line_ids[idx] {
+            if (df.lookup(id) ?? 0) <= 3 {
+                if id_family_of(id) is .Some(fam) {
+                    let s = seed_families.remove(fam) ?? Set.new()
+                    let _ = s.insert(id.clone())
+                    seed_families.insert(move fam, move s)
+                }
+            }
+        }
+    }
+
+    for _round in 0..3 {
+        let bridge: Set<str> = Set.new()
+        for idx in kept.items_view() {
+            if idx >= n { continue }
+            for id in line_ids[idx] {
+                let f = df.lookup(id) ?? 0
+                if f > 0 && f <= rarity_cap {
+                    let _ = bridge.insert(id.clone())
+                }
+            }
+        }
+        if bridge.is_empty() { break }
+        let grew: u64 = 0
+        for i in 0..n {
+            if kept.contains(i) { continue }
+            // Rival primary family check: reject candidate carrying a different ID of an already-seeded family!
+            let is_rival = for id in line_ids[i] {
+                if (df.lookup(id) ?? 0) <= 3 {
+                    if id_family_of(id) is .Some(fam) {
+                        if seed_families.get_view(fam) is .Some(known_set) {
+                            if !known_set.contains(id) { break true }
+                        }
+                    }
+                }
+            } else { false }
+            if is_rival { continue }
+            let shares_bridge = for id in line_ids[i] {
+                if bridge.contains(id) { break true }
+            } else { false }
+            if shares_bridge {
+                let _ = kept.insert(i)
+                for id in line_ids[i] {
+                    if (df.lookup(id) ?? 0) <= 3 {
+                        if id_family_of(id) is .Some(fam) {
+                            let s = seed_families.remove(fam) ?? Set.new()
+                            let _ = s.insert(id.clone())
+                            seed_families.insert(move fam, move s)
+                        }
+                    }
+                }
+                grew += 1
+                if kept.len().saturating_sub(seeds.len()) >= max_extra { break }
+            }
+        }
+        if grew == 0 || kept.len().saturating_sub(seeds.len()) >= max_extra { break }
+    }
+
+    let extra: Vec<u64> = []
+    for idx in kept.items_view() {
+        if !seeds.contains(idx) { extra.push(idx) }
+    }
+    extra.sort()
+    extra
+}
+
+/// Extracts query-anchored multi-hop incident/entity traces from `.PlainText` payloads when rare
+/// structured IDs are named in the user query (respecting ID-family rival isolation!).
+pub fn compress_entity_trace(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
+    let lines = raw.lines()
+    let n = lines.len()
+    if n < 12 || ctx.query_text.trim().is_empty() { return .None }
+    let q_ids = extract_structured_ids(ctx.query_text)
+    if q_ids.is_empty() { return .None }
+
+    let seeds: Set<u64> = Set.new()
+    for i in 0..n {
+        let low = std.text.ascii_lower_str(lines[i])
+        let hit = for qid in q_ids {
+            if low.contains(qid) { break true }
+        } else { false }
+        if hit { let _ = seeds.insert(i) }
+    }
+    if seeds.is_empty() || seeds.len() * 3 >= n { return .None }
+
+    let coref = tight_coref_indices(lines, seeds)
+    let keep: Set<u64> = seeds.clone()
+    for ci in coref { let _ = keep.insert(ci) }
+    // Keep head + tail line + Auto-Clarity lines for orientation & safety.
+    let _ = keep.insert(0)
+    let _ = keep.insert(n - 1)
+    for i in 0..n {
+        let low = std.text.ascii_lower_str(lines[i].trim())
+        if (ctx.enable_auto_clarity && is_auto_clarity_line_lower(low)) || is_diagnostic_line_lower(low) {
+            let _ = keep.insert(i)
+        }
+    }
+    if keep.len() * 4 >= n * 3 { return .None }
+
+    let sel: Vec<u64> = []
+    for k in keep.items_view() { sel.push(k) }
+    sel.sort()
+    let out = "[LATTICE_ENTITY_TRACE kept=${sel.len()}/$n ref=${ctx.hash.uri()}]\n"
+    let prev: u64 = 0
+    for idx in 0..sel.len() {
+        let li = sel[idx]
+        if idx > 0 && li > prev + 1 {
+            out.push("... (${li - prev - 1} unrelated lines omitted) ...\n")
+        }
+        out.push("L${li + 1}: ${lines[li]}\n")
+        prev = li
+    }
+    out.push("Recover: fetch_artifact(\"${ctx.hash.hex}\")")
+    let toks = est_tokens(out, ctx.bytes_per_token)
+    .Some(CrushedPayload {
+        body: move out
+        kind: .PlainText
+        crushed_tokens: toks
+        preserved_signals: sel.len()
+        lossless: false
+        schema_keys: []
+    })
 }
 
 pub struct CrushedPayload {
@@ -356,16 +743,20 @@ priv fn looks_like_yaml_or_toml(raw: str) -> bool {
     if lines.len() < 12 { return false }
     let kv: u64 = 0
     let non_empty: u64 = 0
+    let nested_or_sec: u64 = 0
     let lim = std.num.min(lines.len(), 40)
     for i in 0..lim {
-        let t = lines[i].trim()
+        let ln = lines[i]
+        let t = ln.trim()
         if t.is_empty() || t.starts_with("#") || t == "---" { continue }
         non_empty += 1
-        if (t.starts_with("[") && t.ends_with("]")) || t.contains(": ") || t.ends_with(":") || t.contains(" = ") {
+        let is_sec = t.starts_with("[") && t.ends_with("]")
+        if is_sec || line_indent(ln) >= 2 { nested_or_sec += 1 }
+        if is_sec || t.contains(": ") || t.ends_with(":") || t.contains(" = ") {
             kv += 1
         }
     }
-    non_empty >= 8 && kv * 5 >= non_empty * 3 && !raw.contains("{")
+    non_empty >= 8 && nested_or_sec >= 2 && kv * 5 >= non_empty * 3 && !raw.contains("{")
 }
 
 priv fn looks_like_log(raw: str) -> bool {
@@ -584,6 +975,29 @@ priv fn crush_object_rows(
             if pinned.insert(i) { signals += 1 }
         }
     }
+    // Negated Contrast Pinning (v8): `"non-MIT"` / `"not Apache"` pins minority rows lacking the negated term!
+    if ctx.enable_contrast_and_coref {
+        let negs = extract_negated_terms(ctx.query_text)
+        let row_lows: Vec<str> = if negs.is_empty() { [] } else {
+            let tmp: Vec<str> = Vec.with_capacity(n)
+            for i in 0..n { tmp.push(std.text.ascii_lower_str(rows[i].encode())) }
+            tmp
+        }
+        for neg in negs {
+            let with_neg: u64 = 0
+            for i in 0..n {
+                if row_lows[i].contains(neg) { with_neg += 1 }
+            }
+            let without_neg = n.saturating_sub(with_neg)
+            if with_neg * 10 >= n * 7 && without_neg > 0 && without_neg <= std.num.max(6, n / 5) {
+                for i in 0..n {
+                    if !row_lows[i].contains(neg) {
+                        if pinned.insert(i) { signals += 1 }
+                    }
+                }
+            }
+        }
+    }
 
     // Analyze each varying column for numeric outliers, CUSUM change points, and rare categorical flips.
     let row_scores: Vec<f64> = Vec.filled(n, 0.0)
@@ -794,7 +1208,26 @@ priv fn is_variable_log_token(tok: str) -> bool {
     false
 }
 
-priv fn mask_log_tokens(line: str) -> Vec<str> {
+priv fn is_timestamp_or_hash_token(tok: str) -> bool {
+    let bytes: [u8] = tok
+    let n = bytes.len()
+    if n < 8 { return false }
+    let digits: u64 = 0
+    let hex_chars: u64 = 0
+    let dashes: u64 = 0
+    let colons: u64 = 0
+    for i in 0..n {
+        let b = bytes[i]
+        if bloodycontext.is_ascii_digit(b) { digits += 1; hex_chars += 1 }
+        else if (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') { hex_chars += 1 }
+        else if b == '-' { dashes += 1 }
+        else if b == ':' { colons += 1 }
+    }
+    // Mask ISO timestamps (`2026-12-31T10:00:00Z`) and long UUID/hex hashes, NOT order IDs/status codes/ports!
+    (digits >= 6 && dashes >= 2 && colons >= 2) || (n >= 16 && hex_chars + dashes == n && digits >= 3)
+}
+
+priv fn mask_log_tokens_ex(line: str, preserve_digits: bool) -> Vec<str> {
     let bytes: [u8] = line
     let n = bytes.len()
     let out: Vec<str> = Vec.with_capacity(12)
@@ -805,13 +1238,22 @@ priv fn mask_log_tokens(line: str) -> Vec<str> {
         let start = i
         while i < n && bytes[i] != ' ' && bytes[i] != '\t' { i += 1 }
         let tok = line[start..i]
-        if is_variable_log_token(tok) {
+        let mask_it = if preserve_digits {
+            is_timestamp_or_hash_token(tok)
+        } else {
+            is_variable_log_token(tok)
+        }
+        if mask_it {
             out.push("<*>")
         } else {
             out.push(tok.clone())
         }
     }
     out
+}
+
+priv fn mask_log_tokens(line: str) -> Vec<str> {
+    mask_log_tokens_ex(line, false)
 }
 
 priv struct DrainGroup {
@@ -868,10 +1310,15 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
 
     let last_gid: Option<u64> = .None
     let line_qhits: Vec<u64> = Vec.with_capacity(n)
+    let severe_line: Vec<bool> = Vec.filled(n, false)
+    let http_lines: u64 = 0
     for i in 0..n {
         let trimmed = lines[i].trim()
         let lower = std.text.ascii_lower_str(trimmed)
+        if lower.contains("http/") { http_lines += 1 }
         let is_clarity = ctx.enable_auto_clarity && is_auto_clarity_line_lower(lower)
+        let is_severe = ctx.enable_severity_aware_log_fp && is_severe_log_line_lower(lower)
+        severe_line[i] = is_severe
         let is_diag = is_diagnostic_line_lower(lower) || is_clarity || trimmed.starts_with("at ") || trimmed.starts_with("File \"")
         let qhits = line_query_hits(lower, ctx.query_terms)
         line_qhits.push(qhits)
@@ -883,19 +1330,21 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
                 if i + 1 < n { keep_line[i + 1] = true }
             }
         }
-        // Zero-alloc hot fast path: consecutive log lines matching the previous Drain template
+        // Zero-alloc hot fast path: consecutive non-severe log lines matching the previous Drain template
         // bypass `mask_log_tokens` Vec/str allocations and `buckets` Map lookup completely!
-        if last_gid is .Some(lg) {
-            if groups[lg].count >= 2 && fast_match_drain_group(trimmed, groups[lg].tokens) {
-                groups[lg].count += 1
-                groups[lg].last_line = i + 1
-                line_group.push(lg)
-                continue
+        if !is_severe {
+            if last_gid is .Some(lg) {
+                if groups[lg].count >= 2 && fast_match_drain_group(trimmed, groups[lg].tokens) {
+                    groups[lg].count += 1
+                    groups[lg].last_line = i + 1
+                    line_group.push(lg)
+                    continue
+                }
             }
         }
-        let toks = mask_log_tokens(trimmed)
+        let toks = mask_log_tokens_ex(trimmed, is_severe)
         let first_t = if toks.is_empty() { "" } else { toks[0].clone() }
-        let bkey = "${toks.len()}:$first_t"
+        let bkey = if is_severe { "S:${toks.len()}:$first_t" } else { "${toks.len()}:$first_t" }
         let matched_gid: Option<u64> = .None
         if buckets.get_view(bkey) is .Some(gids) {
             for gid in gids {
@@ -903,9 +1352,14 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
                 if g.tokens.len() == toks.len() && !toks.is_empty() {
                     let same: u64 = 0
                     for ti in 0..toks.len() {
-                        if g.tokens[ti] == toks[ti] || g.tokens[ti] == "<*>" { same += 1 }
+                        if g.tokens[ti] == toks[ti] || (!is_severe && g.tokens[ti] == "<*>") { same += 1 }
                     }
-                    if same.to_f64() / toks.len().to_f64() >= 0.55 {
+                    let ok_match = if is_severe {
+                        same == toks.len()
+                    } else {
+                        same.to_f64() / toks.len().to_f64() >= 0.55
+                    }
+                    if ok_match {
                         matched_gid = .Some(gid)
                         break
                     }
@@ -915,16 +1369,18 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
         match matched_gid {
             .Some(gid) => {
                 // Zero-copy in-place Drain group update (eliminates 320+ Vec clones per large log!).
-                let tlen = groups[gid].tokens.len()
-                for ti in 0..tlen {
-                    if groups[gid].tokens[ti] != "<*>" && groups[gid].tokens[ti] != toks[ti] {
-                        groups[gid].tokens[ti] = "<*>"
+                if !is_severe {
+                    let tlen = groups[gid].tokens.len()
+                    for ti in 0..tlen {
+                        if groups[gid].tokens[ti] != "<*>" && groups[gid].tokens[ti] != toks[ti] {
+                            groups[gid].tokens[ti] = "<*>"
+                        }
                     }
                 }
                 groups[gid].count += 1
                 groups[gid].last_line = i + 1
                 line_group.push(gid)
-                last_gid = .Some(gid)
+                last_gid = if is_severe { .None } else { .Some(gid) }
             }
             .None => {
                 let gid = groups.len()
@@ -939,7 +1395,7 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
                 bvec.push(gid)
                 buckets.insert(move bkey, move bvec)
                 line_group.push(gid)
-                last_gid = .Some(gid)
+                last_gid = if is_severe { .None } else { .Some(gid) }
             }
         }
     }
@@ -950,6 +1406,70 @@ pub fn compress_log(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
         if g.count >= 3 { rep_lines += g.count }
     }
     if rep_lines * 3 < n { return .None }
+
+    // Severity-Aware First-Occurrence Pinning (v8): every distinct digit-preserved WARN/ERROR/FATAL
+    // template keeps its sample line verbatim so distinct status codes/ports/order IDs NEVER merge!
+    if ctx.enable_severity_aware_log_fp {
+        let sev_kept: u64 = 0
+        for g in groups {
+            if severe_line[g.sample_idx] && !keep_line[g.sample_idx] && sev_kept < 16 {
+                keep_line[g.sample_idx] = true
+                preserved_signals += 1
+                sev_kept += 1
+            }
+        }
+    }
+
+    // HTTP Access-Log Failure Pinning + Tight Multi-Hop Entity Closure (v8)
+    if ctx.enable_contrast_and_coref {
+        if http_lines >= 4 {
+            let qlow = std.text.ascii_lower_str(ctx.query_text)
+            if qlow.contains("fail") || qlow.contains("unauth") || qlow.contains("denied")
+                || qlow.contains("401") || qlow.contains("403") || qlow.contains("500") || qlow.contains("error") {
+                let http_fails: Vec<u64> = []
+                for i in 0..n {
+                    let ln = lines[i]
+                    if ln.contains(" 401 ") || ln.contains(" 403 ") || ln.contains(" 429 ")
+                        || ln.contains(" 500 ") || ln.contains(" 502 ") || ln.contains(" 503 ") || ln.contains(" 504 ") {
+                        http_fails.push(i)
+                    }
+                }
+                if !http_fails.is_empty() && http_fails.len() <= std.num.max(6, n / 6) {
+                    for fi in http_fails {
+                        if !keep_line[fi] { keep_line[fi] = true; preserved_signals += 1 }
+                    }
+                }
+            }
+        }
+        let q_ids = extract_structured_ids(ctx.query_text)
+        if !q_ids.is_empty() {
+            let cseeds: Set<u64> = Set.new()
+            for i in 0..n {
+                let llow = std.text.ascii_lower_str(lines[i])
+                let hit = for qid in q_ids {
+                    if llow.contains(qid) { break true }
+                } else { false }
+                if hit { let _ = cseeds.insert(i); keep_line[i] = true }
+            }
+            for ci in tight_coref_indices(lines, cseeds) {
+                if !keep_line[ci] { keep_line[ci] = true; preserved_signals += 1 }
+            }
+        }
+    }
+
+    // Causal Context Widening (v8): when a log has a sparse failure (`preserved_signals <= 4`),
+    // widen `i - 2` unless `i - 2` is dominant boilerplate (`group.count * 4 >= n`) —
+    // preserving causal setup lines (e.g. target IP/port/ENV_TARGET) even if Drain generalized them!
+    if ctx.enable_query_safety_abstain && preserved_signals > 0 && preserved_signals <= 4 {
+        for i in 2..n {
+            if keep_line[i] && is_diagnostic_line_lower(std.text.ascii_lower_str(lines[i].trim())) {
+                let prev2_gid = line_group[i - 2]
+                if groups[prev2_gid].count * 4 < n {
+                    keep_line[i - 2] = true
+                }
+            }
+        }
+    }
 
     // Two-Pass Template-Rarity Query Guard: only force-keep lines with `qhits >= 2` when their
     // Drain template is genuinely RARE (`count <= 2`), preventing generic user prompt terms
@@ -1251,6 +1771,11 @@ pub fn compress_tabular(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
     let _ = pinned.insert(0)
     let _ = pinned.insert(n - 1)
     let signals: u64 = 2
+    let query_wants_spike = {
+        let ql = std.text.ascii_lower_str(ctx.query_text)
+        ql.contains("spike") || ql.contains("latency") || ql.contains("p99") || ql.contains("p95")
+            || ql.contains("timeout") || ql.contains("outlier") || ql.contains("anomaly") || ql.contains("oom")
+    }
     for ci in var_idx {
         let nums: Vec<f64> = []
         let idxs: Vec<u64> = []
@@ -1268,6 +1793,43 @@ pub fn compress_tabular(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
             }
             for cp in detect_numeric_change_points(nums) {
                 if pinned.insert(idxs[cp]) { signals += 1 }
+            }
+            if ctx.enable_contrast_and_coref && query_wants_spike {
+                let sorted_n = nums.clone()
+                std.perf.stats.sort_f64(mut sorted_n)
+                let med = std.perf.stats.median_sorted(sorted_n)
+                let p95 = std.perf.stats.quantile_sorted(sorted_n, 0.95)
+                let spike_thr = std.f64.max(med * 8.0, p95)
+                if spike_thr > 0.0 {
+                    for ni in 0..nums.len() {
+                        if nums[ni] >= spike_thr {
+                            if pinned.insert(idxs[ni]) { signals += 1 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Negated Contrast Pinning (v8): `"non-MIT"` / `"not Apache"` pins minority rows lacking the negated term!
+    if ctx.enable_contrast_and_coref {
+        let negs = extract_negated_terms(ctx.query_text)
+        let row_lows: Vec<str> = if negs.is_empty() { [] } else {
+            let tmp: Vec<str> = Vec.with_capacity(n)
+            for r in 0..n { tmp.push(std.text.ascii_lower_str(std.text.join(rows[r], " "))) }
+            tmp
+        }
+        for neg in negs {
+            let with_neg: u64 = 0
+            for r in 0..n {
+                if row_lows[r].contains(neg) { with_neg += 1 }
+            }
+            let without_neg = n.saturating_sub(with_neg)
+            if with_neg * 10 >= n * 7 && without_neg > 0 && without_neg <= std.num.max(6, n / 5) {
+                for r in 0..n {
+                    if !row_lows[r].contains(neg) {
+                        if pinned.insert(r) { signals += 1 }
+                    }
+                }
             }
         }
     }
@@ -1537,6 +2099,23 @@ pub fn route_and_crush(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
         return .None
     }
     let kind = classify_content(working, ctx.tool_name)
+    // Query Safety & Structural Cross-Ref Abstention Gate (v8):
+    // Refuse lossy pruning on verbatim asks, global aggregate asks (`count all`, `total across`, `average`),
+    // live YAML `&/*` anchors, Markdown footnotes, JSON `$ref`/`pointer`, and grep search-hit menus!
+    if ctx.enable_query_safety_abstain {
+        if requests_exact_preservation(ctx.query_text) || has_cross_reference_dependency_for(working, kind) {
+            return .None
+        }
+        if requires_global_evidence_query(ctx.query_text)
+            && (kind == .Tabular || kind == .Json || kind == .PlainText) {
+            return .None
+        }
+        if kind == .PlainText || kind == .LogTrace {
+            if is_search_hit_menu(working.lines()) {
+                return .None
+            }
+        }
+    }
     // Preserve direct source code reads verbatim unless severely oversized (> 2x target_tokens).
     if kind == .SourceCode && ctx.is_direct_resource_read && work_tokens <= ctx.target_tokens * 2 {
         return .None
@@ -1548,12 +2127,13 @@ pub fn route_and_crush(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
         .Tabular => compress_tabular(working, ctx)
         .Config => compress_config(working, ctx)
         .SourceCode => skeletonize_code(working, ctx)
-        .PlainText => .None
+        .PlainText => if ctx.enable_contrast_and_coref { compress_entity_trace(working, ctx) } else { .None }
     }
     match crushed {
         .Some(c) => {
             let min_save = std.num.max(raw_tokens / 7, 32)
-            if !c.body.is_empty() && c.crushed_tokens + min_save <= raw_tokens {
+            let bytes_ok = !ctx.enable_query_safety_abstain || (c.body.len() * 20 <= raw.len() * 19)
+            if !c.body.is_empty() && bytes_ok && c.crushed_tokens + min_save <= raw_tokens {
                 .Some(move c)
             } else if ansi_stripped >= 64 && work_tokens + 24 <= raw_tokens {
                 .Some(CrushedPayload {
@@ -1651,4 +2231,78 @@ test "transform: JSON outliers/CUSUM, Drain log, diff, Markdown table prose pres
     assert stripped_b > 200 && !clean_a.contains("Compiling 10%") && clean_a.contains("SECURITY_WARNING: DROP TABLE users_audit")
     let ca = route_and_crush(ansi_log, ctx)
     assert ca is .Some(ar) && ar.body.contains("SECURITY_WARNING: DROP TABLE users_audit") && !ar.body.contains("Compiling 10%")
+
+    // 5. SuperCompress v8 upgrades: severity-aware error digits, negated contrast, cross-ref & aggregate abstain, tight coref!
+    let v8_ctx = CrushContext {
+        hash: h.clone()
+        tool_name: "run_log"
+        query_terms: Set.new()
+        active_symbols: Set.new()
+        forward_ref_keys: Map.new()
+        bytes_per_token: 3.6
+        target_tokens: 256
+        fidelity_multiplier: 1.0
+        is_direct_resource_read: false
+        density_rho: .Some(0.08)
+        enable_ansi_scrub: true
+        enable_auto_clarity: true
+        query_text: "Why did checkout fail?"
+        enable_query_safety_abstain: true
+        enable_severity_aware_log_fp: true
+        enable_contrast_and_coref: true
+    }
+    // 5a. Severity-aware log fingerprinting preserves distinct ERROR/WARN digit signatures while collapsing INFO!
+    let sev_log = ""
+    for i in 0..45 {
+        if i == 12 {
+            sev_log.push("2026-12-31T10:00:12Z WARN retry port=8081 timeout=3000ms\n")
+        } else if i == 22 {
+            sev_log.push("2026-12-31T10:00:22Z ERROR checkout order=1042 status=502\n")
+        } else if i == 31 {
+            sev_log.push("2026-12-31T10:00:31Z ERROR checkout order=1089 status=503\n")
+        } else {
+            sev_log.push("2026-12-31T10:00:0${i % 9}Z INFO health_probe worker=$i ok latency=11ms\n")
+        }
+    }
+    let cs = route_and_crush(sev_log, v8_ctx)
+    assert cs is .Some(sr) && sr.body.contains("order=1042 status=502") && sr.body.contains("order=1089 status=503") && sr.body.contains("port=8081 timeout=3000ms")
+
+    // 5b. Negated contrast (`non-MIT`) pins minority GPL-3.0 / AGPL-3.0 rows in large CSV!
+    let csv = "pkg,license,latency_ms\n"
+    for i in 0..60 {
+        if i == 17 { csv.push("crypt_old,GPL-3.0,2450\n") }
+        else if i == 43 { csv.push("legacy_pdf,AGPL-3.0,19\n") }
+        else { csv.push("dep_$i,MIT,15\n") }
+    }
+    v8_ctx.tool_name = "audit_csv"
+    v8_ctx.query_text = "Find all non-MIT packages and latency spikes"
+    let cn = route_and_crush(csv, v8_ctx)
+    assert cn is .Some(nr) && nr.body.contains("crypt_old") && nr.body.contains("GPL-3.0") && nr.body.contains("legacy_pdf") && nr.body.contains("AGPL-3.0")
+
+    // 5c. Global aggregate ask (`count total across all rows`) & YAML `&/*` anchors abstain cleanly!
+    v8_ctx.query_text = "Count total across all rows in this table"
+    assert route_and_crush(csv, v8_ctx) is .None
+    let yaml_anchor = "defaults: &db_defaults\n  pool: 16\n  timeout: 30s\n"
+    for i in 0..24 {
+        yaml_anchor.push("svc_$i:\n  <<: *db_defaults\n  port: ${8000 + i}\n")
+    }
+    assert has_cross_reference_dependency(yaml_anchor)
+    v8_ctx.query_text = "Show port for svc_3"
+    assert route_and_crush(yaml_anchor, v8_ctx) is .None
+
+    // 5d. Tight 3-hop entity closure with ID-family rival isolation!
+    let trace = "=== Incident Dispatch Feed ===\n"
+    for i in 0..28 {
+        if i == 5 { trace.push("dispatch: ALERT-RV-280 logged via camera-7 pointing to shelf-14\n") }
+        else if i == 9 { trace.push("dispatch: ALERT-RV-999 logged via camera-7 pointing to shelf-99\n") }
+        else if i == 14 { trace.push("inventory: shelf-14 holds asset-55 in cold-zone\n") }
+        else if i == 18 { trace.push("inventory: shelf-99 holds asset-88 in dry-zone\n") }
+        else if i == 22 { trace.push("remediation: asset-55 routed to quarantine-bay-4\n") }
+        else if i == 25 { trace.push("remediation: asset-88 routed to dock-9\n") }
+        else { trace.push("heartbeat: conveyor-$i nominal temp=4C\n") }
+    }
+    v8_ctx.tool_name = "read_incident"
+    v8_ctx.query_text = "What remediation bay was assigned for ALERT-RV-280?"
+    let ct2 = route_and_crush(trace, v8_ctx)
+    assert ct2 is .Some(tr2) && tr2.body.contains("ALERT-RV-280") && tr2.body.contains("shelf-14") && tr2.body.contains("asset-55") && tr2.body.contains("quarantine-bay-4") && !tr2.body.contains("ALERT-RV-999") && !tr2.body.contains("dock-9")
 }
