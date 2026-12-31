@@ -1599,6 +1599,16 @@ pub enum TurnEvent {
         file_refs: Vec<str>
         links: Vec<ConceptLinkSpec>
     }
+    ChangeContractRecorded {
+        target_path: str
+        verdict: str
+        risk_score: u64
+        required_acks: Vec<str>
+        acknowledged_callers: Vec<str>
+        affected_flows: Vec<str>
+        broken_contracts: Vec<str>
+        summary: str
+    }
 }
 
 /// Capability-typed security descriptor for harness tools (default-deny for ReadOnly subagents).

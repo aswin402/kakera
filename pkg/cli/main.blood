@@ -49,24 +49,29 @@ priv fn resolve_default_bin(home: str) -> str needs { std.sys.Env, std.sys.Fs } 
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
-bloodycontext 0.1.4 — Native Blood 0.0.24 Stack-Graph CodeGraph + ConceptGraph + HyperGraphRAG v15 Compiler (4K SLM -> 1M LLM)
+bloodycontext 0.1.5 — Native Blood 0.0.24 Stack-Graph CodeGraph + ConceptGraph + ChangeContract + HyperGraphRAG v16 Compiler (4K SLM -> 1M LLM)
 
 USAGE:
-  bloodycontext bench                                      Run 86-workload arena + paired McNemar
-  bloodycontext ablate                                     Run 38-layer controlled ablations
-  bloodycontext stress                                     Run adversarial / v15 ConceptGraph & ArchMetrics / v14 HyperGraphRAG / v13 CodeGraph / SLM stress checks
+  bloodycontext bench                                      Run 90-workload arena + paired McNemar
+  bloodycontext ablate                                     Run 39-layer controlled ablations
+  bloodycontext stress                                     Run adversarial / v16 Flows & ChangeContract / v15 ConceptGraph / v14 HyperGraphRAG / SLM stress checks
   bloodycontext explore --query Q [--root DIR] [--max-tokens N] [--max-hops H]
   bloodycontext diff-impact [--diff FILE] [--root DIR] [--max-hops H]
   bloodycontext tour [--root DIR] [--max-steps N] [--max-tokens N] [--format text|json|mermaid]
   bloodycontext arch [--root DIR]                          Tarjan file cycles, Ca/Ce/I coupling, hubs & SDP violations
   bloodycontext trace-chain --from A --to B [--root DIR] [--max-depth D]
+  bloodycontext flows [--root DIR] [--filter CSV] [--max-flows N] [--max-depth D]
+  bloodycontext hotspots [--root DIR] [--min-lines N] [--max-results N]
+  bloodycontext contracts [--root DIR]                     Cross-service HTTP/env/SQL/gRPC provider-consumer contracts
+  bloodycontext edit-context --path FILE [--symbol SYM] [--root DIR] [--max-tokens N]
+  bloodycontext verify-change --path FILE [--symbol SYM] [--ack CSV] [--root DIR]
   bloodycontext merge-memory --left A.json --right B.json --out M.json
   bloodycontext export-vault --out DIR [--wal DIR] [--root DIR] [--no-codegraph]
-  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph v15 + Concepts + Hyperedges + DRIFT + Claims tools
-  bloodycontext mcp [--tool-profile full|core|minimal] [--tools CSV] [--tool-prefix P] [--model M] [--workspace-root DIR] [--read-only] [--max-namespaces N]
+  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph v16 + ChangeContracts + Concepts + Hyperedges + DRIFT tools
+  bloodycontext mcp [--tool-profile full|core|minimal] [--wire-format json|compact] [--tools CSV] [--tool-prefix P] [--model M] [--workspace-root DIR] [--read-only] [--max-namespaces N]
   bloodycontext mcp-proxy [--model M] -- SERVER_CMD [ARGS...]
   bloodycontext squeeze [--save-dir DIR] [--min-chars N]   Native stdin -> stdout shell output squeezer
-  bloodycontext hook pre-tool-use [--bin PATH]             Wrap noisy Bash commands via PreToolUse hook
+  bloodycontext hook pre-tool-use [--mode enrich|nudge|deny] [--bin PATH]
   bloodycontext hook post-tool-use [--model M]             Compress PostToolUse hook JSON on stdin -> stdout
   bloodycontext hook user-prompt-submit [--model M]        Compress pasted context while preserving user ask verbatim
   bloodycontext setup [--bin PATH] [--dry-run]             Auto-discover coding agents & surgically wire MCP
@@ -106,7 +111,7 @@ pub fn main() -> u8 {
             }
             let cmd = args[0]
             if cmd == "--version" || cmd == "-V" || cmd == "version" {
-                std.sys.Stdio.write_out("bloodycontext 0.1.4\n")?
+                std.sys.Stdio.write_out("bloodycontext 0.1.5\n")?
                 return 0
             }
             match cmd {
@@ -120,17 +125,17 @@ pub fn main() -> u8 {
                 }
                 "stress" => {
                     let wls = bloodycontext.bench.generate_all_workloads()
-                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85]
+                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89]
                     let results: Vec<bloodycontext.bench.StrategyMetrics> = []
                     for idx in stress_idxs {
                         if idx < wls.len() {
                             let (m, _) = bloodycontext.bench.run_engine_on_workload(
-                                "BloodyContext(v15)", bloodycontext.EngineConfig.default(), wls[idx]
+                                "BloodyContext(v16)", bloodycontext.EngineConfig.default(), wls[idx]
                             )
                             results.push(move m)
                         }
                     }
-                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, v15 ConceptGraph/ArchMetrics, v14 HyperGraphRAG/StackGraph, v13 CodeGraph, v12 BasinKV/DRIFT & SLM Workloads) ===\n\n"
+                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, v16 Flows/ChangeContract, v15 ConceptGraph, v14 HyperGraphRAG, v13 CodeGraph & SLM Workloads) ===\n\n"
                     txt.push(bloodycontext.bench.format_leaderboard(results))
                     std.sys.Stdio.write_out(txt)?
                 }
@@ -208,6 +213,84 @@ pub fn main() -> u8 {
                     let rep = cache.trace_call_chain(jail, from_q, to_q, max_d)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
+                }
+                "flows" => {
+                    let root = find_flag_value(args, "--root", ".")
+                    let filt_csv = find_flag_value(args, "--filter", "")
+                    let filt: Vec<str> = []
+                    if !filt_csv.trim().is_empty() {
+                        for tok in filt_csv.split(",") {
+                            let t = tok.trim()
+                            if !t.is_empty() { filt.push(t.clone()) }
+                        }
+                    }
+                    let max_f = (try std.num.parse_u64(find_flag_value(args, "--max-flows", "12"))).ok() ?? 12
+                    let max_d = (try std.num.parse_u64(find_flag_value(args, "--max-depth", "4"))).ok() ?? 4
+                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
+                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let rep = cache.trace_execution_flows(jail, filt, max_f, max_d)
+                    let out = std.json.encode(rep)
+                    std.sys.Stdio.write_out("$out\n")?
+                }
+                "hotspots" => {
+                    let root = find_flag_value(args, "--root", ".")
+                    let min_l = (try std.num.parse_u64(find_flag_value(args, "--min-lines", "80"))).ok() ?? 80
+                    let max_r = (try std.num.parse_u64(find_flag_value(args, "--max-results", "20"))).ok() ?? 20
+                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
+                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let rep = cache.detect_code_hotspots(jail, min_l, max_r)
+                    let out = std.json.encode(rep)
+                    std.sys.Stdio.write_out("$out\n")?
+                }
+                "contracts" => {
+                    let root = find_flag_value(args, "--root", ".")
+                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
+                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let rep = cache.analyze_contracts(jail)
+                    let out = std.json.encode(rep)
+                    std.sys.Stdio.write_out("$out\n")?
+                }
+                "edit-context" => {
+                    let p = find_flag_value(args, "--path", "")
+                    if p.is_empty() {
+                        std.sys.Stdio.eprintln("usage: bloodycontext edit-context --path FILE [--symbol SYM] [--root DIR] [--max-tokens N]")
+                        return 2
+                    }
+                    let root = find_flag_value(args, "--root", ".")
+                    let sym_s = find_flag_value(args, "--symbol", "")
+                    let sym_opt: Option<str> = if sym_s.trim().is_empty() { .None } else { .Some(move sym_s) }
+                    let max_t = (try std.num.parse_u64(find_flag_value(args, "--max-tokens", "1200"))).ok() ?? 1_200
+                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
+                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.default())
+                    let rep = cache.get_editing_context(jail, eng, p, sym_opt, max_t)
+                    let out = std.json.encode(rep)
+                    std.sys.Stdio.write_out("$out\n")?
+                }
+                "verify-change" => {
+                    let p = find_flag_value(args, "--path", "")
+                    if p.is_empty() {
+                        std.sys.Stdio.eprintln("usage: bloodycontext verify-change --path FILE [--symbol SYM] [--ack CSV] [--root DIR]")
+                        return 2
+                    }
+                    let root = find_flag_value(args, "--root", ".")
+                    let sym_s = find_flag_value(args, "--symbol", "")
+                    let sym_opt: Option<str> = if sym_s.trim().is_empty() { .None } else { .Some(move sym_s) }
+                    let ack_csv = find_flag_value(args, "--ack", "")
+                    let acks: Vec<str> = []
+                    if !ack_csv.trim().is_empty() {
+                        for tok in ack_csv.split(",") {
+                            let t = tok.trim()
+                            if !t.is_empty() { acks.push(t.clone()) }
+                        }
+                    }
+                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
+                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.default())
+                    let rep = cache.verify_change_contract(jail, mut eng, p, sym_opt, .None, acks)
+                    let out = std.json.encode(rep)
+                    std.sys.Stdio.write_out("$out\n")?
+                    if rep.verdict == "refuse" { return 1 }
                 }
                 "merge-memory" => {
                     let left_p = find_flag_value(args, "--left", "")
@@ -290,6 +373,7 @@ pub fn main() -> u8 {
                 }
                 "mcp" => {
                     let env_profile = std.sys.Env.var("BLOODYCONTEXT_TOOL_PROFILE") ?? "full"
+                    let env_wire = std.sys.Env.var("BLOODYCONTEXT_WIRE_FORMAT") ?? "json"
                     let env_tools = std.sys.Env.var("BLOODYCONTEXT_MCP_TOOLS") ?? ""
                     let tools_csv = find_flag_value(args, "--tools", env_tools)
                     let allowed: Vec<str> = []
@@ -308,6 +392,7 @@ pub fn main() -> u8 {
                         read_only: has_flag(args, "--read-only")
                         tool_profile: find_flag_value(args, "--tool-profile", env_profile)
                         allowed_tools: move allowed
+                        wire_format: find_flag_value(args, "--wire-format", env_wire)
                     }
                     let srv = bloodycontext.server.McpServer.new(cfg)
                     srv.serve_stdio()?
@@ -338,9 +423,10 @@ pub fn main() -> u8 {
                     let home = std.sys.Env.var("HOME") ?? "."
                     let model = find_flag_value(args, "--model", "anthropic-200k")
                     let bin = find_flag_value(args, "--bin", resolve_default_bin(home))
+                    let mode = find_flag_value(args, "--mode", "enrich")
                     let raw_in = std.sys.Stdio.read_all_bytes(4_194_304)?.to_str()?
                     let out_json = match hook_kind {
-                        "pre-tool-use" => bloodycontext.server.process_pre_tool_use_hook(raw_in, bin)
+                        "pre-tool-use" => bloodycontext.server.process_pre_tool_use_hook_ex(raw_in, bin, mode)
                         "user-prompt-submit" => bloodycontext.server.process_user_prompt_submit_hook(raw_in, model)
                         _ => bloodycontext.server.process_post_tool_use_hook(raw_in, model)
                     }

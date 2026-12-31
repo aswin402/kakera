@@ -1,0 +1,988 @@
+namespace bloodycontext.store
+
+// Wave-15 (`v16`) CodeGraph Analyzers Inspired by `tirth8205/code-review-graph` & `zzet/gortex`:
+//   1. Weighted Entry-Point Execution Flow Tracing & Criticality (`trace_execution_flows`)
+//   2. Dead-Symbol & Oversized-Function Hotspot Detection (`detect_code_hotspots`)
+//   3. Cross-Service Provider <-> Consumer Boundary Contract Matching (`analyze_contracts`)
+//   4. One-Shot Token-Budgeted Pre-Edit Projection (`get_editing_context`)
+//   5. Structural Pre-Mutation `verify_change_contract` (`allow | warn | refuse` + Caller `ack`)
+// 100% pure Blood `0.0.24`, zero FFI, zero SQLite/daemon, confined to `WorkspaceJail`!
+
+@derive(Show, std.Json)
+pub struct ExecutionFlowPath {
+    pub entry_file: str
+    pub entry_layer: str
+    pub steps: Vec<str>
+    pub symbols: Vec<str>
+    pub layers_crossed: u64
+    pub touches_cycle: bool
+    pub criticality: u64
+    pub criticality_reasons: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct ExecutionFlowReport {
+    pub files_indexed: u64
+    pub entry_points_found: u64
+    pub flows_returned: u64
+    pub filter_paths: Vec<str>
+    pub flows: Vec<ExecutionFlowPath>
+}
+
+@derive(Show, std.Json)
+pub struct LargeSymbolHotspot {
+    pub rel_path: str
+    pub symbol: str
+    pub kind: str
+    pub start_line: u64
+    pub end_line: u64
+    pub line_count: u64
+}
+
+@derive(Show, std.Json)
+pub struct DeadSymbolCandidate {
+    pub rel_path: str
+    pub symbol: str
+    pub start_line: u64
+    pub reason: str
+}
+
+@derive(Show, std.Json)
+pub struct CodeHotspotsReport {
+    pub files_indexed: u64
+    pub min_lines_threshold: u64
+    pub large_symbols: Vec<LargeSymbolHotspot>
+    pub dead_symbols: Vec<DeadSymbolCandidate>
+}
+
+@derive(Show, std.Json)
+pub struct ServiceContractEntry {
+    pub contract_id: str
+    pub kind: str
+    pub providers: Vec<str>
+    pub consumers: Vec<str>
+    pub status: str
+}
+
+@derive(Show, std.Json)
+pub struct ServiceContractsReport {
+    pub files_indexed: u64
+    pub matched_count: u64
+    pub orphan_provider_count: u64
+    pub dangling_consumer_count: u64
+    pub contracts: Vec<ServiceContractEntry>
+}
+
+@derive(Show, std.Json)
+pub struct EditingConceptNote {
+    pub id: str
+    pub kind: str
+    pub summary: str
+    pub why: str
+    pub stale_needs_review: bool
+    pub stale_reason: str
+}
+
+@derive(Show, std.Json)
+pub struct EditingContextReport {
+    pub target_path: str
+    pub layer: str
+    pub ca: u64
+    pub ce: u64
+    pub instability: f64
+    pub in_cycle: bool
+    pub budget_tokens: u64
+    pub used_tokens: u64
+    pub target_snippet: str
+    pub defined_symbols: Vec<str>
+    pub immediate_callers: Vec<str>
+    pub immediate_callees: Vec<str>
+    pub covering_tests: Vec<str>
+    pub concepts: Vec<EditingConceptNote>
+    pub active_dox_rules: Vec<str>
+    pub related_contracts: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct ChangeContractVerdictReport {
+    pub target_path: str
+    pub verdict: str
+    pub risk_score: u64
+    pub in_cycle: bool
+    pub ca: u64
+    pub instability: f64
+    pub missing_acks: Vec<str>
+    pub acknowledged_callers: Vec<str>
+    pub affected_flows: Vec<str>
+    pub broken_contracts: Vec<str>
+    pub stale_concepts: Vec<str>
+    pub active_dox_rules: Vec<str>
+    pub covering_tests: Vec<str>
+    pub summary: str
+}
+
+priv fn norm_store_path(p: str) -> str {
+    let s = p.trim().replace("\\", "/")
+    while s.starts_with("./") { s = s[2..s.len()].clone() }
+    s
+}
+
+priv fn flow_domain_criticality(text_low: str) -> (u64, Vec<str>) {
+    let pts: u64 = 0
+    let reasons: Vec<str> = []
+    if text_low.contains("auth") || text_low.contains("token") || text_low.contains("jwt") || text_low.contains("ed25519") || text_low.contains("secret") || text_low.contains("crypto") {
+        pts += 22
+        reasons.push("security/auth")
+    }
+    if text_low.contains("bill") || text_low.contains("pay") || text_low.contains("charge") || text_low.contains("invoice") || text_low.contains("ledger") {
+        pts += 20
+        reasons.push("billing/ledger")
+    }
+    if text_low.contains("delete") || text_low.contains("drop") || text_low.contains("erase") || text_low.contains("shred") || text_low.contains("patch_apply") || text_low.contains("write") {
+        pts += 14
+        reasons.push("state_mutation")
+    }
+    if text_low.contains("sql") || text_low.contains("db") || text_low.contains("packfile") || text_low.contains("wal") {
+        pts += 10
+        reasons.push("persistence")
+    }
+    (std.num.min(pts, 36), move reasons)
+}
+
+priv fn is_flow_entry_file(f: IndexedSourceFile, ca: u64, ce: u64) -> bool {
+    if f.is_test || f.node_kind != .Source { return false }
+    if f.layer == .Entry || f.layer == .ServerApi { return true }
+    if !f.endpoints.is_empty() { return true }
+    for sym in f.defined_symbols {
+        let sl = std.text.ascii_lower_str(sym)
+        if sl == "main" || sl.starts_with("serve_") || sl.starts_with("handle_") || sl.starts_with("dispatch_") || sl.starts_with("run_") {
+            return true
+        }
+    }
+    ca == 0 && ce > 0
+}
+
+/// Pure helper computing bounded weighted execution flows from already-indexed files + edges.
+pub fn trace_flows_from_indexed(
+    files: [IndexedSourceFile],
+    edges: [(u64, u64, str, str)],
+    cyc_set: Set<u64>,
+    ca_arr: [u64],
+    filter_paths: [str],
+    max_flows: u64,
+    max_depth: u64,
+) -> Vec<ExecutionFlowPath> {
+    let n = files.len()
+    let flow_lim = std.num.clamp(max_flows, 1, 24)
+    let depth_lim = std.num.clamp(max_depth, 1, 6)
+    let filter_set: Set<str> = Set.new()
+    for fp in filter_paths {
+        let np = std.text.ascii_lower_str(norm_store_path(fp))
+        if !np.is_empty() { let _ = filter_set.insert(move np) }
+    }
+
+    let out_adj: Vec<Vec<(u64, str)>> = Vec.with_capacity(n)
+    let ce_cnt: Vec<u64> = Vec.filled(n, 0)
+    for _ in 0..n { out_adj.push([]) }
+    let edge_seen: Set<u64> = Set.new()
+    for (u, v, ek, sym) in edges {
+        if u == v || u >= n || v >= n { continue }
+        if ek == "tests" || files[u].is_test || files[v].is_test { continue }
+        let key = (u << 20) | v
+        if edge_seen.insert(key) {
+            out_adj[u].push((v, sym.clone()))
+            ce_cnt[u] += 1
+        }
+    }
+
+    let entries: Vec<u64> = []
+    for i in 0..n {
+        if is_flow_entry_file(files[i], ca_arr[i], ce_cnt[i]) {
+            entries.push(i)
+        }
+    }
+
+    let flows: Vec<ExecutionFlowPath> = []
+    let seen_sig: Set<str> = Set.new()
+    for start in entries {
+        let queue: std.VecDeque<(u64, Vec<u64>, Vec<str>)> = std.VecDeque.new()
+        queue.push_back((start, [start], []))
+        let per_entry_hits: u64 = 0
+        while queue.pop_front() is .Some((cur, path_ids, syms)) {
+            if per_entry_hits >= 4 || flows.len() >= flow_lim * 3 { break }
+            let has_unvisited = for (nxt, _) in out_adj[cur] {
+                let seen_p = for pid in path_ids { if pid == nxt { break true } } else { false }
+                if !seen_p { break true }
+            } else { false }
+            let is_leaf = !has_unvisited || path_ids.len() >= depth_lim + 1
+            if path_ids.len() >= 2 && is_leaf {
+                let matches_filter = if filter_set.is_empty() {
+                    true
+                } else {
+                    for pid in path_ids {
+                        let pl = std.text.ascii_lower_str(files[pid].rel_path)
+                        if filter_set.contains(pl) { break true }
+                    } else { false }
+                }
+                if matches_filter {
+                    let step_paths: Vec<str> = []
+                    let layer_set: Set<str> = Set.new()
+                    let sum_ca: u64 = 0
+                    let touches_cyc = false
+                    let domain_text = ""
+                    for k in 0..path_ids.len() {
+                        let idx = path_ids[k]
+                        if k > 0 { step_paths.push(files[idx].rel_path.clone()) }
+                        let _ = layer_set.insert(files[idx].layer.tag())
+                        sum_ca += ca_arr[idx]
+                        if cyc_set.contains(idx) { touches_cyc = true }
+                        domain_text.push("${files[idx].rel_path} ")
+                    }
+                    for s in syms { domain_text.push("$s ") }
+                    let sig = "${files[start].rel_path}>${std.text.join(step_paths, ">")}"
+                    if seen_sig.insert(move sig) {
+                        let (dom_pts, reasons) = flow_domain_criticality(std.text.ascii_lower_str(domain_text))
+                        let layers_x = layer_set.len().saturating_sub(1)
+                        let hub_pts = std.num.min(sum_ca * 2, 26)
+                        let cyc_pts: u64 = if touches_cyc { 18 } else { 0 }
+                        let lay_pts = std.num.min(layers_x * 9, 22)
+                        let dep_pts = std.num.min(step_paths.len() * 3, 12)
+                        if touches_cyc { reasons.push("tarjan_cycle") }
+                        if sum_ca >= 4 { reasons.push("high_fan_in_hub") }
+                        if layers_x >= 2 { reasons.push("cross_layer") }
+                        let crit = std.num.min(dom_pts + hub_pts + cyc_pts + lay_pts + dep_pts, 100)
+                        flows.push(ExecutionFlowPath {
+                            entry_file: files[start].rel_path.clone()
+                            entry_layer: files[start].layer.tag()
+                            steps: move step_paths
+                            symbols: syms.clone()
+                            layers_crossed: layers_x
+                            touches_cycle: touches_cyc
+                            criticality: crit
+                            criticality_reasons: move reasons
+                        })
+                        per_entry_hits += 1
+                    }
+                }
+                continue
+            }
+            if path_ids.len() >= depth_lim + 1 { continue }
+            let branched: u64 = 0
+            for (nxt, sym) in out_adj[cur] {
+                if branched >= 3 { break }
+                let already = for pid in path_ids { if pid == nxt { break true } } else { false }
+                if already { continue }
+                let np = path_ids.clone()
+                np.push(nxt)
+                let ns = syms.clone()
+                ns.push(sym.clone())
+                queue.push_back((nxt, move np, move ns))
+                branched += 1
+            }
+        }
+    }
+
+    flows.sort_by { a, b =>
+        let c = b.criticality.cmp(a.criticality)
+        if c != .Equal { c } else { a.entry_file.cmp(b.entry_file) }
+    }
+    if flows.len() > flow_lim { flows[0..flow_lim].to_vec() } else { flows }
+}
+
+/// Weighted entry-point execution flow tracer (`code-review-graph` `list_flows` / `get_affected_flows`).
+pub fn CodeGraphCache.trace_execution_flows(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+    filter_paths: [str],
+    max_flows: u64,
+    max_depth: u64,
+) -> ExecutionFlowReport needs { std.sys.Fs } {
+    let (files, _, _) = refresh_cached_sources(mut cache, jail, 384)
+    let edges = build_static_typed_edges(files)
+    let (_, cyc_set, ca_arr, ce_arr, _) = compute_arch_scc_and_coupling(files, edges)
+    let entries_cnt: u64 = 0
+    for i in 0..files.len() {
+        if is_flow_entry_file(files[i], ca_arr[i], ce_arr[i]) { entries_cnt += 1 }
+    }
+    let flows = trace_flows_from_indexed(files, edges, cyc_set, ca_arr, filter_paths, max_flows, max_depth)
+    ExecutionFlowReport {
+        files_indexed: files.len()
+        entry_points_found: entries_cnt
+        flows_returned: flows.len()
+        filter_paths: filter_paths.to_vec()
+        flows: move flows
+    }
+}
+
+priv fn is_entry_exempt_symbol(file: IndexedSourceFile, sym: str) -> bool {
+    let sl = std.text.ascii_lower_str(sym)
+    if sl == "main" || sl == "new" || sl == "default" || sl == "init" || sl == "run" || sl == "tag" || sl == "rank" {
+        return true
+    }
+    if sl.starts_with("test_") || sl.ends_with("_test") || sl.starts_with("serve_") || sl.starts_with("handle_") {
+        return true
+    }
+    if file.layer == .Entry || file.layer == .ServerApi || file.rel_path.ends_with("/lib.blood") || file.rel_path.ends_with("/mod.rs") || file.rel_path.ends_with("/index.ts") {
+        return true
+    }
+    false
+}
+
+priv fn count_occurrences_in_text(text: str, needle: str) -> u64 {
+    if needle.is_empty() || text.len() < needle.len() { return 0 }
+    let count: u64 = 0
+    let start: u64 = 0
+    while start + needle.len() <= text.len() {
+        let sub = text[start..text.len()]
+        match (try sub.find(needle)).ok() {
+            .Some(pos) => {
+                count += 1
+                start += pos + needle.len()
+                if count >= 2 { return count }
+            }
+            .None => break
+        }
+    }
+    count
+}
+
+/// Structural refactoring diagnostics (`code-review-graph` `find_large_functions` + framework-aware `dead_code`).
+pub fn CodeGraphCache.detect_code_hotspots(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+    min_lines: u64,
+    max_results: u64,
+) -> CodeHotspotsReport needs { std.sys.Fs } {
+    let (files, _, _) = refresh_cached_sources(mut cache, jail, 384)
+    let thresh = std.num.max(min_lines, 10)
+    let lim = std.num.clamp(max_results, 1, 50)
+
+    let large: Vec<LargeSymbolHotspot> = []
+    let dead: Vec<DeadSymbolCandidate> = []
+    let n = files.len()
+
+    for i in 0..n {
+        let f = files[i]
+        if f.is_test || f.node_kind != .Source { continue }
+        for sp in f.symbol_spans {
+            let span_lines = sp.end_line.saturating_sub(sp.start_line) + 1
+            if span_lines >= thresh {
+                large.push(LargeSymbolHotspot {
+                    rel_path: f.rel_path.clone()
+                    symbol: sp.name.clone()
+                    kind: sp.kind.clone()
+                    start_line: sp.start_line
+                    end_line: sp.end_line
+                    line_count: span_lines
+                })
+            }
+            if sp.name.len() >= 4 && !is_entry_exempt_symbol(f, sp.name) {
+                let short_sym = match (try sp.name.rfind(".")).ok() {
+                    .Some(dot) if dot + 1 < sp.name.len() => sp.name[(dot + 1)..sp.name.len()].clone()
+                    _ => sp.name.clone()
+                }
+                if is_entry_exempt_symbol(f, short_sym) || short_sym.len() < 4 { continue }
+                let ref_elsewhere = for j in 0..n {
+                    if j == i { continue }
+                    if files[j].referenced_idents.contains(sp.name) || files[j].referenced_idents.contains(short_sym) { break true }
+                } else { false }
+                if !ref_elsewhere && count_occurrences_in_text(f.content, short_sym) <= 1 {
+                    dead.push(DeadSymbolCandidate {
+                        rel_path: f.rel_path.clone()
+                        symbol: sp.name.clone()
+                        start_line: sp.start_line
+                        reason: "unreferenced across workspace and single-occurrence locally"
+                    })
+                }
+            }
+        }
+    }
+
+    large.sort_by { a, b =>
+        let c = b.line_count.cmp(a.line_count)
+        if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
+    }
+    dead.sort_by { a, b =>
+        let c = a.rel_path.cmp(b.rel_path)
+        if c != .Equal { c } else { a.start_line.cmp(b.start_line) }
+    }
+    if large.len() > lim { large = large[0..lim].to_vec() }
+    if dead.len() > lim { dead = dead[0..lim].to_vec() }
+
+    CodeHotspotsReport {
+        files_indexed: n
+        min_lines_threshold: thresh
+        large_symbols: move large
+        dead_symbols: move dead
+    }
+}
+
+priv fn push_unique_str(mut v: Vec<str>, s: str) {
+    for cur in v { if cur == s { return } }
+    v.push(s.clone())
+}
+
+priv fn extract_sql_table_contracts(content: str) -> (Vec<str>, Vec<str>) {
+    let provs: Vec<str> = []
+    let cons: Vec<str> = []
+    for raw_ln in content.split("\n") {
+        let ln = raw_ln.trim()
+        if ln.is_empty() || ln.starts_with("//") || ln.starts_with("#") || ln.starts_with("--") || ln.starts_with("*") {
+            continue
+        }
+        let up = std.text.ascii_upper_str(ln)
+        if up.contains("CREATE TABLE") {
+            let parts = ln.split(" ")
+            let after_table = false
+            for p in parts {
+                let pt = p.trim().replace("(", "").replace(";", "").replace("\"", "").replace("`", "")
+                let pu = std.text.ascii_upper_str(pt)
+                if pt.is_empty() || pu == "IF" || pu == "NOT" || pu == "EXISTS" { continue }
+                if pu == "TABLE" { after_table = true; continue }
+                if after_table {
+                    push_unique_str(mut provs, std.text.ascii_lower_str(pt))
+                    break
+                }
+            }
+        }
+        let has_sql_verb = (up.contains("SELECT ") && up.contains(" FROM "))
+            || up.contains("INSERT INTO ")
+            || up.contains("DELETE FROM ")
+            || (up.contains("UPDATE ") && up.contains(" SET "))
+            || up.contains("INNER JOIN ") || up.contains("LEFT JOIN ")
+        if !has_sql_verb { continue }
+        for kw in ["FROM ", "INTO ", "UPDATE ", "JOIN "] {
+            if (try up.find(kw)).ok() is .Some(pos) {
+                let rest = ln[(pos + kw.len())..ln.len()].trim()
+                let tok = ""
+                let rb: [u8] = rest
+                for b in rb {
+                    if bloodycontext.is_ascii_alnum(b) || b == '_' {
+                        let s_ch = (try std.text.from_utf8([b])).ok() ?? ""
+                        tok.push(s_ch)
+                    } else {
+                        break
+                    }
+                }
+                let tl = std.text.ascii_lower_str(tok)
+                if tl.len() >= 3 && tl != "select" && tl != "where" && tl != "values" && tl != "set" {
+                    push_unique_str(mut cons, tl)
+                }
+            }
+        }
+    }
+    (move provs, move cons)
+}
+
+priv fn extract_env_consumer_keys(content: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw_ln in content.split("\n") {
+        let ln = raw_ln.trim()
+        if ln.is_empty() || ln.starts_with("//") || ln.starts_with("#") { continue }
+        let low = std.text.ascii_lower_str(ln)
+        let reads_env = low.contains("env.var(") || low.contains("env::var(") || low.contains("getenv(")
+            || low.contains("process.env") || low.contains("os.environ") || low.contains("env::var_os(")
+        if !reads_env { continue }
+        for id in bloodycontext.transform.extract_code_identifiers(ln) {
+            if id.len() >= 4 && id.contains("_") && id.byte(0) >= 65 && id.byte(0) <= 90 {
+                let all_up = for bi in 0..id.len() {
+                    let b = id.byte(bi)
+                    if !((b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95) { break false }
+                } else { true }
+                if all_up { push_unique_str(mut out, id) }
+            }
+        }
+    }
+    out
+}
+
+priv fn extract_grpc_services(content: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw_ln in content.split("\n") {
+        let ln = raw_ln.trim()
+        if ln.starts_with("service ") {
+            let rest = ln[8..ln.len()].trim()
+            let tok = ""
+            let rb: [u8] = rest
+            for b in rb {
+                if bloodycontext.is_ascii_alnum(b) || b == '_' {
+                    let s_ch = (try std.text.from_utf8([b])).ok() ?? ""
+                    tok.push(s_ch)
+                } else { break }
+            }
+            if tok.len() >= 3 { push_unique_str(mut out, tok) }
+        }
+    }
+    out
+}
+
+/// Cross-Service Provider <-> Consumer Boundary Contract Matcher (`gortex` HTTP/Env/SQL/gRPC contracts).
+pub fn CodeGraphCache.analyze_contracts(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+) -> ServiceContractsReport needs { std.sys.Fs } {
+    let (files, _, _) = refresh_cached_sources(mut cache, jail, 384)
+    let prov_map: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    let cons_map: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    let kind_map: std.OrderedMap<str, str> = std.OrderedMap.new()
+
+    for f in files {
+        if f.is_test { continue }
+        let low_c = std.text.ascii_lower_str(f.content)
+        // 1. HTTP Route Providers vs Clients
+        for ep in f.endpoints {
+            let cid = "http:$ep"
+            kind_map.insert(cid.clone(), "http")
+            let is_client = low_c.contains("fetch(") || low_c.contains("axios") || low_c.contains("client.post") || low_c.contains("client.get") || f.layer == .Entry
+            if is_client && f.layer != .ServerApi {
+                let cv = cons_map.get_cloned(cid) ?? []
+                push_unique_str(mut cv, f.rel_path)
+                cons_map.insert(cid.clone(), move cv)
+            } else {
+                let pv = prov_map.get_cloned(cid) ?? []
+                push_unique_str(mut pv, f.rel_path)
+                prov_map.insert(cid.clone(), move pv)
+            }
+        }
+        // 2. Environment Variable Providers (Config/Infra `.env*`/Dockerfile/compose/yaml) vs Explicit Env-API Consumers (Code)
+        let is_env_prov_file = f.rel_path.contains(".env") || f.rel_path.contains("compose") || f.rel_path.contains("Dockerfile") || f.rel_path.ends_with(".yaml") || f.rel_path.ends_with(".yml")
+        if is_env_prov_file {
+            for ck in f.config_keys {
+                if ck.len() >= 4 && ck.contains("_") && ck.byte(0) >= 65 && ck.byte(0) <= 90 {
+                    let cid = "env:$ck"
+                    kind_map.insert(cid.clone(), "env")
+                    let pv = prov_map.get_cloned(cid) ?? []
+                    push_unique_str(mut pv, f.rel_path)
+                    prov_map.insert(cid.clone(), move pv)
+                }
+            }
+        } else {
+            for ek in extract_env_consumer_keys(f.content) {
+                let cid = "env:$ek"
+                kind_map.insert(cid.clone(), "env")
+                let cv = cons_map.get_cloned(cid) ?? []
+                push_unique_str(mut cv, f.rel_path)
+                cons_map.insert(cid.clone(), move cv)
+            }
+        }
+        // 3. SQL Tables (CREATE TABLE Providers vs Query Consumers)
+        let (sql_p, sql_c) = extract_sql_table_contracts(f.content)
+        for tp in sql_p {
+            let cid = "sql:table:$tp"
+            kind_map.insert(cid.clone(), "sql")
+            let pv = prov_map.get_cloned(cid) ?? []
+            push_unique_str(mut pv, f.rel_path)
+            prov_map.insert(cid.clone(), move pv)
+        }
+        for tc in sql_c {
+            let cid = "sql:table:$tc"
+            kind_map.insert(cid.clone(), "sql")
+            let cv = cons_map.get_cloned(cid) ?? []
+            push_unique_str(mut cv, f.rel_path)
+            cons_map.insert(cid.clone(), move cv)
+        }
+        // 4. gRPC Services (.proto Providers vs Source Consumers)
+        if f.rel_path.ends_with(".proto") {
+            for gs in extract_grpc_services(f.content) {
+                let cid = "grpc:$gs"
+                kind_map.insert(cid.clone(), "grpc")
+                let pv = prov_map.get_cloned(cid) ?? []
+                push_unique_str(mut pv, f.rel_path)
+                prov_map.insert(cid.clone(), move pv)
+            }
+        }
+    }
+    // Second pass: link gRPC & HTTP consumers referencing known provided IDs
+    let all_keys: Vec<str> = []
+    for k in kind_map.keys() { all_keys.push(k.clone()) }
+    for cid in all_keys {
+        if cid.starts_with("grpc:") {
+            let svc = cid[5..cid.len()].clone()
+            for f in files {
+                if f.is_test || f.rel_path.ends_with(".proto") { continue }
+                if f.content.contains(svc) {
+                    let cv = cons_map.get_cloned(cid) ?? []
+                    push_unique_str(mut cv, f.rel_path)
+                    cons_map.insert(cid.clone(), move cv)
+                }
+            }
+        } else if cid.starts_with("http:") {
+            let route = cid[5..cid.len()].clone()
+            let provs = prov_map.get_cloned(cid) ?? []
+            for f in files {
+                if f.is_test { continue }
+                let is_prov = for p in provs { if p == f.rel_path { break true } } else { false }
+                if !is_prov && f.content.contains(route) {
+                    let cv = cons_map.get_cloned(cid) ?? []
+                    push_unique_str(mut cv, f.rel_path)
+                    cons_map.insert(cid.clone(), move cv)
+                }
+            }
+        }
+    }
+
+    let entries: Vec<ServiceContractEntry> = []
+    let matched: u64 = 0
+    let orphans: u64 = 0
+    let dangling: u64 = 0
+    for cid in all_keys {
+        let k = kind_map.get_cloned(cid) ?? "contract"
+        let ps = prov_map.get_cloned(cid) ?? []
+        let cs = cons_map.get_cloned(cid) ?? []
+        if ps.is_empty() && cs.is_empty() { continue }
+        let st = if !ps.is_empty() && !cs.is_empty() {
+            matched += 1
+            "matched"
+        } else if !ps.is_empty() {
+            orphans += 1
+            "orphan_provider"
+        } else {
+            dangling += 1
+            "dangling_consumer"
+        }
+        entries.push(ServiceContractEntry {
+            contract_id: cid.clone()
+            kind: move k
+            providers: move ps
+            consumers: move cs
+            status: move st
+        })
+    }
+
+    ServiceContractsReport {
+        files_indexed: files.len()
+        matched_count: matched
+        orphan_provider_count: orphans
+        dangling_consumer_count: dangling
+        contracts: move entries
+    }
+}
+
+priv fn slice_file_lines_bounded(content: str, start_line: u64, end_line: u64, max_chars: u64) -> str {
+    let lines: Vec<str> = []
+    for ln in content.split("\n") { lines.push(ln.clone()) }
+    if lines.is_empty() { return "" }
+    let s1 = std.num.clamp(start_line, 1, lines.len())
+    let e1 = std.num.clamp(end_line, s1, lines.len())
+    let out = ""
+    for ln_no in s1..(e1 + 1) {
+        let row = "${ln_no}: ${lines[ln_no - 1]}\n"
+        if out.len() + row.len() > max_chars {
+            out.push("... [truncated to token budget]\n")
+            break
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// One-Shot Pre-Edit Minimal Context Bundle (`gortex` `get_editing_context` + BloodyContext DOX & ConceptGraph!).
+pub fn CodeGraphCache.get_editing_context(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+    eng: bloodycontext.engine.Engine,
+    target_path: str,
+    symbol_opt: Option<str>,
+    max_tokens: u64,
+) -> EditingContextReport needs { std.sys.Fs } {
+    let norm_t = norm_store_path(target_path)
+    let budget = std.num.clamp(max_tokens, 200, 8000)
+    let (files, _, _) = refresh_cached_sources(mut cache, jail, 384)
+    let edges = build_static_typed_edges(files)
+    let (_, cyc_set, ca_arr, ce_arr, inst_arr) = compute_arch_scc_and_coupling(files, edges)
+
+    let target_idx: Option<u64> = for i in 0..files.len() {
+        if files[i].rel_path == norm_t || files[i].rel_path.ends_with("/$norm_t") { break .Some(i) }
+    } else { .None }
+
+    let (layer_s, ca, ce, inst, in_cyc, def_syms, snippet): (str, u64, u64, f64, bool, Vec<str>, str) = match target_idx {
+        .Some(idx) => {
+            let f = files[idx]
+            let char_cap = budget * 2
+            let snip = match symbol_opt {
+                .Some(sym) if !sym.trim().is_empty() => {
+                    let s_trim = sym.trim()
+                    let found_sp: Option<bloodycontext.transform.SymbolSpan> = for sp in f.symbol_spans {
+                        if sp.name == s_trim || sp.name.ends_with(".$s_trim") { break .Some(sp.clone()) }
+                    } else { .None }
+                    match found_sp {
+                        .Some(sp) => slice_file_lines_bounded(f.content, sp.start_line, sp.end_line, char_cap)
+                        .None => slice_file_lines_bounded(f.content, 1, 45, char_cap)
+                    }
+                }
+                _ => slice_file_lines_bounded(f.content, 1, 50, char_cap)
+            }
+            (f.layer.tag(), ca_arr[idx], ce_arr[idx], inst_arr[idx], cyc_set.contains(idx), f.defined_symbols.clone(), move snip)
+        }
+        .None => ("Unknown", 0, 0, 0.0, false, [], "")
+    }
+
+    let callers: Vec<str> = []
+    let callees: Vec<str> = []
+    if target_idx is .Some(tidx) {
+        for (u, v, ek, sym) in edges {
+            if ek == "tests" { continue }
+            if v == tidx && u != tidx { push_unique_str(mut callers, "${files[u].rel_path} ($ek:$sym)") }
+            if u == tidx && v != tidx { push_unique_str(mut callees, "${files[v].rel_path} ($ek:$sym)") }
+        }
+    }
+    let cov_tests: Vec<str> = []
+    if (try cache.map_code_to_tests(jail, norm_t, 8)).ok() is .Some(c2t) {
+        for tm in c2t.tests { push_unique_str(mut cov_tests, tm.rel_path) }
+    }
+
+    // Matching ConceptGraph `why` rationales & stale drift status
+    let c_notes: Vec<EditingConceptNote> = []
+    let norm_t_low = std.text.ascii_lower_str(norm_t)
+    for cn in eng.gov.concepts.nodes {
+        let hit = for fr in cn.file_refs {
+            if fr == norm_t_low || fr.ends_with("/$norm_t_low") || norm_t_low.ends_with("/$fr") { break true }
+        } else { false }
+        if hit {
+            c_notes.push(EditingConceptNote {
+                id: cn.id.clone(), kind: cn.kind.clone(), summary: cn.summary.clone(),
+                why: cn.why.clone(), stale_needs_review: cn.stale_needs_review, stale_reason: cn.stale_reason.clone()
+            })
+        }
+    }
+
+    // Active DOX contract rules for target_path
+    let dox_rules: Vec<str> = []
+    for r in eng.gov.dox.active_rules_for_paths([norm_t.clone()]) {
+        dox_rules.push("[${std.text.show(r.kind)}] ${r.text}")
+    }
+
+    // Matching cross-service contracts touching target_path
+    let crep = cache.analyze_contracts(jail)
+    let rel_contracts: Vec<str> = []
+    for ce_item in crep.contracts {
+        let p_hit = for p in ce_item.providers { if p == norm_t { break true } } else { false }
+        let c_hit = for c in ce_item.consumers { if c == norm_t { break true } } else { false }
+        if p_hit || c_hit {
+            rel_contracts.push("${ce_item.contract_id} (${ce_item.status}, providers=${ce_item.providers.len()}, consumers=${ce_item.consumers.len()})")
+        }
+    }
+
+    let used_est = (snippet.len() + callers.len() * 28 + callees.len() * 24 + c_notes.len() * 80 + dox_rules.len() * 48) / 4
+    EditingContextReport {
+        target_path: move norm_t
+        layer: move layer_s
+        ca: ca
+        ce: ce
+        instability: inst
+        in_cycle: in_cyc
+        budget_tokens: budget
+        used_tokens: std.num.min(used_est, budget)
+        target_snippet: move snippet
+        defined_symbols: move def_syms
+        immediate_callers: move callers
+        immediate_callees: move callees
+        covering_tests: move cov_tests
+        concepts: move c_notes
+        active_dox_rules: move dox_rules
+        related_contracts: move rel_contracts
+    }
+}
+
+/// Pre-Mutation Structural Change Contract Gate (`gortex` `change_contract` + `verify_change` + Caller `ack`).
+/// Computes `allow | warn | refuse` + numeric `risk_score (0..100)` and records verdict in `eng.gov.change_contracts`!
+pub fn CodeGraphCache.verify_change_contract(
+    mut cache: CodeGraphCache,
+    jail: WorkspaceJail,
+    mut eng: bloodycontext.engine.Engine,
+    target_path: str,
+    symbol_opt: Option<str>,
+    unified_diff_opt: Option<str>,
+    ack_callers: [str],
+) -> ChangeContractVerdictReport needs { std.sys.Fs } {
+    let norm_t = norm_store_path(target_path)
+    let (files, _, _) = refresh_cached_sources(mut cache, jail, 384)
+    let edges = build_static_typed_edges(files)
+    let (_, cyc_set, ca_arr, _, inst_arr) = compute_arch_scc_and_coupling(files, edges)
+
+    let tidx_opt: Option<u64> = for i in 0..files.len() {
+        if files[i].rel_path == norm_t || files[i].rel_path.ends_with("/$norm_t") { break .Some(i) }
+    } else { .None }
+
+    let (ca, inst, in_cyc): (u64, f64, bool) = match tidx_opt {
+        .Some(i) => (ca_arr[i], inst_arr[i], cyc_set.contains(i))
+        .None => (0, 0.0, false)
+    }
+
+    // Immediate non-test callers requiring ack on load-bearing hubs/cycles
+    let caller_paths: Vec<str> = []
+    if tidx_opt is .Some(tidx) {
+        for (u, v, ek, _) in edges {
+            if ek == "tests" || ek == "configures" || files[u].node_kind != .Source || u == tidx || v != tidx { continue }
+            push_unique_str(mut caller_paths, files[u].rel_path)
+        }
+    }
+
+    // Affected execution flows from entry points
+    let flow_hits = trace_flows_from_indexed(files, edges, cyc_set, ca_arr, [norm_t.clone()], 6, 4)
+    let aff_flows: Vec<str> = []
+    let max_flow_crit: u64 = 0
+    for fh in flow_hits {
+        if fh.criticality > max_flow_crit { max_flow_crit = fh.criticality }
+        aff_flows.push("${fh.entry_file}->${std.text.join(fh.steps, "->")} (crit=${fh.criticality})")
+    }
+
+    // Check cross-service contracts anchored to target_path (and detect removed providers in unified_diff!)
+    let crep = cache.analyze_contracts(jail)
+    let broken_contracts: Vec<str> = []
+    let diff_removed = ""
+    if unified_diff_opt is .Some(ud) {
+        for ln in ud.split("\n") {
+            if ln.starts_with("-") && !ln.starts_with("---") {
+                diff_removed.push("$ln\n")
+            }
+        }
+    }
+    for ce_item in crep.contracts {
+        let is_prov = for p in ce_item.providers { if p == norm_t { break true } } else { false }
+        if is_prov && !ce_item.consumers.is_empty() && !diff_removed.is_empty() {
+            let token_key = if ce_item.contract_id.starts_with("http:") {
+                ce_item.contract_id[5..ce_item.contract_id.len()].clone()
+            } else if ce_item.contract_id.starts_with("sql:table:") {
+                ce_item.contract_id[10..ce_item.contract_id.len()].clone()
+            } else if ce_item.contract_id.starts_with("grpc:") {
+                ce_item.contract_id[5..ce_item.contract_id.len()].clone()
+            } else if ce_item.contract_id.starts_with("env:") {
+                ce_item.contract_id[4..ce_item.contract_id.len()].clone()
+            } else {
+                ce_item.contract_id.clone()
+            }
+            if !token_key.is_empty() && diff_removed.contains(token_key) {
+                broken_contracts.push("${ce_item.contract_id} (consumers=${std.text.join(ce_item.consumers, ",")})")
+            }
+        }
+    }
+
+    // Covering tests, DOX rules & stale ConceptGraph nodes
+    let cov_tests: Vec<str> = []
+    if (try cache.map_code_to_tests(jail, norm_t, 8)).ok() is .Some(c2t) {
+        for tm in c2t.tests { push_unique_str(mut cov_tests, tm.rel_path) }
+    }
+    let dox_rules: Vec<str> = []
+    for r in eng.gov.dox.active_rules_for_paths([norm_t.clone()]) { dox_rules.push("[${std.text.show(r.kind)}] ${r.text}") }
+    let stale_concepts: Vec<str> = []
+    let norm_t_low = std.text.ascii_lower_str(norm_t)
+    for cn in eng.gov.concepts.nodes {
+        let hit = for fr in cn.file_refs {
+            if fr == norm_t_low || fr.ends_with("/$norm_t_low") || norm_t_low.ends_with("/$fr") { break true }
+        } else { false }
+        if hit && cn.stale_needs_review { stale_concepts.push(cn.id.clone()) }
+    }
+
+    // Load-bearing requirement: require caller acks when hub fan-in >= 2 OR in Tarjan cycle OR critical flow >= 60!
+    let load_bearing = ca >= 2 || in_cyc || max_flow_crit >= 60
+    let req_acks: Vec<str> = if load_bearing { caller_paths.clone() } else { [] }
+
+    let risk_raw: u64 = ca * 10
+        + (if in_cyc { 22 } else { 0 })
+        + (max_flow_crit / 3)
+        + broken_contracts.len() * 35
+        + (if cov_tests.is_empty() && ca > 0 { 14 } else { 0 })
+        + stale_concepts.len() * 8
+    let risk_score = std.num.min(risk_raw, 100)
+
+    let sym_label = symbol_opt ?? "*"
+    let raw_verdict = if !broken_contracts.is_empty() || (load_bearing && !req_acks.is_empty()) {
+        "refuse"
+    } else if risk_score >= 40 || !dox_rules.is_empty() || !stale_concepts.is_empty() {
+        "warn"
+    } else {
+        "allow"
+    }
+    let summary = "path=$norm_t sym=$sym_label risk=$risk_score ca=$ca cycle=$in_cyc flows=${aff_flows.len()} broken=${broken_contracts.len()}"
+
+    let _ = eng.ingest(.ChangeContractRecorded {
+        target_path: norm_t.clone()
+        verdict: raw_verdict.clone()
+        risk_score: risk_score
+        required_acks: move req_acks
+        acknowledged_callers: ack_callers.to_vec()
+        affected_flows: aff_flows.clone()
+        broken_contracts: broken_contracts.clone()
+        summary: summary.clone()
+    })
+    let stored = eng.gov.change_contracts.query_contracts(.Some(norm_t.clone()), 1)
+    let (eff_verdict, missing_acks, eff_acks): (str, Vec<str>, Vec<str>) = if !stored.is_empty() {
+        (stored[0].verdict.clone(), stored[0].required_acks.clone(), stored[0].acknowledged_callers.clone())
+    } else {
+        (raw_verdict, [], ack_callers.to_vec())
+    }
+
+    ChangeContractVerdictReport {
+        target_path: move norm_t
+        verdict: move eff_verdict
+        risk_score: risk_score
+        in_cycle: in_cyc
+        ca: ca
+        instability: inst
+        missing_acks: move missing_acks
+        acknowledged_callers: move eff_acks
+        affected_flows: move aff_flows
+        broken_contracts: move broken_contracts
+        stale_concepts: move stale_concepts
+        active_dox_rules: move dox_rules
+        covering_tests: move cov_tests
+        summary: move summary
+    }
+}
+
+test "store v16: execution flows, hotspots/dead-code, cross-service contracts, editing context & change_contract gate" {
+    provide { std.sys.MemFs } {
+        provide { bloodycontext.adapters.PatternMatcher.Literal } {
+            let root = "/ws_v16"
+            std.sys.Fs.make_dir_all("$root/src/server")?
+            std.sys.Fs.make_dir_all("$root/src/auth")?
+            std.sys.Fs.make_dir_all("$root/src/billing")?
+            std.sys.Fs.make_dir_all("$root/sql")?
+            std.sys.Fs.make_dir_all("$root/tests")?
+
+            std.sys.write_text("$root/src/server/api.rs", "use crate::auth::token::verify_token;\nuse crate::billing::charge::charge_card;\npub fn handle_charge() -> bool { let _r = \"/v1/charge\"; let _q = \"SELECT * FROM invoices\"; verify_token() && charge_card() }\n")?
+            std.sys.write_text("$root/src/auth/token.rs", "pub fn verify_token() -> bool { let _k = std::env::var(\"AUTH_SIGNING_KEY\"); true }\npub fn obsolete_unused_helper() -> u64 { 42 }\n")?
+            std.sys.write_text("$root/src/billing/charge.rs", "use crate::auth::token::verify_token;\npub fn charge_card() -> bool { let _r = \"/v1/charge\"; verify_token() }\n")?
+            std.sys.write_text("$root/sql/schema.sql", "CREATE TABLE invoices (id INT PRIMARY KEY, amount INT);\n")?
+            std.sys.write_text("$root/.env.example", "AUTH_SIGNING_KEY=dev_secret\n")?
+            std.sys.write_text("$root/tests/token_test.rs", "use crate::auth::token::verify_token;\nfn test_verify() { assert!(verify_token()); }\n")?
+
+            let jail = WorkspaceJail.new(root, false)
+            let cache = CodeGraphCache.new(root)
+            let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v16())
+            let _ = eng.ingest(.ConceptUpserted {
+                concept_id: "auth_token"
+                kind: "module"
+                parent_id: .None
+                summary: "Stateless token verifier"
+                why: "Zero-DB constant-time edge auth"
+                file_refs: ["src/auth/token.rs"]
+                links: []
+            })
+
+            // 1. Entry-point execution flows & criticality
+            let fl = cache.trace_execution_flows(jail, ["src/auth/token.rs"], 6, 4)
+            assert fl.flows_returned >= 1 && fl.flows[0].criticality >= 20
+
+            // 2. Dead-symbol & large-function hotspot detection
+            let hs = cache.detect_code_hotspots(jail, 2, 10)
+            let found_dead = for d in hs.dead_symbols { if d.symbol == "obsolete_unused_helper" { break true } } else { false }
+            assert found_dead
+
+            // 3. Cross-service contracts (SQL table `invoices` + env `AUTH_SIGNING_KEY`)
+            let ct = cache.analyze_contracts(jail)
+            assert ct.matched_count >= 2
+
+            // 4. One-shot pre-edit context bundle
+            let ec = cache.get_editing_context(jail, eng, "src/auth/token.rs", .Some("verify_token"), 1200)
+            assert ec.ca >= 2 && ec.immediate_callers.len() >= 2 && ec.concepts.len() == 1 && ec.target_snippet.contains("verify_token")
+
+            // 5. Structural change_contract gate: refuses without caller ack, allows/warns once acknowledged!
+            let v1 = cache.verify_change_contract(jail, mut eng, "src/auth/token.rs", .Some("verify_token"), .None, [])
+            assert v1.verdict == "refuse" && v1.missing_acks.len() >= 2
+            let v2 = cache.verify_change_contract(jail, mut eng, "src/auth/token.rs", .Some("verify_token"), .None, ["src/server/api.rs", "src/billing/charge.rs"])
+            assert v2.verdict != "refuse" && v2.missing_acks.is_empty()
+        }
+    }
+}

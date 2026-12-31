@@ -3200,3 +3200,217 @@ test "governance v15: hierarchical ConceptGraph, file_refs drift detection, two-
     assert left.list_conflicts().is_empty()
     assert left.scrub_matching("double charges") == 1
 }
+
+// ============================================================================
+// v16 Pre-Mutation Change Contract & Caller Acknowledgement Ledger (inspired by Gortex)
+// ============================================================================
+
+/// Recorded structural pre-edit verdict (`allow | warn | refuse`) + caller acknowledgement ledger (`v16`).
+@derive(Show, std.Json)
+pub struct ChangeContractRecord {
+    pub contract_id: str
+    pub target_path: str
+    pub verdict: str
+    pub risk_score: u64
+    pub required_acks: Vec<str>
+    pub acknowledged_callers: Vec<str>
+    pub affected_flows: Vec<str>
+    pub broken_contracts: Vec<str>
+    pub summary: str
+    pub updated_turn: u64
+}
+
+/// Deterministic ledger tracking structural change contracts & load-bearing caller acknowledgements (`caps: []`).
+@derive(Show, std.Json)
+pub struct ChangeContractLedger {
+    pub records: Vec<ChangeContractRecord>
+}
+
+pub fn ChangeContractLedger.new() -> ChangeContractLedger {
+    ChangeContractLedger { records: [] }
+}
+
+/// Upserts a structural change-contract verdict for `target_path`, merging acknowledged callers cleanly.
+pub fn ChangeContractLedger.record_verdict(
+    mut l: ChangeContractLedger,
+    target_path: str,
+    verdict: str,
+    risk_score: u64,
+    required_acks: [str],
+    acknowledged_callers: [str],
+    affected_flows: [str],
+    broken_contracts: [str],
+    summary: str,
+    turn: u64,
+) -> ChangeContractRecord {
+    let norm_p = norm_file_ref_path(target_path)
+    let ack_set: Set<str> = Set.new()
+    for a in acknowledged_callers {
+        let na = norm_file_ref_path(a)
+        if !na.is_empty() { let _ = ack_set.insert(move na) }
+    }
+    // Preserve prior acknowledgements for the same target path!
+    for cur in l.records {
+        if cur.target_path == norm_p {
+            for pa in cur.acknowledged_callers {
+                let _ = ack_set.insert(pa.clone())
+            }
+            break
+        }
+    }
+    let clean_acks: Vec<str> = []
+    for a in ack_set.items_view() { clean_acks.push(a.clone()) }
+    clean_acks.sort_by { a, b => a.cmp(b) }
+
+    let rem_req: Vec<str> = []
+    let seen_r: Set<str> = Set.new()
+    for r in required_acks {
+        let nr = norm_file_ref_path(r)
+        if !nr.is_empty() && !ack_set.contains(nr) && seen_r.insert(nr.clone()) {
+            rem_req.push(move nr)
+        }
+    }
+    let eff_verdict = std.text.ascii_lower_str(verdict.trim())
+    let final_verdict = if eff_verdict == "refuse" && rem_req.is_empty() && broken_contracts.is_empty() {
+        if risk_score >= 45 { "warn" } else { "allow" }
+    } else if eff_verdict == "allow" || eff_verdict == "warn" || eff_verdict == "refuse" {
+        eff_verdict
+    } else {
+        if !rem_req.is_empty() || !broken_contracts.is_empty() { "refuse" }
+        else if risk_score >= 45 { "warn" } else { "allow" }
+    }
+    let cid = "cc_${norm_p.replace("/", "_").replace(".", "_")}"
+    let rec = ChangeContractRecord {
+        contract_id: move cid
+        target_path: norm_p.clone()
+        verdict: move final_verdict
+        risk_score: std.num.min(risk_score, 100)
+        required_acks: move rem_req
+        acknowledged_callers: move clean_acks
+        affected_flows: affected_flows.to_vec()
+        broken_contracts: broken_contracts.to_vec()
+        summary: summary.trim()
+        updated_turn: turn
+    }
+    let updated = false
+    for i in 0..l.records.len() {
+        if l.records[i].target_path == norm_p {
+            l.records[i] = rec.clone()
+            updated = true
+            break
+        }
+    }
+    if !updated { l.records.push(rec.clone()) }
+    rec
+}
+
+/// Queries recorded change contracts (optionally filtered by `target_path`, sorted by highest risk first).
+pub fn ChangeContractLedger.query_contracts(
+    l: ChangeContractLedger,
+    target_path: Option<str>,
+    limit: u64,
+) -> Vec<ChangeContractRecord> {
+    let lim = std.num.max(limit, 1)
+    let filt = match target_path {
+        .Some(p) if !p.trim().is_empty() => norm_file_ref_path(p)
+        _ => ""
+    }
+    let out: Vec<ChangeContractRecord> = []
+    for r in l.records {
+        if filt.is_empty() || r.target_path == filt || r.target_path.contains(filt) {
+            out.push(r.clone())
+        }
+    }
+    out.sort_by { a, b =>
+        let c = b.risk_score.cmp(a.risk_score)
+        if c != .Equal { c } else { b.updated_turn.cmp(a.updated_turn) }
+    }
+    if out.len() > lim { out[0..lim].to_vec() } else { out }
+}
+
+/// Finds change contracts relevant to `query` or `active_paths` (strictly zero-noise on unrelated queries!).
+pub fn ChangeContractLedger.match_for_query(
+    l: ChangeContractLedger,
+    query: str,
+    active_paths: [str],
+    limit: u64,
+) -> Vec<ChangeContractRecord> {
+    if l.records.is_empty() { return [] }
+    let ql = std.text.ascii_lower_str(query.trim())
+    let asks_contract = ql.contains("contract") || ql.contains("verdict") || ql.contains("risk")
+        || ql.contains("flow") || ql.contains("guard") || ql.contains("refuse") || ql.contains("ack")
+    let q_paths = bloodycontext.transform.extract_file_paths(query)
+    let norm_paths: Vec<str> = []
+    for ap in active_paths { norm_paths.push(norm_file_ref_path(ap)) }
+    for qp in q_paths { norm_paths.push(norm_file_ref_path(qp)) }
+
+    let hits: Vec<ChangeContractRecord> = []
+    for r in l.records {
+        let path_hit = for np in norm_paths {
+            if !np.is_empty() && (r.target_path == np || r.target_path.ends_with("/$np") || np.ends_with("/${r.target_path}")) {
+                break true
+            }
+        } else { false }
+        let flow_hit = for fl in r.affected_flows {
+            let fll = std.text.ascii_lower_str(fl)
+            if !fll.is_empty() && ql.contains(fll) { break true }
+        } else { false }
+        let broken_hit = for bc in r.broken_contracts {
+            let bcl = std.text.ascii_lower_str(bc)
+            if !bcl.is_empty() && ql.contains(bcl) { break true }
+        } else { false }
+        if path_hit || flow_hit || broken_hit || (asks_contract && (r.verdict == "refuse" || r.risk_score >= 50)) {
+            hits.push(r.clone())
+        }
+    }
+    hits.sort_by { a, b =>
+        let c = b.risk_score.cmp(a.risk_score)
+        if c != .Equal { c } else { b.updated_turn.cmp(a.updated_turn) }
+    }
+    let lim = std.num.max(limit, 1)
+    if hits.len() > lim { hits[0..lim].to_vec() } else { hits }
+}
+
+/// GDPR erasure: removes any change-contract record matching `needle_lower`.
+pub fn ChangeContractLedger.scrub_matching(mut l: ChangeContractLedger, needle_lower: str) -> u64 {
+    if needle_lower.is_empty() { return 0 }
+    let removed: u64 = 0
+    let kept: Vec<ChangeContractRecord> = []
+    for r in move std.mem.take(mut l.records) {
+        let hay = std.text.ascii_lower_str(
+            "${r.target_path} ${r.summary} ${std.text.join(r.required_acks, " ")} ${std.text.join(r.affected_flows, " ")} ${std.text.join(r.broken_contracts, " ")}"
+        )
+        if hay.contains(needle_lower) {
+            removed += 1
+        } else {
+            kept.push(move r)
+        }
+    }
+    l.records = move kept
+    removed
+}
+
+test "governance v16: ChangeContractLedger verdict/ack lifecycle, query matching & GDPR scrubbing" {
+    let led = ChangeContractLedger.new()
+    let r1 = led.record_verdict(
+        "src/auth/token.rs", "refuse", 82,
+        ["src/server/gateway.rs", "src/billing/checkout.rs"], [],
+        ["api_login -> auth_verify"], ["http:POST:/v1/verify"],
+        "High fan-in auth hub requires caller acknowledgement", 1
+    )
+    assert r1.verdict == "refuse" && r1.required_acks.len() == 2 && r1.risk_score == 82
+
+    // Acknowledge callers and clear broken contract -> verdict promotes from refuse -> warn!
+    let r2 = led.record_verdict(
+        "src/auth/token.rs", "refuse", 65,
+        ["src/server/gateway.rs", "src/billing/checkout.rs"],
+        ["src/server/gateway.rs", "src/billing/checkout.rs"],
+        ["api_login -> auth_verify"], [],
+        "Callers acknowledged before refactor", 2
+    )
+    assert r2.verdict == "warn" && r2.required_acks.is_empty() && r2.acknowledged_callers.len() == 2
+
+    let hits = led.match_for_query("Check change contract for src/auth/token.rs", [], 3)
+    assert hits.len() == 1 && hits[0].target_path == "src/auth/token.rs"
+    assert led.scrub_matching("api_login") == 1 && led.records.is_empty()
+}

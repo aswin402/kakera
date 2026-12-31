@@ -15,6 +15,7 @@ pub struct McpConfig {
     pub read_only: bool
     pub tool_profile: str = "full"
     pub allowed_tools: Vec<str> = []
+    pub wire_format: str = "json"
 }
 
 pub fn McpConfig.default() -> McpConfig {
@@ -27,6 +28,7 @@ pub fn McpConfig.default() -> McpConfig {
         read_only: false
         tool_profile: "full"
         allowed_tools: []
+        wire_format: "json"
     }
 }
 
@@ -57,6 +59,7 @@ pub fn mcp_tool_in_profile(suffix: str, profile: str, allowed_tools: [str]) -> b
             | "impact_ripple" | "map_code_to_tests" | "trace_to_code" | "grep_workspace"
             | "guided_tour" | "query_project_graph" | "query_hyperedges"
             | "understand_concepts" | "analyze_architecture"
+            | "get_editing_context" | "verify_change_contract" | "trace_execution_flows"
             | "manage_skill" | "manage_spec" | "check_dox_drift" | "query_claims" => true
             _ => false
         }
@@ -150,6 +153,12 @@ pub fn mcp_tool_specs() -> Vec<(str, str)> {
         ("understand_concepts", "List top-level project concept roots (list_roots_only=true) or query concepts with parent, children, neighbors, why rationale & stale drift alerts"),
         ("list_conflicts", "List unresolved Git-branch / worktree ConceptGraph merge conflicts grouped by merge_group_id"),
         ("resolve_conflict", "Resolve a ConceptGraph merge conflict into the canonical concept ID with verified summary, why rationale, and file_refs"),
+        ("trace_execution_flows", "Trace bounded weighted execution flows from CLI/API/main entry points with security/hub/cycle criticality scores (optionally filtered to modified paths)"),
+        ("detect_code_hotspots", "Detect oversized function/struct hotspots exceeding min_lines and framework-aware unreferenced dead symbols"),
+        ("analyze_contracts", "Match cross-service provider/consumer boundary contracts across HTTP routes, env vars, SQL tables, and gRPC services"),
+        ("get_editing_context", "One-shot token-budgeted pre-edit context bundle: target snippet, coupling, immediate callers/callees, tests, ConceptGraph why/drift, DOX rules & contracts"),
+        ("verify_change_contract", "Pre-mutation structural safety gate (allow|warn|refuse + risk_score 0..100) checking cycles, hubs, critical flows, broken contracts & caller acknowledgements"),
+        ("query_change_contracts", "Query recorded pre-mutation ChangeContract verdicts, missing caller acknowledgements, and affected execution flows"),
         ("begin_subtask", "Open a scoped sub-trajectory Context-Folding frame (isolates messy exploration from outer KV prefix)"),
         ("finish_subtask", "Atomically fold a completed subtask into one dense Observation block while preserving kept artifacts"),
         ("read_slice", "O(match) symlink-safe confined file read returning only target line range or exact symbol body"),
@@ -659,6 +668,21 @@ priv fn dispatch_mcp_tool(
             let rel = json_get_str(args, "path", "")
             let diff = json_get_str(args, "unified_diff", json_get_str(args, "diff", ""))
             let dry = json_get_bool(args, "dry_run", false)
+            let enforce = json_get_bool(args, "enforce_contract", false)
+            let acks = json_get_str_list(args, "ack_callers")
+            if enforce && !dry {
+                let cc_rep = srv.code_cache.verify_change_contract(jail, mut eng, rel, .None, .Some(diff.clone()), acks)
+                if cc_rep.verdict == "refuse" {
+                    let _ = srv.pool.put(ns, move eng)
+                    return bloodycontext.tools.ToolOutput {
+                        ok: false
+                        tool: "patch_apply"
+                        summary: "refused by change_contract (risk=${cc_rep.risk_score}, missing_acks=${cc_rep.missing_acks.len()}, broken=${cc_rep.broken_contracts.len()})"
+                        payload_json: std.json.encode(cc_rep)
+                        tokens_affected: 0
+                    }
+                }
+            }
             try {
                 let res = jail.patch_apply(rel, diff, dry)?
                 if !dry {
@@ -905,6 +929,82 @@ priv fn dispatch_mcp_tool(
                     reason: json_get_str(args, "reason", "verified")
                 })
             }
+        }
+        "trace_execution_flows" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let filt = json_get_str_list(args, "filter_paths")
+            let max_f = json_get_u64(args, "max_flows", 12)
+            let max_d = json_get_u64(args, "max_depth", 4)
+            let rep = srv.code_cache.trace_execution_flows(jail, filt, max_f, max_d)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "trace_execution_flows",
+                "entries=${rep.entry_points_found} flows=${rep.flows_returned}",
+                std.json.encode(rep), rep.flows_returned
+            )
+        }
+        "detect_code_hotspots" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let min_l = json_get_u64(args, "min_lines", 80)
+            let max_r = json_get_u64(args, "max_results", 20)
+            let rep = srv.code_cache.detect_code_hotspots(jail, min_l, max_r)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "detect_code_hotspots",
+                "large=${rep.large_symbols.len()} dead=${rep.dead_symbols.len()}",
+                std.json.encode(rep), rep.large_symbols.len() + rep.dead_symbols.len()
+            )
+        }
+        "analyze_contracts" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let rep = srv.code_cache.analyze_contracts(jail)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "analyze_contracts",
+                "matched=${rep.matched_count} orphan_providers=${rep.orphan_provider_count} dangling_consumers=${rep.dangling_consumer_count}",
+                std.json.encode(rep), rep.contracts.len()
+            )
+        }
+        "get_editing_context" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let p = json_get_str(args, "path", "")
+            if p.trim().is_empty() {
+                bloodycontext.tools.ToolOutput.err("get_editing_context", "missing required parameter: path")
+            } else {
+                let sym_s = json_get_str(args, "symbol", "")
+                let sym_opt: Option<str> = if sym_s.trim().is_empty() { .None } else { .Some(move sym_s) }
+                let max_t = json_get_u64(args, "max_tokens", 1_200)
+                let rep = srv.code_cache.get_editing_context(jail, eng, p, sym_opt, max_t)
+                bloodycontext.tools.ToolOutput.ok_json(
+                    "get_editing_context",
+                    "path=${rep.target_path} ca=${rep.ca} callers=${rep.immediate_callers.len()} concepts=${rep.concepts.len()} dox=${rep.active_dox_rules.len()}",
+                    std.json.encode(rep), rep.used_tokens
+                )
+            }
+        }
+        "verify_change_contract" => {
+            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let p = json_get_str(args, "path", "")
+            if p.trim().is_empty() {
+                bloodycontext.tools.ToolOutput.err("verify_change_contract", "missing required parameter: path")
+            } else {
+                let sym_s = json_get_str(args, "symbol", "")
+                let sym_opt: Option<str> = if sym_s.trim().is_empty() { .None } else { .Some(move sym_s) }
+                let ud_s = json_get_str(args, "unified_diff", "")
+                let ud_opt: Option<str> = if ud_s.trim().is_empty() { .None } else { .Some(move ud_s) }
+                let acks = json_get_str_list(args, "ack_callers")
+                let rep = srv.code_cache.verify_change_contract(jail, mut eng, p, sym_opt, ud_opt, acks)
+                bloodycontext.tools.ToolOutput.ok_json(
+                    "verify_change_contract",
+                    "verdict=${rep.verdict} risk=${rep.risk_score} missing_acks=${rep.missing_acks.len()} broken=${rep.broken_contracts.len()}",
+                    std.json.encode(rep), 1
+                )
+            }
+        }
+        "query_change_contracts" => {
+            let p = json_get_str(args, "path", json_get_str(args, "target_path", ""))
+            let p_opt: Option<str> = if p.trim().is_empty() { .None } else { .Some(move p) }
+            eng.execute_tool(.QueryChangeContracts {
+                target_path: move p_opt
+                limit: json_get_u64(args, "limit", 8)
+            })
         }
         "load_okf_dir" => {
             let dir = json_get_str(args, "dir", ".")
@@ -1353,6 +1453,39 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_prop(mut wp, "reason", "string", "Resolution verification note")
                 reqs.push("merge_group_id"); reqs.push("summary")
             }
+            "trace_execution_flows" => {
+                write_schema_array_prop(mut wp, "filter_paths", "string", "Optional file paths to filter affected execution flows")
+                write_schema_prop(mut wp, "max_flows", "integer", "Hard flow ceiling (default: 12)")
+                write_schema_prop(mut wp, "max_depth", "integer", "Maximum BFS hop depth (default: 4)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+            }
+            "detect_code_hotspots" => {
+                write_schema_prop(mut wp, "min_lines", "integer", "Minimum line span for large-symbol hotspots (default: 80)")
+                write_schema_prop(mut wp, "max_results", "integer", "Maximum hotspots/dead symbols to return (default: 20)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+            }
+            "analyze_contracts" => {
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+            }
+            "get_editing_context" => {
+                write_schema_prop(mut wp, "path", "string", "Relative workspace path to prepare for editing")
+                write_schema_prop(mut wp, "symbol", "string", "Optional target symbol name to slice verbatim")
+                write_schema_prop(mut wp, "max_tokens", "integer", "Strict token budget (default: 1200)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+                reqs.push("path")
+            }
+            "verify_change_contract" => {
+                write_schema_prop(mut wp, "path", "string", "Target workspace file path to verify before mutating")
+                write_schema_prop(mut wp, "symbol", "string", "Optional target symbol name")
+                write_schema_prop(mut wp, "unified_diff", "string", "Optional proposed unified diff to inspect for broken contracts")
+                write_schema_array_prop(mut wp, "ack_callers", "string", "Callers explicitly acknowledged by the agent")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+                reqs.push("path")
+            }
+            "query_change_contracts" => {
+                write_schema_prop(mut wp, "path", "string", "Optional path filter")
+                write_schema_prop(mut wp, "limit", "integer", "Max records to return (default: 8)")
+            }
             "load_okf_dir" | "load_dox_dir" => {
                 write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
                 reqs.push("dir")
@@ -1415,7 +1548,7 @@ pub fn McpServer.handle_json_line(
                     wr.key("serverInfo")
                     wr.object { mut ws =>
                         ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.1.4")
+                        ws.key("version"); ws.str("0.1.5")
                     }
                 }
             }
@@ -1465,7 +1598,13 @@ pub fn McpServer.handle_json_line(
                 .Some(a) => a.to_owned()
                 .None => std.json.Value.Null
             }
+            let req_fmt = std.text.ascii_lower_str(json_get_str(args, "format", srv.config.wire_format))
             let out = dispatch_mcp_tool(mut srv, bare, args)
+            let wire_text = if out.ok && (req_fmt == "compact" || req_fmt == "bcx1") {
+                bloodycontext.transform.encode_bcx1_compact(out.payload_json)
+            } else {
+                out.payload_json
+            }
             w.object { mut w2 =>
                 w2.key("jsonrpc"); w2.str("2.0")
                 write_jsonrpc_id(mut w2, id_val)
@@ -1476,7 +1615,7 @@ pub fn McpServer.handle_json_line(
                     wr.array { mut wa =>
                         wa.object { mut wc =>
                             wc.key("type"); wc.str("text")
-                            wc.key("text"); wc.str(out.payload_json)
+                            wc.key("text"); wc.str(wire_text)
                         }
                     }
                 }
@@ -1527,7 +1666,7 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 78 tools, progressive tool profiles, analyze_architecture, trace_call_chain, ConceptGraph, Hyperedges, Vault & Claim minting" {
+test "mcp: 84 tools, progressive profiles, bcx1 compact wire, flows/hotspots/contracts/edit_ctx/change_contract, ConceptGraph & Vault" {
     provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
         std.sys.Fs.make_dir_all("/mcp_repo/src")?
         std.sys.Fs.make_dir_all("/mcp_repo/tests")?
@@ -1537,15 +1676,29 @@ test "mcp: 78 tools, progressive tool profiles, analyze_architecture, trace_call
         let cfg = McpConfig { workspace_root: "/mcp_repo", ..McpConfig.default() }
         let srv = McpServer.new(cfg)
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
-        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.4")
+        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.5")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        let full_len: u64 = match list_r { .Some(s) => { assert s.contains("bloodycontext_explore_code") && s.contains("bloodycontext_query_hyperedges") && s.contains("bloodycontext_export_vault") && s.contains("bloodycontext_analyze_architecture") && s.contains("bloodycontext_trace_call_chain") && s.contains("bloodycontext_upsert_concept") && s.contains("bloodycontext_understand_concepts") && s.contains("bloodycontext_list_conflicts") && s.contains("bloodycontext_resolve_conflict") && mcp_tool_specs().len() == 78; s.len() }, .None => 0 }
+        let full_len: u64 = match list_r { .Some(s) => { assert s.contains("bloodycontext_explore_code") && s.contains("bloodycontext_query_hyperedges") && s.contains("bloodycontext_export_vault") && s.contains("bloodycontext_analyze_architecture") && s.contains("bloodycontext_trace_call_chain") && s.contains("bloodycontext_upsert_concept") && s.contains("bloodycontext_understand_concepts") && s.contains("bloodycontext_list_conflicts") && s.contains("bloodycontext_resolve_conflict") && s.contains("bloodycontext_trace_execution_flows") && s.contains("bloodycontext_detect_code_hotspots") && s.contains("bloodycontext_analyze_contracts") && s.contains("bloodycontext_get_editing_context") && s.contains("bloodycontext_verify_change_contract") && s.contains("bloodycontext_query_change_contracts") && mcp_tool_specs().len() == 84; s.len() }, .None => 0 }
 
-        // Progressive minimal profile cuts Turn-1 schema payload by >85% while keeping all 78 tools callable!
+        // Progressive minimal profile cuts Turn-1 schema payload by >85% while keeping all 84 tools callable!
         let min_srv = McpServer.new(McpConfig { workspace_root: "/mcp_repo", tool_profile: "minimal", ..McpConfig.default() })
         let min_list = min_srv.handle_json_line(r#"{"jsonrpc":"2.0","id":20,"method":"tools/list"}"#)
         assert min_list is .Some(ms) && ms.contains("bloodycontext_explore_code") && !ms.contains("bloodycontext_export_okf_dir") && ms.len() * 4 < full_len
+
+        // Live v16 tools + bcx1 compact wire format!
+        let ec_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"bloodycontext_get_editing_context","arguments":{"path":"src/auth.rs","symbol":"VerifyTokenV13","format":"compact"}}}"#)
+        assert ec_r is .Some(ecs) && !ecs.contains("\"isError\":true") && ecs.contains("@bcx1") && ecs.contains("VerifyTokenV13")
+        let vc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"bloodycontext_verify_change_contract","arguments":{"path":"src/auth.rs","symbol":"VerifyTokenV13"}}}"#)
+        assert vc_r is .Some(vcs) && !vcs.contains("\"isError\":true") && vcs.contains("verdict")
+        let fl_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"bloodycontext_trace_execution_flows","arguments":{"max_flows":5}}}"#)
+        assert fl_r is .Some(fls) && !fls.contains("\"isError\":true") && fls.contains("entry_points_found")
+        let hs_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"bloodycontext_detect_code_hotspots","arguments":{"min_lines":2}}}"#)
+        assert hs_r is .Some(hss) && !hss.contains("\"isError\":true") && hss.contains("large_symbols")
+        let ac_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"bloodycontext_analyze_contracts","arguments":{}}}"#)
+        assert ac_r is .Some(acs) && !acs.contains("\"isError\":true") && acs.contains("matched_count")
+        let qcc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"bloodycontext_query_change_contracts","arguments":{}}}"#)
+        assert qcc_r is .Some(qccs) && !qccs.contains("\"isError\":true") && qccs.contains("src/auth.rs")
 
         // Live explore_code, diff_impact, guided_tour, audit_graph_health, analyze_architecture & trace_call_chain!
         let ex_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"bloodycontext_explore_code","arguments":{"query":"VerifyTokenV13","max_tokens":800}}}"#)

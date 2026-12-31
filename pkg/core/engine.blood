@@ -33,6 +33,7 @@ pub struct GovernanceCoordinator {
     pub decisions: bloodycontext.governance.DecisionLedger
     pub memory_bank: bloodycontext.governance.MemoryBank
     pub concepts: bloodycontext.governance.ConceptGraph
+    pub change_contracts: bloodycontext.governance.ChangeContractLedger
     pub ttsr: bloodycontext.adapters.TtsrEngine
     pub subagents: bloodycontext.adapters.SubagentCoordinator
     pub profile: bloodycontext.adapters.DualTimescaleProfile
@@ -200,6 +201,7 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
             decisions: bloodycontext.governance.DecisionLedger.new()
             memory_bank: bloodycontext.governance.MemoryBank.new()
             concepts: bloodycontext.governance.ConceptGraph.new()
+            change_contracts: bloodycontext.governance.ChangeContractLedger.new()
             ttsr: bloodycontext.adapters.TtsrEngine.new()
             subagents: bloodycontext.adapters.SubagentCoordinator.new()
             profile: bloodycontext.adapters.DualTimescaleProfile.new()
@@ -1457,6 +1459,20 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         .ConceptUpserted { concept_id, kind, parent_id, summary, why, file_refs, links } => {
             if e.config.flags.graph.concept_graph_and_arch_metrics {
                 let _ = e.gov.concepts.upsert_concept(concept_id, kind, parent_id, summary, why, file_refs, links, turn)
+            }
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .ChangeContractRecorded { target_path, verdict, risk_score, required_acks, acknowledged_callers, affected_flows, broken_contracts, summary } => {
+            if e.config.flags.graph.change_contract_and_flows {
+                let _ = e.gov.change_contracts.record_verdict(
+                    target_path, verdict, risk_score, required_acks, acknowledged_callers,
+                    affected_flows, broken_contracts, summary, turn
+                )
             }
             let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
             return IngestResult {
@@ -3607,6 +3623,36 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
         }
     }
+    // v16 Pre-Mutation Change Contract & Affected Critical Execution Flow Card (zero-duplication!):
+    if e.config.flags.graph.change_contract_and_flows && !e.gov.change_contracts.records.is_empty() && !q.is_empty() {
+        let cc_hits = e.gov.change_contracts.match_for_query(q, e.active_paths, 2)
+        let cc_blk = ""
+        for cc in cc_hits {
+            let already_in = for wm in wire_msgs {
+                if !cc.summary.is_empty() && wm.content.contains(cc.summary) { break true }
+            } else { false }
+            if already_in { continue }
+            let ack_s = if cc.required_acks.is_empty() { "" } else { " req_acks=${std.text.join(cc.required_acks, ",")}" }
+            let fl_s = if cc.affected_flows.is_empty() { "" } else { " flows=${std.text.join(cc.affected_flows, ";")}" }
+            let br_s = if cc.broken_contracts.is_empty() { "" } else { " broken=${std.text.join(cc.broken_contracts, ",")}" }
+            cc_blk.push("[CHANGE_CONTRACT verdict=${cc.verdict} risk=${cc.risk_score} path=${cc.target_path}$ack_s$fl_s$br_s] ${cc.summary}\n")
+        }
+        if !cc_blk.is_empty() {
+            let cc_toks = e.sched.ingress.estimate_tokens(cc_blk)
+            if wire_tok_acc + cc_toks <= hard_budget.saturating_sub(32) {
+                wire_tok_acc += cc_toks
+                z3.push(cc_blk)
+                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    role: "system"
+                    content: move cc_blk
+                    node_id: 0
+                    cache_breakpoint: false
+                    skip_kv_save: false
+                    in_ssd_tier: false
+                })
+            }
+        }
+    }
     // v14 HyperGraphRAG Joint N-ary Fact Card (strict Zero-Duplication Backstop!):
     // Surfaces multi-entity joint hyperedges (`matched_entities >= 2`) ONLY when none of their source nodes
     // survived full L3/L2 selection under tight 4K/8K SLM pressure!
@@ -3879,7 +3925,7 @@ pub fn Engine.forget_semantic(
         e.index.bm25.scrub_matching(needle)
         mut_lessons = e.analysis.ssa.scrub_matching(needle)
         mut_decisions = e.gov.decisions.redact_matching_decisions(needle)
-        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle) + e.index.graph.purge_matching_hyperedges(needle) + e.gov.memory_bank.redact_matching(needle) + e.gov.concepts.scrub_matching(needle)
+        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle) + e.index.graph.purge_matching_hyperedges(needle) + e.gov.memory_bank.redact_matching(needle) + e.gov.concepts.scrub_matching(needle) + e.gov.change_contracts.scrub_matching(needle)
         mut_asks = e.gov.guard.scrub_matching(needle) + e.gov.profile.scrub_matching(needle)
         e.sched.lookahead.scrub_matching(needle)
     }
@@ -4676,6 +4722,14 @@ pub fn Engine.execute_tool(
                 )
                 .None => bloodycontext.tools.ToolOutput.err("resolve_conflict", "unknown merge_group_id '$merge_group_id'")
             }
+        }
+        .QueryChangeContracts { target_path, limit } => {
+            let cs = e.gov.change_contracts.query_contracts(target_path, limit)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "query_change_contracts",
+                "contracts=${cs.len()}",
+                std.json.encode(cs), cs.len()
+            )
         }
     }
 }
@@ -5572,5 +5626,33 @@ test "engine v15: ConceptGraph understand, automatic file_refs drift detection &
         })
         assert rc.ok && rc.payload_json.contains("verified_against_main")
         assert eng.gov.concepts.list_conflicts().is_empty()
+    }
+}
+
+test "engine v16: ChangeContractRecorded verdict/ack lifecycle, Zone-3 surfacing & GDPR scrub" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v16())
+        eng.set_system_prompt("BloodyContext v16 ChangeContract")
+        let _ = eng.ingest(.ChangeContractRecorded {
+            target_path: "src/billing/charge.rs"
+            verdict: "refuse"
+            risk_score: 88
+            required_acks: ["src/api/checkout.rs"]
+            acknowledged_callers: []
+            affected_flows: ["POST_/v1/charge->billing_charge"]
+            broken_contracts: ["http:POST:/v1/charge"]
+            summary: "CHARGE_GATE_V16: requires checkout caller acknowledgement"
+        })
+        let _ = eng.ingest(.UserMessage { text: "Check change contract before editing src/billing/charge.rs", constraints: [], pin: false })
+        let mat = eng.materialize_prompt("Check change contract before editing src/billing/charge.rs")
+        let joined = ""
+        for m in mat.wire.messages { joined.push(m.content) }
+        assert joined.contains("CHANGE_CONTRACT verdict=refuse") && joined.contains("CHARGE_GATE_V16")
+
+        let qcc = eng.execute_tool(.QueryChangeContracts { target_path: .Some("src/billing/charge.rs"), limit: 4 })
+        assert qcc.ok && qcc.payload_json.contains("POST_/v1/charge->billing_charge")
+
+        let er = eng.forget_semantic("CHARGE_GATE_V16", "gdpr_cc_scrub", false)
+        assert er.scrubbed_facts >= 1 && eng.gov.change_contracts.records.is_empty()
     }
 }

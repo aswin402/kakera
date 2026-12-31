@@ -484,16 +484,77 @@ priv fn is_known_noisy_shell_cmd(cmd: str) -> bool {
     false
 }
 
-/// Claude Code / Codex `PreToolUse` hook (matcher: `Bash`): rewrites noisy shell commands so their
-/// stdout/stderr is squeezed BEFORE entering the model context window while preserving exit status!
-pub fn process_pre_tool_use_hook(raw_json: str, binary_path: str) -> str {
+priv fn is_large_source_read_target(file_path: str) -> bool {
+    let low = std.text.ascii_lower_str(file_path.trim())
+    low.ends_with(".blood") || low.ends_with(".rs") || low.ends_with(".ts") || low.ends_with(".tsx")
+        || low.ends_with(".js") || low.ends_with(".py") || low.ends_with(".go") || low.ends_with(".java")
+        || low.ends_with(".kt") || low.ends_with(".c") || low.ends_with(".cpp") || low.ends_with(".cs")
+}
+
+/// Mode-configurable `PreToolUse` hook (`v16`, inspired by `gortex` `enrich | nudge | deny`):
+///   - `Bash` / `bash`: wraps noisy build/test commands through `bloodycontext squeeze` preserving exit code.
+///   - Unbounded raw `Read` / `Grep` on source files:
+///       * `enrich` (default, non-blocking): injects compact guidance + structural hint via `additionalContext`
+///       * `nudge`  (non-blocking): recommends `bloodycontext_get_editing_context` / `explore_code` / `read_slice`
+///       * `deny`   (strict): blocks unbounded whole-file reads / broad greps and redirects to graph tools
+pub fn process_pre_tool_use_hook_ex(raw_json: str, binary_path: str, mode: str) -> str {
     let parsed = try { std.json.Value.parse(raw_json.trim())? } catch {
         std.json.Bad { .. } => return "{}"
     }
     let tool_name = json_get_str(parsed, "tool_name", "")
-    if tool_name != "Bash" && tool_name != "bash" { return "{}" }
+    let tool_low = std.text.ascii_lower_str(tool_name.trim())
     let .Some(ti_v) = parsed.get_view("tool_input") else { return "{}" }
     let ti = ti_v.to_owned()
+
+    // 1. Raw Read / Grep interception modes (`enrich` | `nudge` | `deny`)!
+    if tool_low == "read" || tool_low == "read_file" || tool_low == "view_file" {
+        let fpath = json_get_str(ti, "file_path", json_get_str(ti, "path", json_get_str(ti, "Path", "")))
+        let has_bounds = (ti.get_view("offset") is .Some(_)) || (ti.get_view("limit") is .Some(_))
+            || (ti.get_view("start_line") is .Some(_)) || (ti.get_view("end_line") is .Some(_))
+            || (ti.get_view("StartLine") is .Some(_)) || (ti.get_view("EndLine") is .Some(_))
+        if has_bounds || !is_large_source_read_target(fpath) { return "{}" }
+        let eff_mode = std.text.ascii_lower_str(mode.trim())
+        let w = std.json.Writer.new()
+        w.object { mut wo =>
+            wo.key("hookSpecificOutput")
+            wo.object { mut wh =>
+                wh.key("hookEventName"); wh.str("PreToolUse")
+                if eff_mode == "deny" {
+                    wh.key("permissionDecision"); wh.str("deny")
+                    wh.key("permissionDecisionReason"); wh.str("Unbounded whole-file Read of '$fpath' blocked by BloodyContext PreToolUse (mode=deny). Use bloodycontext_get_editing_context(path='$fpath') or bloodycontext_read_slice with exact line bounds instead.")
+                } else if eff_mode == "nudge" {
+                    wh.key("additionalContext"); wh.str("[BloodyContext nudge] Prefer bloodycontext_get_editing_context(path='$fpath') or bloodycontext_read_slice over full-file Read to save tokens and surface callers, ConceptGraph why-notes & DOX rules.")
+                } else {
+                    wh.key("additionalContext"); wh.str("[BloodyContext enrich] Unbounded Read on '$fpath'. For pre-edit callers, covering tests, ConceptGraph drift status & DOX contracts in one budgeted call, prefer bloodycontext_get_editing_context(path='$fpath').")
+                }
+            }
+        }
+        return std.json.Writer.finish(move w)
+    }
+    if tool_low == "grep" || tool_low == "grep_search" {
+        let pat = json_get_str(ti, "pattern", json_get_str(ti, "query", json_get_str(ti, "Query", "")))
+        if pat.trim().is_empty() { return "{}" }
+        let eff_mode = std.text.ascii_lower_str(mode.trim())
+        let w = std.json.Writer.new()
+        w.object { mut wo =>
+            wo.key("hookSpecificOutput")
+            wo.object { mut wh =>
+                wh.key("hookEventName"); wh.str("PreToolUse")
+                if eff_mode == "deny" {
+                    wh.key("permissionDecision"); wh.str("deny")
+                    wh.key("permissionDecisionReason"); wh.str("Raw Grep for '$pat' blocked by BloodyContext PreToolUse (mode=deny). Use bloodycontext_explore_code(query='$pat') or bloodycontext_grep_workspace instead.")
+                } else if eff_mode == "nudge" {
+                    wh.key("additionalContext"); wh.str("[BloodyContext nudge] Consider bloodycontext_explore_code(query='$pat') for grouped-by-file symbols, call paths & blast radius in a single call.")
+                } else {
+                    wh.key("additionalContext"); wh.str("[BloodyContext enrich] Query '$pat' can be resolved structurally via bloodycontext_explore_code or bloodycontext_trace_execution_flows with Stack-Graph precedence.")
+                }
+            }
+        }
+        return std.json.Writer.finish(move w)
+    }
+
+    // 2. Bash noisy command wrapping via `bloodycontext squeeze`!
+    if tool_low != "bash" { return "{}" }
     if json_get_bool(ti, "run_in_background", false) { return "{}" }
     let cmd = json_get_str(ti, "command", "").trim()
     if is_stateful_or_exact_shell_cmd(cmd) { return "{}" }
@@ -520,6 +581,11 @@ pub fn process_pre_tool_use_hook(raw_json: str, binary_path: str) -> str {
         }
     }
     std.json.Writer.finish(move w)
+}
+
+/// Backward-compatible `PreToolUse` entry point (defaults to non-blocking `enrich` mode).
+pub fn process_pre_tool_use_hook(raw_json: str, binary_path: str) -> str {
+    process_pre_tool_use_hook_ex(raw_json, binary_path, "enrich")
 }
 
 /// Splits a long user prompt on a clean `\n\n` paragraph boundary into `(ask, pasted_context)` so
@@ -699,4 +765,14 @@ test "hooks: PostToolUse, PreToolUse bash squeezer, UserPromptSubmit paste split
     let paste_in = "{\"prompt\":\"Why did the build fail?\\n\\n$log_raw\"}"
     let paste_out = process_user_prompt_submit_hook(paste_in, "slm-8k")
     assert paste_out.contains("UserPromptSubmit") && paste_out.contains("SECURITY_WARNING: DROP TABLE sessions")
+
+    // 7. v16 PreToolUse Read/Grep interception modes (`enrich` | `nudge` | `deny`) while leaving bounded Read untouched!
+    let raw_read = r#"{"tool_name":"Read","tool_input":{"file_path":"src/auth/token.rs"}}"#
+    assert process_pre_tool_use_hook_ex(raw_read, "bloodycontext", "enrich").contains("BloodyContext enrich")
+    assert process_pre_tool_use_hook_ex(raw_read, "bloodycontext", "nudge").contains("BloodyContext nudge")
+    assert process_pre_tool_use_hook_ex(raw_read, "bloodycontext", "deny").contains("\"permissionDecision\":\"deny\"")
+    let bounded_read = r#"{"tool_name":"Read","tool_input":{"file_path":"src/auth/token.rs","offset":10,"limit":40}}"#
+    assert process_pre_tool_use_hook_ex(bounded_read, "bloodycontext", "deny") == "{}"
+    let raw_grep = r#"{"tool_name":"Grep","tool_input":{"pattern":"verify_token"}}"#
+    assert process_pre_tool_use_hook_ex(raw_grep, "bloodycontext", "deny").contains("bloodycontext_explore_code")
 }

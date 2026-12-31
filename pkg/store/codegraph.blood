@@ -125,6 +125,7 @@ pub struct DiffImpactReport {
     pub untested_modified: Vec<str>
     pub risk_level: str
     pub risk_score: f64
+    pub affected_flows: Vec<str> = []
     pub summary: str
 }
 
@@ -319,7 +320,7 @@ pub struct TraceToCodeReport {
     pub slices: Vec<TraceFrameSlice>
 }
 
-priv struct IndexedSourceFile {
+pub struct IndexedSourceFile {
     pub rel_path: str
     pub dir_path: str
     pub stem: str
@@ -944,7 +945,7 @@ priv fn parse_source_file(rel_path: str, text: str) -> IndexedSourceFile {
     }
 }
 
-priv fn refresh_cached_sources(
+pub fn refresh_cached_sources(
     mut cache: CodeGraphCache,
     jail: WorkspaceJail,
     max_files: u64,
@@ -971,7 +972,7 @@ priv fn refresh_cached_sources(
         } catch { std.sys.IoError { .. } => continue }
         for de in entries {
             if out.len() >= lim { break }
-            if de.name.starts_with(".") || de.name == "target" || de.name == "node_modules"
+            if (de.name.starts_with(".") && de.name != ".env.example") || de.name == "target" || de.name == "node_modules"
                 || de.name == "dist" || de.name == "build" || de.name == "vendor" {
                 continue
             }
@@ -1115,7 +1116,7 @@ priv fn collect_workspace_sources(jail: WorkspaceJail, max_files: u64) -> Vec<In
         } catch { std.sys.IoError { .. } => continue }
         for de in entries {
             if out.len() >= lim { break }
-            if de.name.starts_with(".") || de.name == "target" || de.name == "node_modules"
+            if (de.name.starts_with(".") && de.name != ".env.example") || de.name == "target" || de.name == "node_modules"
                 || de.name == "dist" || de.name == "build" || de.name == "vendor" {
                 continue
             }
@@ -1649,7 +1650,7 @@ priv fn build_static_typed_edges_ex(files: [IndexedSourceFile]) -> (Vec<(u64, u6
     (move edges, shadowed_avoided)
 }
 
-priv fn build_static_typed_edges(files: [IndexedSourceFile]) -> Vec<(u64, u64, str, str)> {
+pub fn build_static_typed_edges(files: [IndexedSourceFile]) -> Vec<(u64, u64, str, str)> {
     let (edges, _) = build_static_typed_edges_ex(files)
     edges
 }
@@ -2005,6 +2006,16 @@ pub fn CodeGraphCache.diff_impact(
     }
     let _ = ce_arr
 
+    let mod_paths_list: Vec<str> = []
+    for mf in mod_files { mod_paths_list.push(mf.rel_path.clone()) }
+    let flow_hits = trace_flows_from_indexed(files, arch_edges, cyc_set, ca_arr, mod_paths_list, 5, 4)
+    let aff_flows: Vec<str> = []
+    let max_flow_crit: u64 = 0
+    for fh in flow_hits {
+        if fh.criticality > max_flow_crit { max_flow_crit = fh.criticality }
+        aff_flows.push("${fh.entry_file} -> ${std.text.join(fh.steps, " -> ")} (crit=${fh.criticality})")
+    }
+
     // Deterministic Risk Score (`0..100`) -> `low | medium | high | critical`
     let risk_s = std.f64.clamp(
         mod_files.len().to_f64() * 8.0
@@ -2012,7 +2023,8 @@ pub fn CodeGraphCache.diff_impact(
         + crossings.len().to_f64() * 18.0
         + untested.len().to_f64() * 14.0
         + cyc_touched.to_f64() * 15.0
-        + hub_touched.to_f64() * 12.0,
+        + hub_touched.to_f64() * 12.0
+        + (max_flow_crit.to_f64() * 0.15),
         0.0,
         100.0,
     )
@@ -2025,7 +2037,7 @@ pub fn CodeGraphCache.diff_impact(
     } else {
         "low"
     }
-    let summary = "modified=${mod_files.len()} impacted=${impacted.len()} crossings=${crossings.len()} tests=${affected_tests.len()} untested=${untested.len()} cycles_hit=$cyc_touched hubs_hit=$hub_touched risk=$risk_lvl"
+    let summary = "modified=${mod_files.len()} impacted=${impacted.len()} crossings=${crossings.len()} tests=${affected_tests.len()} untested=${untested.len()} cycles_hit=$cyc_touched hubs_hit=$hub_touched flows=${aff_flows.len()} risk=$risk_lvl"
 
     DiffImpactReport {
         files_indexed: n
@@ -2038,6 +2050,7 @@ pub fn CodeGraphCache.diff_impact(
         untested_modified: move untested
         risk_level: move risk_lvl
         risk_score: risk_s
+        affected_flows: move aff_flows
         summary: move summary
     }
 }
@@ -2246,7 +2259,7 @@ pub fn CodeGraphCache.audit_codegraph(
 // ============================================================================
 
 /// Iterative Tarjan SCC + Robert C. Martin Coupling ($C_a$, $C_e$, Instability $I$) over non-test workspace files.
-priv fn compute_arch_scc_and_coupling(
+pub fn compute_arch_scc_and_coupling(
     files: [IndexedSourceFile],
     edges: [(u64, u64, str, str)],
 ) -> (Vec<Vec<str>>, Set<u64>, Vec<u64>, Vec<u64>, Vec<f64>) {
@@ -2436,7 +2449,7 @@ priv fn match_file_or_symbol(files: [IndexedSourceFile], query: str) -> Vec<u64>
     out
 }
 
-priv fn find_symbol_line(content: str, sym: str) -> u64 {
+pub fn find_symbol_line(content: str, sym: str) -> u64 {
     if sym.is_empty() { return 1 }
     let lines = content.lines()
     for i in 0..lines.len() {

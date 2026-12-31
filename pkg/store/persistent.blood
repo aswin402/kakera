@@ -144,6 +144,7 @@ pub struct EpistemicSnapshot {
     pub memory_edges: Vec<bloodycontext.governance.MemoryGraphEdge> = []
     pub memory_scope_links: Vec<bloodycontext.governance.ScopeRippleLink> = []
     pub concepts: bloodycontext.governance.ConceptGraph = bloodycontext.governance.ConceptGraph.new()
+    pub change_contracts: bloodycontext.governance.ChangeContractLedger = bloodycontext.governance.ChangeContractLedger.new()
 }
 
 pub struct PersistentEngine {
@@ -243,6 +244,9 @@ pub fn PersistentEngine.open(
             if !snap.concepts.nodes.is_empty() || !snap.concepts.conflicts.is_empty() {
                 eng.gov.concepts = snap.concepts.clone()
             }
+            if !snap.change_contracts.records.is_empty() {
+                eng.gov.change_contracts = snap.change_contracts.clone()
+            }
             eng.index.graph.rebuild_indexes()
         }
     }
@@ -291,6 +295,7 @@ pub fn PersistentEngine.flush(mut pe: PersistentEngine) needs { std.sys.Fs } fai
         memory_edges: pe.engine.gov.memory_bank.edges.clone()
         memory_scope_links: pe.engine.gov.memory_bank.scope_links.clone()
         concepts: pe.engine.gov.concepts.clone()
+        change_contracts: pe.engine.gov.change_contracts.clone()
     }
     std.sys.Fs.write_atomic(ep_path, std.json.encode(snap))?
 }
@@ -373,7 +378,7 @@ pub fn consolidate_wal_into_memory_bank(
     bank_path: str,
     session_id: str,
 ) -> bloodycontext.governance.ConsolidationReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
-    let pe = PersistentEngine.open(wal_dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v15())?
+    let pe = PersistentEngine.open(wal_dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v16())?
     let existing = load_memory_bank_file(bank_path)
     for sl in existing.scope_links {
         let dup = for cur in pe.engine.gov.memory_bank.scope_links {

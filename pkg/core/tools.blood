@@ -130,4 +130,5 @@ pub enum ToolCall {
         file_refs: Vec<str>
         reason: str
     }
+    QueryChangeContracts { target_path: Option<str>, limit: u64 }
 }

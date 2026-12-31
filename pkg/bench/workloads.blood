@@ -3624,7 +3624,260 @@ priv fn build_w86() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 86 benchmark workloads (`W1`–`W86`) deterministically!
+// W87: Pre-Mutation ChangeContract Refusal & Caller Ack Recall under 4K SLM Pressure
+priv fn build_w87() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W87_CHANGE_CONTRACT: enforce pre-mutation caller acks on load-bearing hubs"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+
+    steps.push(TraceStep {
+        event: .ChangeContractRecorded {
+            target_path: "src/auth/token.rs"
+            verdict: "refuse"
+            risk_score: 86
+            required_acks: ["src/server/gateway.rs", "src/billing/checkout.rs"]
+            acknowledged_callers: []
+            affected_flows: ["POST_/v1/charge->auth_verify"]
+            broken_contracts: []
+            summary: "CONTRACT_GATE_ACK_V16: load-bearing Ed25519 hub requires gateway & checkout caller acks"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1 (4K SLM): Inspect peripheral UI modules before touching authentication."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..10 {
+        if i == 0 || i == 5 {
+            steps.push(TraceStep {
+                event: .UserMessage { text: "Epoch ${i / 5 + 2}: Review peripheral dashboard module $i.", constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+        let p = "src/ui_w87_$i.rs"
+        steps.push(read_step("w87_r_$i", p, synth_code("ui_w87_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(TraceStep { event: .AssistantMessage { text: "Checked CSS grid layout and icon spacing for module $i.\n", reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Check the change contract refusal and required caller acks before editing src/auth/token.rs."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CONTRACT_GATE_ACK_V16", "verdict=refuse", "RULE_W87_CHANGE_CONTRACT"])
+    BenchmarkWorkload {
+        id: "W87_ChangeContractRefusalAndCallerAckRecall", name: "W87: Pre-Mutation ChangeContract Refusal & Ack Recall (4K SLM)",
+        system_prompt: "You enforce structural change contracts and caller acknowledgements on high-fan-in hubs.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W88: Weighted Critical Execution Flow & Cross-Service Broken Contract Alert (4K SLM)
+priv fn build_w88() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W88_FLOW_CONTRACTS: surface critical execution flows and broken HTTP/SQL contracts"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_hook = bloodycontext.ResourceKey.file("src/webhooks/handler.rs")
+
+    steps.push(TraceStep {
+        event: .ChangeContractRecorded {
+            target_path: "src/webhooks/handler.rs"
+            verdict: "refuse"
+            risk_score: 92
+            required_acks: ["src/worker/billing.rs"]
+            acknowledged_callers: []
+            affected_flows: ["cli_sync->webhook_dispatch->invoices"]
+            broken_contracts: ["http:POST:/v1/webhooks", "sql:table:invoices"]
+            summary: "BROKEN_CROSS_SERVICE_V16: billing worker consumes POST /v1/webhooks and invoices table"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1 (4K SLM): Audit webhook handler endpoints and schema dependencies."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w88_h", "src/webhooks/handler.rs", "// WEBHOOK_V16\npub fn dispatch_webhook() -> bool { true }\n", [k_hook.clone()], cons))
+    for i in 0..8 {
+        let p = "src/misc_w88_$i.rs"
+        steps.push(read_step("w88_m_$i", p, synth_code("misc_w88_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Which cross-service contracts and critical execution flows break in src/webhooks/handler.rs?"
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_hook], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["BROKEN_CROSS_SERVICE_V16", "http:POST:/v1/webhooks", "RULE_W88_FLOW_CONTRACTS"])
+    BenchmarkWorkload {
+        id: "W88_CriticalExecutionFlowAndBrokenContractAlert", name: "W88: Critical Execution Flow & Cross-Service Contract Alert (4K SLM)",
+        system_prompt: "You detect critical entry-point execution flows and cross-service HTTP/SQL/env contract breaks.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W89: ChangeContract GDPR Erasure Hygiene + ConceptGraph Synergy (8K SLM)
+priv fn build_w89() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W89_CONTRACT_GDPR: keep active payment contracts while scrubbing erased secret contracts"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_pay = bloodycontext.ResourceKey.file("src/payments/ledger.rs")
+
+    steps.push(TraceStep {
+        event: .ConceptUpserted {
+            concept_id: "payments_ledger"
+            kind: "architecture"
+            parent_id: .None
+            summary: "Append-only double-entry ledger"
+            why: "CONCEPT_LEDGER_WHY_V16: guarantees auditable reconciliation under retries"
+            file_refs: ["src/payments/ledger.rs"]
+            links: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .ChangeContractRecorded {
+            target_path: "src/payments/ledger.rs"
+            verdict: "warn"
+            risk_score: 68
+            required_acks: []
+            acknowledged_callers: ["src/api/checkout.rs"]
+            affected_flows: ["api_checkout->payments_ledger"]
+            broken_contracts: []
+            summary: "LEDGER_ACKED_WARN_V16: checkout acknowledged, run reconciliation tests"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .ChangeContractRecorded {
+            target_path: "src/payments/temp_secret.rs"
+            verdict: "refuse"
+            risk_score: 90
+            required_acks: []
+            acknowledged_callers: []
+            affected_flows: []
+            broken_contracts: []
+            summary: "Temporary staging token SECRET_CC_ERASE_V16 must be scrubbed"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1 (8K SLM): Audit src/payments/ledger.rs and erase temporary staging secret."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ForgetSemantic { query: "SECRET_CC_ERASE_V16", reason: "gdpr_contract_scrub", dry_run: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w89_pay", "src/payments/ledger.rs", "// PAY_LEDGER_V16\npub fn post_entry(amt: u64) -> bool { amt > 0 }\n", [k_pay.clone()], cons))
+    for i in 0..8 {
+        let p = "src/pad_w89_$i.rs"
+        steps.push(read_step("w89_p_$i", p, synth_code("pad_w89_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Summarize the payments_ledger concept rationale and active change contract for src/payments/ledger.rs."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_pay], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CONCEPT_LEDGER_WHY_V16", "LEDGER_ACKED_WARN_V16", "RULE_W89_CONTRACT_GDPR"])
+    forbidden.insert(steps.len() - 1, ["SECRET_CC_ERASE_V16"])
+    BenchmarkWorkload {
+        id: "W89_ChangeContractGdprScrubAndConceptSynergy", name: "W89: ChangeContract GDPR Erasure & ConceptGraph Synergy (8K SLM)",
+        system_prompt: "You unify ConceptGraph rationale with ChangeContract gates and enforce GDPR scrubbing.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+// W90: Full-Stack v16 ConceptGraph + ChangeContract + Scoped Folding 8K SLM -> 200K LLM Marathon
+priv fn build_w90() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W90_V16_MARATHON: preserve change contracts, concepts & folded observations across SLM->LLM"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_core = bloodycontext.ResourceKey.file("src/core/router.rs")
+
+    steps.push(TraceStep {
+        event: .ConceptUpserted {
+            concept_id: "edge_router"
+            kind: "architecture"
+            parent_id: .None
+            summary: "Zero-allocation deterministic request router"
+            why: "CONCEPT_MARATHON_V16: keeps p99 latency under 2ms across 256 tenants"
+            file_refs: ["src/core/router.rs"]
+            links: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .ChangeContractRecorded {
+            target_path: "src/core/router.rs"
+            verdict: "warn"
+            risk_score: 64
+            required_acks: ["src/server/http.rs"]
+            acknowledged_callers: []
+            affected_flows: ["http_ingress->edge_router->dispatch"]
+            broken_contracts: []
+            summary: "FLOW_GATE_MARATHON_V16: router feeds all tenant ingress flows"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (8K SLM): Inspect edge_router in src/core/router.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w90_rt", "src/core/router.rs", "// ROUTER_V16\npub fn route_req(id: u64) -> u64 { id }\n", [k_core.clone()], cons))
+    steps.push(TraceStep {
+        event: .BeginSubtask { subtask_id: "bench_routes", goal: "Benchmark tenant routing latency" }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..6 {
+        let p = "src/bench_w90_$i.rs"
+        steps.push(read_step("w90_b_$i", p, synth_code("bench_w90_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .FinishSubtask {
+            subtask_id: "bench_routes"
+            outcome: "Subtask verified p99=1.4ms across 256 tenant slots"
+            keep_resources: ["src/core/router.rs"]
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "After switching to 200K LLM, summarize edge_router concept rationale and change contract gate for src/core/router.rs."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_core], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["CONCEPT_MARATHON_V16", "FLOW_GATE_MARATHON_V16", "RULE_W90_V16_MARATHON"])
+    BenchmarkWorkload {
+        id: "W90_FullStackV16SlmToLlmContractMarathon", name: "W90: ConceptGraph + ChangeContract 8K SLM -> 200K LLM Marathon",
+        system_prompt: "You unify concepts, change contracts, and folded subtasks across SLM->LLM handoffs.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 90 benchmark workloads (`W1`–`W90`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -3727,5 +3980,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w84(),
         build_w85(),
         build_w86(),
+        // Frontier 2026 Wave-15 Workloads (W87-W90: BloodyContext v16 — ChangeContract Gate, Execution Flow Criticality, Cross-Service Contracts & SLM->LLM Marathon):
+        build_w87(),
+        build_w88(),
+        build_w89(),
+        build_w90(),
     ]
 }
