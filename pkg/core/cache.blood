@@ -938,6 +938,21 @@ pub fn LazySweepScheduler.evaluate_ex(
     clear_thinking_enabled: bool,
     use_bayesian_penelope: bool,
 ) -> SweepDecision {
+    sched.evaluate_v4(slots, pricing, hard_budget_tokens, cache_blend_ratio, clear_thinking_enabled, use_bayesian_penelope, false)
+}
+
+/// v4 Scheduler adding exact LastKV (`Zefan-Cai/LastKV`) shared-layer `1/L` historical rent scaling
+/// outside the `2C` active boundary + chunk-boundary (`mod C`) alignment biasing inside Penelope's O(N) DP!
+pub fn LazySweepScheduler.evaluate_v4(
+    mut sched: LazySweepScheduler,
+    slots: [PrefixSlotInfo],
+    pricing: bloodycontext.ProviderPricing,
+    hard_budget_tokens: u64,
+    cache_blend_ratio: f64,
+    clear_thinking_enabled: bool,
+    use_bayesian_penelope: bool,
+    use_lastkv_shared_rent: bool,
+) -> SweepDecision {
     sched.total_turns_observed += 1
     let regime = classify_kv_regime(pricing)
     let total_live: u64 = 0
@@ -958,6 +973,9 @@ pub fn LazySweepScheduler.evaluate_ex(
     let c_write = pricing.cache_write_per_mtok / 1_000_000.0
     let c_ssd = pricing.ssd_cache_read_per_mtok / 1_000_000.0
     let chunk_c = std.num.max(pricing.cache_block_tokens, 1)
+    let lastkv_active = use_lastkv_shared_rent && pricing.shared_kv_layers > 1 && pricing.shared_kv_chunk_tokens > 0
+    let lastkv_local_band = pricing.shared_kv_chunk_tokens * 2
+    let c_read_hist = if lastkv_active { c_read / pricing.shared_kv_layers.to_f64() } else { c_read }
 
     // Regime 1: Uncached or Portal — zero invalidation penalty, sweep immediately whenever dead > 0!
     if regime == .Uncached || regime == .Portal {
@@ -1011,7 +1029,6 @@ pub fn LazySweepScheduler.evaluate_ex(
 
     // Pre-Cache-Floor Zero-Cost Hygiene (Lever 3): if total prefix tokens are strictly BELOW
     // `pricing.min_cache_prefix_tokens`, the provider hasn't activated prefix caching yet (P_buy == 0)!
-    // Sweeping dead/stale nodes immediately eliminates early Context-Clash Rot at ZERO KV-cache cost!
     if total_dead > 0 && (total_live + total_dead) < pricing.min_cache_prefix_tokens {
         sched.cumulative_dead_rent_usd = 0.0
         sched.turns_since_sweep = 0
@@ -1028,8 +1045,38 @@ pub fn LazySweepScheduler.evaluate_ex(
         }
     }
 
-    // Accumulate 1 turn of dead-token RENT cost (exact economic Ski-Rental rent without premature prefix busting!).
-    let turn_rent = total_dead.to_f64() * c_read
+    // Precompute exact suffix dead rent (applying LastKV `1/L` historical rent for completed chunks
+    // strictly before the trailing `2C` active boundary when `lastkv_active`!) + suffix live tokens.
+    let n_slots = slots.len()
+    let suf_dead_rent: Vec<f64> = Vec.filled(n_slots, 0.0)
+    let suf_stale_rent: Vec<f64> = Vec.filled(n_slots, 0.0)
+    let suf_live_hist: Vec<u64> = Vec.filled(n_slots, 0)
+    let acc_d_rent: f64 = 0.0
+    let acc_s_rent: f64 = 0.0
+    let acc_l_hist: u64 = 0
+    let local_dead_toks: u64 = 0
+    let trailing_toks: u64 = 0
+    let bi = n_slots
+    while bi > 0 {
+        bi -= 1
+        let sl = slots[bi]
+        let in_shared_hist = lastkv_active && trailing_toks >= lastkv_local_band
+        let rate_i = if in_shared_hist { c_read_hist } else { c_read }
+        let d_rent_i = sl.dead_tokens.to_f64() * rate_i
+        if !in_shared_hist { local_dead_toks += sl.dead_tokens }
+        acc_d_rent += d_rent_i
+        if sl.is_stale_clash {
+            acc_s_rent += d_rent_i
+        }
+        if in_shared_hist { acc_l_hist += sl.live_tokens }
+        suf_dead_rent[bi] = acc_d_rent
+        suf_stale_rent[bi] = acc_s_rent
+        suf_live_hist[bi] = acc_l_hist
+        trailing_toks += sl.live_tokens + sl.dead_tokens
+    }
+
+    // Accumulate 1 turn of exact age-tiered dead-token RENT cost.
+    let turn_rent = if n_slots > 0 { suf_dead_rent[0] } else { total_dead.to_f64() * c_read }
     sched.cumulative_dead_rent_usd += turn_rent
 
     // Search optimal cut index `i` minimizing BUY rewrite cost across suffix `i..n`.
@@ -1049,20 +1096,6 @@ pub fn LazySweepScheduler.evaluate_ex(
 
     let blend_r = std.f64.clamp(cache_blend_ratio, 0.05, 1.0)
     let (h_rem, cal_gamma) = sched.bayesian_remaining_horizon()
-    // Precompute suffix dead tokens `suf_dead[i]` for exact O(N) Penelope net-savings DP!
-    let n_slots = slots.len()
-    let suf_dead: Vec<u64> = Vec.filled(n_slots, 0)
-    let suf_stale: Vec<u64> = Vec.filled(n_slots, 0)
-    let acc_d: u64 = 0
-    let acc_s: u64 = 0
-    let bi = n_slots
-    while bi > 0 {
-        bi -= 1
-        acc_d += slots[bi].dead_tokens
-        if slots[bi].is_stale_clash { acc_s += slots[bi].dead_tokens }
-        suf_dead[bi] = acc_d
-        suf_stale[bi] = acc_s
-    }
 
     let best_net_gain: f64 = 0.0
     let best_pen_cut: Option<u64> = .None
@@ -1076,7 +1109,14 @@ pub fn LazySweepScheduler.evaluate_ex(
             let suf_live_total = suf_live_hbm + suf_live_ssd
             let buy_usd = match regime {
                 .StrictPrefix => {
-                    ((suf_live_total + bleed).to_f64()) * std.f64.max(c_write - c_read, 0.0)
+                    if lastkv_active {
+                        let hist_live = std.num.min(suf_live_hist[i], suf_live_total)
+                        let local_live = suf_live_total.saturating_sub(hist_live)
+                        (local_live + bleed).to_f64() * std.f64.max(c_write - c_read, 0.0)
+                            + hist_live.to_f64() * std.f64.max(c_write - c_read_hist, 0.0)
+                    } else {
+                        ((suf_live_total + bleed).to_f64()) * std.f64.max(c_write - c_read, 0.0)
+                    }
                 }
                 .CacheBlend => {
                     ((suf_live_total + bleed).to_f64()) * blend_r * std.f64.max(c_uncached - c_read, 0.0)
@@ -1094,13 +1134,14 @@ pub fn LazySweepScheduler.evaluate_ex(
                 best_cut = i
                 best_bleed = bleed
             }
-            // Penelope (2026) + Calibrated Bayesian Ski-Rental exact O(N) net-savings DP:
-            // Only select an earlier cut `i` if it preserves a warm cached prefix (`>= min_cache_prefix_tokens`)
-            // AND yields strictly positive calibrated net dollar savings `eff_h * suf_dead[i] * c_read - buy_usd > 0`!
+            // Penelope (2026) + Calibrated Bayesian Ski-Rental + LastKV Chunk-Aligned O(N) DP:
             if pref_live >= pricing.min_cache_prefix_tokens {
-                let saved_rent_i = eff_h * (suf_dead[i].to_f64() * c_read)
-                let rot_credit_i = (suf_stale[i].to_f64() * c_read) * 0.25
-                let net_i = (saved_rent_i + rot_credit_i) - buy_usd
+                let saved_rent_i = eff_h * suf_dead_rent[i]
+                let rot_credit_i = suf_stale_rent[i] * 0.25
+                let chunk_frag_pen = if lastkv_active && chunk_c >= 64 {
+                    (bleed.to_f64() * c_read) * 0.25
+                } else { 0.0 }
+                let net_i = (saved_rent_i + rot_credit_i) - buy_usd - chunk_frag_pen
                 if net_i > best_net_gain {
                     best_net_gain = net_i
                     best_pen_cut = .Some(i)
@@ -1126,14 +1167,21 @@ pub fn LazySweepScheduler.evaluate_ex(
     let clear_think = clear_thinking_enabled && thinking_tokens > 512
         && (thinking_tokens.to_f64() * c_read * 3.0 >= active_buy * 0.65)
 
-    // Worst-case 2-Competitive Ski-Rental + Penelope (2026) Bayesian Optimal Suffix-Cut DP:
-    // Preserve strict 2-competitive Ski-Rental timing (ZERO premature KV busts!) while using the exact O(N)
-    // Penelope net-savings DP `argmax_k [E[H_rem]*c_read*suf_dead[k] - B(k)]` to select the cut point `k*`!
+    // On LastKV shared-layer models, historical completed chunks cost only `1/L` KV residency!
+    // Sweep promptly if dead bloat saturates the expensive `2C` local boundary (`local_dead >= 45%` of `2C`),
+    // while raising the global dead-ratio ceiling to `0.65` for ultra-cheap `1/L` historical chunks!
     let dead_ratio = total_dead.to_f64() / std.f64.max((total_live + total_dead).to_f64(), 1.0)
-    let do_sweep = sched.cumulative_dead_rent_usd >= active_buy || dead_ratio >= 0.45
+    let local_dead_ratio = if lastkv_active {
+        local_dead_toks.to_f64() / std.f64.max(lastkv_local_band.to_f64(), 1.0)
+    } else {
+        0.0
+    }
+    let dead_cap = if lastkv_active { 0.65 } else { 0.45 }
+    let do_sweep = sched.cumulative_dead_rent_usd >= active_buy
+        || dead_ratio >= dead_cap
+        || (lastkv_active && local_dead_ratio >= 0.45)
     let rent_snapshot = sched.cumulative_dead_rent_usd
     if do_sweep {
-        // Update online Brier calibration error using realized sweep interval vs predicted horizon!
         let realized = std.f64.max(sched.turns_since_sweep.to_f64(), 1.0)
         let norm_err = std.f64.min(std.f64.abs(realized - sched.predicted_horizon_ema) / std.f64.max(sched.predicted_horizon_ema, 4.0), 1.0)
         sched.brier_ema = 0.80 * sched.brier_ema + 0.20 * (norm_err * norm_err)
@@ -1150,7 +1198,9 @@ pub fn LazySweepScheduler.evaluate_ex(
         buy_cost_usd: active_buy
         chunk_bleed_tokens: active_bleed
         clear_thinking_recommended: clear_think
-        reason: if do_sweep && use_bayesian_penelope {
+        reason: if do_sweep && lastkv_active {
+            "lastkv shared-layer rent breakeven -> chunk-aligned suffix cut"
+        } else if do_sweep && use_bayesian_penelope {
             "bayesian penelope DP breakeven -> optimal net-savings suffix cut"
         } else if do_sweep {
             "ski-rental breakeven reached -> compact prefix"
@@ -1275,4 +1325,20 @@ test "cache: PureLruPool accurate misses, O(1) AdaptiveCachePrior + Denning WS, 
         pdec = bsched.evaluate_ex(pslots, anth, 180_000, 0.15, false, true)
     }
     assert pdec.should_sweep && pdec.sweep_cut_index == .Some(1)
+
+    // 7. LastKV (`Zefan-Cai/LastKV`) shared-layer 1/L historical rent avoids premature sweeps on cheap 1/32 history!
+    let lkv = bloodycontext.ModelSpec.lastkv_128k().pricing
+    assert lkv.lastkv_persistent_ratio(16_384) < 0.08
+    let lsched_v4 = LazySweepScheduler.new()
+    let lsched_naive = LazySweepScheduler.new()
+    let lslots = [
+        PrefixSlotInfo { node_id: 1, live_tokens: 1536, dead_tokens: 0, is_stale_clash: false, in_ssd_tier: false, is_thinking_block: false },
+        PrefixSlotInfo { node_id: 2, live_tokens: 0, dead_tokens: 1024, is_stale_clash: true, in_ssd_tier: false, is_thinking_block: false },
+        PrefixSlotInfo { node_id: 3, live_tokens: 1536, dead_tokens: 0, is_stale_clash: false, in_ssd_tier: false, is_thinking_block: false },
+    ]
+    let d_v4 = lsched_v4.evaluate_v4(lslots, lkv, 100_000, 0.15, false, true, true)
+    let d_naive = lsched_naive.evaluate_v4(lslots, lkv, 100_000, 0.15, false, true, false)
+    assert !d_v4.should_sweep
+    // Historical shared-layer dead slot pays strictly ~1/32 of naive full-layer rent!
+    assert d_v4.cumulative_rent_usd < d_naive.cumulative_rent_usd * 0.10
 }

@@ -541,6 +541,7 @@ pub enum ProviderKind {
     QwenDashScope
     QwenHybridLinear
     MFlashKv
+    LastKvVllm
     Generic
 }
 
@@ -601,6 +602,8 @@ pub struct ProviderPricing {
     pub supports_ssd_kv_tier: bool = false
     pub hbm_hot_pool_tokens: u64 = 0
     pub ssd_cache_read_per_mtok: f64 = 0.0
+    pub shared_kv_layers: u64 = 1
+    pub shared_kv_chunk_tokens: u64 = 0
 }
 
 pub fn ProviderPricing.anthropic_sonnet() -> ProviderPricing {
@@ -839,6 +842,35 @@ pub fn ProviderPricing.mflashkv_ssd() -> ProviderPricing {
     }
 }
 
+/// LastKV (`Zefan-Cai/LastKV`) vLLM shared-layer KV cache serving preset:
+/// Full `L = 32`-layer KV within the active/boundary chunk window (`2C`), sharing only the last layer's KV
+/// (`1/L` residency & read bandwidth) across all completed chunks strictly older than `2C`!
+pub fn ProviderPricing.lastkv_vllm() -> ProviderPricing {
+    ProviderPricing {
+        prefill_per_mtok: 0.45
+        cache_write_per_mtok: 0.45
+        cache_read_per_mtok: 0.045
+        cache_block_tokens: 512
+        min_cache_prefix_tokens: 512
+        cache_ttl_secs: 3600
+        supports_defer_loading: true
+        interleaved_thinking_default: true
+        shared_kv_layers: 32
+        shared_kv_chunk_tokens: 512
+    }
+}
+
+/// Exact LastKV persistent KV memory ratio: `(T + (L - 1) * min(T, C)) / (L * T) -> 1/L` as `T -> inf`.
+pub fn ProviderPricing.lastkv_persistent_ratio(p: ProviderPricing, total_tokens: u64) -> f64 {
+    if p.shared_kv_layers <= 1 || p.shared_kv_chunk_tokens == 0 || total_tokens == 0 {
+        return 1.0
+    }
+    let l = p.shared_kv_layers.to_f64()
+    let t = total_tokens.to_f64()
+    let c = std.num.min(total_tokens, p.shared_kv_chunk_tokens).to_f64()
+    std.f64.clamp((t + (l - 1.0) * c) / (l * t), 1.0 / l, 1.0)
+}
+
 pub fn ProviderPricing.c_prefill(p: ProviderPricing) -> f64 {
     p.prefill_per_mtok / 1_000_000.0
 }
@@ -872,6 +904,14 @@ pub fn ProviderPricing.turn_input_cost(p: ProviderPricing, shared_toks: u64, unc
         let ssd_shared = shared_toks.saturating_sub(hbm_shared)
         hbm_shared.to_f64() * p.c_cache()
             + ssd_shared.to_f64() * p.c_ssd_cache()
+            + uncached_toks.to_f64() * p.c_write()
+    } else if p.shared_kv_layers > 1 && p.shared_kv_chunk_tokens > 0 {
+        let local_band = p.shared_kv_chunk_tokens * 2
+        let full_layer_shared = std.num.min(shared_toks, local_band)
+        let last_layer_shared = shared_toks.saturating_sub(full_layer_shared)
+        let c_hist = p.c_cache() / p.shared_kv_layers.to_f64()
+        full_layer_shared.to_f64() * p.c_cache()
+            + last_layer_shared.to_f64() * c_hist
             + uncached_toks.to_f64() * p.c_write()
     } else {
         shared_toks.to_f64() * p.c_cache() + uncached_toks.to_f64() * p.c_write()
@@ -1049,6 +1089,14 @@ pub fn ModelSpec.mflashkv_1m() -> ModelSpec {
     }
 }
 
+pub fn ModelSpec.lastkv_128k() -> ModelSpec {
+    ModelSpec {
+        model_id: "lastkv-qwen4-128k", provider: .LastKvVllm,
+        nominal_window: 128_000, max_output_tokens: 16_384, effective_window: 28_672,
+        pricing: ProviderPricing.lastkv_vllm()
+    }
+}
+
 pub fn ModelSpec.usable_window(m: ModelSpec) -> u64 {
     let base = m.nominal_window.saturating_sub(m.max_output_tokens)
     let safety = std.num.max(base / 50, 256)
@@ -1076,6 +1124,7 @@ pub fn ModelSpec.from_preset(name: str) -> ModelSpec {
         "lmcache-prefix" | "vllm-lmcache" => ModelSpec.lmcache_prefix_128k()
         "lmcache-blend" | "cacheblend" => ModelSpec.lmcache_blend_128k()
         "portal" | "portal-128k" => ModelSpec.portal_128k()
+        "lastkv" | "lastkv-128k" | "lastkv-qwen4" | "lastkv-vllm" => ModelSpec.lastkv_128k()
         _ => ModelSpec.anthropic_200k()
     }
 }

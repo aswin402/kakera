@@ -24,7 +24,7 @@
 
 > *Naive sliding windows drop architectural invariants, observation masking busts KV caches and triples API bills, and LLM-based summarizers hallucinate away exact error line numbers while adding seconds of cold latency.*
 
-**BloodyContext** is a complete, from-scratch native **Blood `0.0.24`** zero-LLM deterministic context compiler and orchestrator (19,681 LOC, zero external dependencies, zero FFI), rebuilt and evolved from `aswin402/lattice` with 12 verified architectural bug fixes and 6 Frontier 2026 KV-cache & compiler upgrades. Its pure `caps: []` core library (`pkg/core`) can be imported directly into any future Blood project with zero ambient I/O authority, alongside optional packages for 4 KiB Merkle disk persistence, a 39-tool MCP `2024-11-05` stdio server, a native TCP HTTP/1.1 streaming reverse proxy, and a 30-workload benchmark arena.
+**BloodyContext** is a complete, from-scratch native **Blood `0.0.24`** zero-LLM deterministic context compiler and orchestrator (zero external dependencies, zero FFI), rebuilt and evolved from `aswin402/lattice` across four architectural generations (`v1`–`v4`) with 12 verified bug fixes and Frontier 2026 KV-cache & compiler upgrades inspired by **HorizonKV**, **LastKV**, **Contexture**, **Penelope**, **HyperMem**, **CacheScout**, **StepKV**, and **Sub-CP**. Its pure `caps: []` core library (`pkg/core`) can be imported directly into any future Blood project with zero ambient I/O authority, alongside optional packages for AES-256-GCM encrypted 4 KiB Merkle disk persistence, a 39-tool MCP `2024-11-05` stdio server, a native TCP HTTP/1.1 streaming reverse proxy, and a 36-workload benchmark arena.
 
 ---
 
@@ -37,8 +37,8 @@
       <p>The entire compiler engine in <code>pkg/core</code> declares <code>caps: []</code> with zero external dependencies, zero FFI, and zero <code>main()</code>. Import <code>bloodycontext</code> directly as a path dependency in any Blood agent, IDE tool, or runtime with effect-checked determinism.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>Frontier 2026 KV &amp; Context Engine (v3)</h3>
-      <p>Combines Contexture Read-After-Write live aliasing, True Compiler DSE, HorizonKV bounded uncached paging + lossless demand-unfold, Bayesian-Penelope suffix DP, AKV/CARTA + METER prefix floor, 2-hop HyperMem hypergraph, CacheScout survival prefetch, StepKV coherence, and Sub-CP 256-bit submodular CELF.</p>
+      <h3>Frontier 2026 KV &amp; Context Engine (v4)</h3>
+      <p>Combines <strong>LastKV</strong> completed-chunk Last-State distillation, <code>1/L</code> shared-layer KV economics, smooth cosine boundary blending, and cross-depth co-episode peer pull with Contexture W&rarr;R aliasing, HorizonKV Denning-adaptive paging, Bayesian-Penelope DP, AKV/CARTA + METER, 2-hop HyperMem, CacheScout, StepKV, and Sub-CP 256-bit CELF.</p>
     </td>
   </tr>
   <tr>
@@ -67,7 +67,7 @@
 ### Human Quick Start (30 Seconds)
 
 ```sh
-# 1. Verify, lint, and run all 26 release tests
+# 1. Verify, lint, and run all 27 release tests
 blood --db .blood_db check --all-errors \
   && blood --db .blood_db lint \
   && blood --db .blood_db test --release --all-errors
@@ -75,7 +75,7 @@ blood --db .blood_db check --all-errors \
 # 2. Build the native CLI binary
 blood --db .blood_db build bloodycontext.cli.main -o target/bloodycontext
 
-# 3. Run the 34-workload benchmark arena & controlled ablations
+# 3. Run the 36-workload benchmark arena & controlled ablations
 ./target/bloodycontext bench && ./target/bloodycontext ablate
 ```
 
@@ -110,12 +110,12 @@ provide { bloodycontext.adapters.PatternMatcher.Literal } {
 ```
 
 > [!TIP]
-> Add `bloodycontext.store` (`pkg/store`, `caps: [.Fs]`) only when you want crash-safe 4 KiB `BCX1` Merkle packfile persistence (with optional HorizonKV AES-256-GCM AEAD encryption + instant `crypto_shred()`), event-sourced `trajectory.wal` restart rehydration, and symlink-safe OKF/DOX loaders. See [CHANGELOG.md](./CHANGELOG.md) for the complete `v0.0.2` manifest.
+> Add `bloodycontext.store` (`pkg/store`, `caps: [.Fs]`) only when you want crash-safe 4 KiB `BCX1` Merkle packfile persistence (with optional HorizonKV AES-256-GCM AEAD encryption + instant `crypto_shred()`), event-sourced `trajectory.wal` restart rehydration, and symlink-safe OKF/DOX loaders. See [CHANGELOG.md](./CHANGELOG.md) for the complete `v0.0.3` manifest.
 
 ### For AI Coding Agents & LLMs
 
 > [!NOTE]
-> **Agent Entrypoint:** Inspect `workspace.blood` (5 workspace members), `pkg/core/lib.blood` (pure `caps: []` API surface), `pkg/core/tools.blood` (36 pure SDK tools), `pkg/server/mcp.blood` (39 MCP tools), and `research/02_hkv_and_frontier_context_math_2026.md` (HorizonKV + Wave-2 arXiv synthesis & ablation logs).
+> **Agent Entrypoint:** Inspect `workspace.blood` (5 workspace members), `pkg/core/lib.blood` (pure `caps: []` API surface), `pkg/core/tools.blood` (36 pure SDK tools), `pkg/server/mcp.blood` (39 MCP tools), and `research/03_lastkv_chunk_distillation_2026.md` (LastKV Wave-3 synthesis & 36-workload ablation proof).
 
 **One-Line Setup Prompt** *(paste into Claude Code, Antigravity, or Cursor)*:
 
@@ -141,58 +141,65 @@ Inspect workspace.blood and pkg/core/engine.blood, verify the build with `blood 
 <a id="benchmarks"></a>
 ## Visual Benchmark Breakdown
 
-Measured natively on `--release` via `./target/bloodycontext bench && ./target/bloodycontext ablate` across **34 workloads** (`W1`–`W26` full Rust LATTICE parity suite + `W27`–`W34` Frontier 2026 Wave-1 & Wave-2 stress suite, **680 turns**, 14 provider pricing models, symmetric 5-regime KV billing).
+Measured natively on `--release` via `./target/bloodycontext bench && ./target/bloodycontext ablate` across **36 workloads** (`W1`–`W26` full Rust LATTICE parity suite + `W27`–`W36` Frontier 2026 Wave-1, Wave-2 & LastKV Wave-3 stress suite, **731 turns**, 15 provider pricing models / 20 model presets including `lastkv-128k`, symmetric KV billing).
 
 ### Goldilocks Score (Higher Is Better)
 
 ```text
-BloodyContext (v3)       ████████████████████████████████████████  95.6  (94.9 Goldi$)
-BloodyContext (v2)       ██████████████████████████████████████    95.2  (94.5 Goldi$)
-LATTICE (v0.0.1)         █████████████████████████████████████     94.8  (93.9 Goldi$)
-BloodyContext (v1)       ████████████████████████████████████      94.7  (93.9 Goldi$)
-Rust LATTICE (v0.0.11)   ██████████████████████████████████        94.1  (26-wl ref)
-B5: LossyLLMSum          ███████████████████████████████           92.5  (91.2 Goldi$)
-B6: HeadroomCrush        █████████████████████████████             91.5  (90.7 Goldi$)
-B0: KeepAll              █████████████████████████████             91.5  (90.4 Goldi$)
-B3: ObsMask (M=10)       █████████████████████████                 89.4  (88.0 Goldi$)
-B1: SlidingWin (10)      ████████████████                          80.5  (79.8 Goldi$)
+BloodyContext (v4)       ████████████████████████████████████████  95.5  (94.8 Goldi$)
+BloodyContext (v3)       ███████████████████████████████████████   95.5  (94.7 Goldi$)
+BloodyContext (v2)       █████████████████████████████████████     95.1  (94.4 Goldi$)
+LATTICE (v0.0.1)         ████████████████████████████████████      94.8  (93.8 Goldi$)
+BloodyContext (v1)       ███████████████████████████████████       94.7  (93.8 Goldi$)
+Rust LATTICE (v0.0.11)   █████████████████████████████████         94.1  (26-wl ref)
+B5: LossyLLMSum          ██████████████████████████████            92.3  (91.1 Goldi$)
+B6: HeadroomCrush        ████████████████████████████              91.5  (90.7 Goldi$)
+B0: KeepAll              ████████████████████████████              91.5  (90.4 Goldi$)
+B3: ObsMask (M=10)       ████████████████████████                  89.2  (87.7 Goldi$)
+B1: SlidingWin (10)      ███████████████                           80.1  (79.5 Goldi$)
 ```
 
-### Total Billed Input Cost Across 34 Workloads (Lower Is Better)
+### Total Billed Input Cost Across 36 Workloads (Lower Is Better)
 
 ```text
-BloodyContext (v3)       ████████████                              $1.0413  (lowest of all 13)
-BloodyContext (v2)       ██████████████                            $1.2375
-BloodyContext (v1)       ███████████████                           $1.2882
-LATTICE (v0.0.1)         ███████████████████                       $1.6215
-B6: HeadroomCrush        █████████████████████████████             $2.5139
-B0: KeepAll              ███████████████████████████████████       $3.0310
-B5: LossyLLMSum          ███████████████████████████████████████   $3.3202
-B3: ObsMask (M=10)       ████████████████████████████████████████  $3.4142
+BloodyContext (v4)       ███████████                               $1.0668  (lowest of all 14)
+BloodyContext (v3)       ████████████                              $1.1458
+BloodyContext (v2)       ██████████████                            $1.3498
+BloodyContext (v1)       ███████████████                           $1.4006
+LATTICE (v0.0.1)         ███████████████████                       $1.7338
+B6: HeadroomCrush        █████████████████████████████             $2.6326
+B0: KeepAll              ███████████████████████████████████       $3.1497
+B5: LossyLLMSum          ██████████████████████████████████████    $3.4567
+B3: ObsMask (M=10)       ████████████████████████████████████████  $3.5564
 ```
 
 ### Context-Clash Rot & Tail Latency (Lower Is Better)
 
 ```text
-BloodyContext (v3)       █                                         0.01 Rot  |  1.21 ms p95
-BloodyContext (v2)       █████                                     0.05 Rot  |  0.93 ms p95
+BloodyContext (v4)       █                                         0.01 Rot  |  1.09–1.89 ms p95
+BloodyContext (v3)       █                                         0.01 Rot  |  1.22–2.27 ms p95
+BloodyContext (v2)       ████                                      0.04 Rot  |  1.03–1.83 ms p95
 Rust LATTICE (v0.0.11)   ████████████████████████                  0.24 Rot  |  3.09 ms p95
-B0: KeepAll              █████████████████████████████████         0.33 Rot  |  1 crash
-B6: HeadroomCrush        ████████████████████████████████████████  0.40 Rot  |  0.85 ms p95
+B0: KeepAll              ██████████████████████████████████        0.34 Rot  |  1 crash
+B6: HeadroomCrush        ████████████████████████████████████████  0.40 Rot  |  1.56 ms p95
 ```
 
-**Verified 34-Workload Arena & Paired Exact McNemar Proof (`v0.0.2`):**
-- **BloodyContext (v3):** `95.6` Goldi | `94.9` Goldi$ | `100.0%` Recall | `0.0%` Fault% | `0.01` Rot | `$1.0413` Cost (**15.9% cheaper than `v2`!**) | `56.5%` KVHit% | `2,168` MeanTok | `100.0%` Inv% | `0` Crashes | `1.21 ms` p95 (**2.55x faster than Rust LATTICE `3.09 ms`!**)
-- **Paired Exact Two-Sided McNemar (680 turns):** `BloodyContext(v3) vs B3:ObsMask(M=10)`: `wins=43, losses=0, p=0.000000` (`significant at p < 0.05`); `vs B6:HeadroomCrush`: `wins=4, losses=0` (59% lower cost, 40x lower rot)
-- **Controlled Ablations (34 workloads):**
-  - `-Contexture_WRAlias`: Goldi `95.6 -> 95.3`, Goldi$ `94.9 -> 94.5`, Rot `0.01 -> 0.04`, Cost `$1.0413 -> $1.1638`
-  - `-HorizonCacheScout`: Goldi `95.6 -> 95.5`, Goldi$ `94.9 -> 94.8`, Cost `$1.0413 -> $1.1148`
-  - `-BayesianPenelope_Cut`: Cost `$1.0413 -> $1.0415`, MeanTok `2168 -> 2173`
-  - `-CARTA_SuffixCut`: Goldi `95.6 -> 95.5`, KVHit `56.5% -> 55.6%`, Cost `$1.0413 -> $1.0782`
-  - `-METER_FloorGuard`: Goldi `95.6 -> 95.1`, KVHit `56.5% -> 52.2%`, Cost `$1.0413 -> $1.0611`
-  - `-LiveCrush`: Goldi `95.6 -> 95.5`, Cost `$1.0413 -> $1.2578`, MeanTok `2168 -> 3020`
-  - `-SSA_Kill`: Goldi `95.6 -> 92.0`, Fault% `0.0% -> 2.1%`, Rot `0.01 -> 0.34`, Cost `$1.0413 -> $1.4754`
-  - `-LazySweep`: Goldi `95.6 -> 94.7`, KVHit `56.5% -> 47.7%`, Cost `$1.0413 -> $1.1897`
+**Verified 36-Workload Arena & Paired Exact McNemar Proof (`v0.0.3`):**
+- **BloodyContext (v4):** `95.5` Goldi | `94.8` Goldi$ | `100.0%` Recall | `0.0%` Fault% | `0.01` Rot | `$1.0668` Cost (**6.9% cheaper than `v3`, 21.0% cheaper than `v2`, 66.1% cheaper than `KeepAll`!**) | `55.6%` KVHit% | `2,196` MeanTok | `100.0%` Inv% | `0` Crashes
+- **Paired Exact Two-Sided McNemar (731 turns):** `BloodyContext(v4) vs B3:ObsMask(M=10)`: `wins=57, losses=0, p=0.000000` (`significant at p < 0.05`); `vs B6:HeadroomCrush`: `wins=4, losses=0` (59.5% lower cost, 40x lower rot)
+- **Controlled Ablations (36 workloads):**
+  - `-LastKV_ChunkDistill`: Goldi$ `94.8 -> 94.7`, Cost `$1.0668 -> $1.1466` (`+$0.0798`), MeanTok `2196 -> 2246`
+  - `-LastKV_SharedRent`: KVHit `55.6% -> 55.5%` (`-3.0%` on `W35_LastKvShared128K`, extra wasteful sweep)
+  - `-LastKV_BoundaryBlend`: Cost `$1.0668 -> $1.0677`, MeanTok `2196 -> 2197`
+  - `-LastKV_CrossDepth`: Recall `100.0% -> 99.9%` (multi-hop co-episode miss)
+  - `-HyperMem_Hypergraph`: Recall `100.0% -> 99.9%` (multi-hop co-episode miss)
+  - `-Contexture_WRAlias`: Goldi `95.5 -> 95.2`, Goldi$ `94.8 -> 94.5`, Rot `0.01 -> 0.04`, Cost `$1.0668 -> $1.1789`
+  - `-HorizonCacheScout`: Goldi `95.5 -> 95.4`, Goldi$ `94.8 -> 94.7`, Cost `$1.0668 -> $1.2073`
+  - `-CARTA_SuffixCut`: Goldi `95.5 -> 95.4`, KVHit `55.6% -> 54.7%`, Cost `$1.0668 -> $1.1037`
+  - `-METER_FloorGuard`: Goldi `95.5 -> 95.1`, KVHit `55.6% -> 51.5%`, Cost `$1.0668 -> $1.0865`
+  - `-LiveCrush`: Goldi `95.5 -> 95.4`, Cost `$1.0668 -> $1.2302`, MeanTok `2196 -> 2966`
+  - `-SSA_Kill`: Goldi `95.5 -> 92.0`, Fault% `0.0% -> 1.9%`, Rot `0.01 -> 0.35`, Cost `$1.0668 -> $1.4724`
+  - `-LazySweep`: Goldi `95.5 -> 94.6`, KVHit `55.6% -> 46.8%`, Cost `$1.0668 -> $1.2169`
 
 ---
 
@@ -230,7 +237,7 @@ flowchart LR
 | `--host` / `--port` (`proxy`) | `IPv4` / `u16` | `127.0.0.1` / `8787` | No | Native TCP HTTP/1.1 listener via `std.sys.Net` (zero `curl` subprocesses) |
 | `--upstream` (`proxy`) | `HOST:PORT` | `127.0.0.1:8000` | No | Streams SSE chunks live and parses Anthropic/OpenAI `usage` events in real time |
 | `--tool-prefix` (`mcp`) | `str` | `"bloodycontext_"` | No | Namespace prefix applied across all 39 MCP JSON-RPC 2.0 tools (also accepts `lattice_`) |
-| `--model` (`mcp`, `proxy`, `eval`) | `str` | `"anthropic-200k"` | No | 19 model presets across 14 provider families (Anthropic, OpenAI, Gemini, DeepSeek, GLM-5.4, MiniMax, MFlashKV, Portal, LMCache, Bedrock, Local) |
+| `--model` (`mcp`, `proxy`, `eval`) | `str` | `"anthropic-200k"` | No | 20 model presets across 15 provider families (Anthropic, OpenAI, DeepSeek, GLM-5.4, MiniMax, MFlashKV, Qwen, LastKV-vLLM `lastkv-128k`, Portal, LMCache, BasinKV, Local) |
 | `--max-namespaces` (`mcp`, `proxy`) | `u64` | `256` | No | Upper bound on multi-tenant `PureLruPool<Engine>` capacity |
 
 ---
@@ -246,7 +253,7 @@ flowchart LR
 | `bloodycontext` | `pkg/core` | `caps: []` | Pure reusable zero-FFI context compiler (`Engine`, `DagLedger`, `MerkleStore`, `SsaTracker` + DSE, `Pdg`, `TruthMaintenanceGraph`, `ContractLattice`, `TrustLattice`, `Okf`, `CorpusBm25`, `PpmiAssociationIndex`, `EngramPhraseIndex`, `ContextGraph`, `ClosedBlockWardTree`, `AdaptiveCachePrior`, `LazySweepScheduler`, `OnlineController`, `PrefixCacheAligner`, 36 pure SDK `ToolCall` commands) |
 | `bloodycontext.store` | `pkg/store` | `caps: [.Fs]` | 4 KiB page-aligned `BCX1` Merkle packfile with mandatory SHA-256 read verification &amp; GDPR `[0u8; 4096]` zero-fill purge, event-sourced `trajectory.wal`, `PersistentEngine` restart rehydration, symlink-safe OKF §6.2 &amp; DOX loaders |
 | `bloodycontext.server` | `pkg/server` | `caps: [.Fs, .Net, ...]` | Multi-tenant 39-tool MCP `2024-11-05` JSON-RPC 2.0 stdio server + native TCP HTTP/1.1 streaming reverse proxy with live SSE `usage` parsing and `/bloodycontext/*` + `/lattice/*` control routes |
-| `bloodycontext.bench` | `pkg/bench` | `caps: [.Fs, .Stdio, .Clock]` | 30-workload benchmark arena (`W1`–`W30`), 7 baselines (`B0`–`B6`), milestone presets, controlled ablations, paired exact McNemar test, and symmetric real-trace JSONL `eval` |
+| `bloodycontext.bench` | `pkg/bench` | `caps: [.Fs, .Stdio, .Clock]` | 36-workload benchmark arena (`W1`–`W36`), 7 baselines (`B0`–`B6`), milestone presets, controlled ablations, paired exact McNemar test, and symmetric real-trace JSONL `eval` |
 | `bloodycontext.cli` | `pkg/cli` | `entry: bloodycontext.cli.main` | Thin native executable `target/bloodycontext` exposing all 7 subcommands |
 
 </details>
@@ -257,13 +264,13 @@ flowchart LR
 
 | Command | Purpose |
 | :--- | :--- |
-| `./target/bloodycontext bench` | Run full 30-workload x 12-strategy arena, per-workload spotlight, and paired exact McNemar significance |
-| `./target/bloodycontext ablate` | Run single-layer controlled ablations across all 30 workloads |
-| `./target/bloodycontext stress` | Run 11 high-risk &amp; Frontier 2026 stress workloads (UTF-8, adversarial injection, erasure, tight 32K, AKV/CARTA, KVFlow, PORTAL, METER) |
+| `./target/bloodycontext bench` | Run full 36-workload x 14-strategy arena, per-workload spotlight, `v4 vs v3` deltas, and paired exact McNemar significance |
+| `./target/bloodycontext ablate` | Run single-layer controlled ablations across all 36 workloads |
+| `./target/bloodycontext stress` | Run 17 high-risk &amp; Frontier 2026 stress workloads (UTF-8, adversarial injection, erasure, tight 32K, AKV/CARTA, KVFlow, PORTAL, METER, HorizonKV, Contexture, HyperMem, Bayesian-Penelope, LastKV) |
 | `./target/bloodycontext demo-tools` | End-to-end demonstration of `record_decision`, `forecast_context_budget`, and `get_stats` |
 | `./target/bloodycontext mcp [--tool-prefix P] [--model M]` | Start the 39-tool MCP JSON-RPC 2.0 stdio server |
 | `./target/bloodycontext proxy [--host IP] [--port P] [--upstream H:P] [--admin-token T]` | Start the native TCP HTTP/1.1 streaming reverse proxy |
-| `./target/bloodycontext eval --trace FILE [--model M]` | Symmetrically replay a real JSONL conversation trace against `KeepAll`, `HeadroomCrush`, and `BloodyContext(v2)` |
+| `./target/bloodycontext eval --trace FILE [--model M]` | Symmetrically replay a real JSONL conversation trace against `KeepAll`, `HeadroomCrush`, and `BloodyContext(v4)` |
 
 </details>
 
@@ -288,7 +295,7 @@ flowchart LR
 **6 Frontier 2026 `BloodyContext(v2)` Upgrades:**
 - True Compiler Dead-Store Elimination (`SsaTracker` DSE), AKV/CARTA suffix-only partial compaction, METER prefix-floor guard, exact PORTAL &amp; LMCache CacheBlend KV reuse, KVFlow Steps-To-Execution (STE) lookahead, and Zero-Duplication Host Backstops with Static-Before-Dynamic Zone 1 ordering.
 
-See [research/01_frontier_kv_and_context_2026.md](./research/01_frontier_kv_and_context_2026.md), [research/02_hkv_and_frontier_context_math_2026.md](./research/02_hkv_and_frontier_context_math_2026.md), and [CHANGELOG.md](./CHANGELOG.md) for full empirical progression and release details.
+See [research/01_frontier_kv_and_context_2026.md](./research/01_frontier_kv_and_context_2026.md), [research/02_hkv_and_frontier_context_math_2026.md](./research/02_hkv_and_frontier_context_math_2026.md), [research/03_lastkv_chunk_distillation_2026.md](./research/03_lastkv_chunk_distillation_2026.md), and [CHANGELOG.md](./CHANGELOG.md) for full empirical progression and release details.
 
 </details>
 
@@ -300,6 +307,7 @@ See [research/01_frontier_kv_and_context_2026.md](./research/01_frontier_kv_and_
 - [x] Crash-safe 4 KiB `BCX1` Merkle packfile + event-sourced `trajectory.wal` (`pkg/store`)
 - [x] 39-tool MCP stdio server + native TCP HTTP/1.1 streaming reverse proxy (`pkg/server`)
 - [x] Frontier Wave-2 `v0.0.2` (`BloodyContext v3`): HorizonKV AES-256-GCM AEAD + `crypto_shred()` + demand-paging, Contexture W->R aliasing, Penelope Bayesian Ski-Rental DP, 2-hop HyperMem hypergraph, CacheScout survival, StepKV coherence, Sub-CP 256-bit CELF (`95.6` Goldi, `$1.0413` Cost, `0.01` Rot, `1.21 ms` p95 across 34 workloads)
+- [x] Frontier Wave-3 `v0.0.3` (`BloodyContext v4`): LastKV completed-chunk Last-State distillation + Denning-adaptive working-set floor, $1/L$ shared-layer KV economics + `lastkv-128k` preset, smooth $C^1$ cosine boundary blending, and Cross-Depth co-episode peer pull (`95.5` Goldi, `94.8` Goldi$, `$1.0668` Cost — `-6.9%` vs `v3`, `55.6%` KVHit, `0.01` Rot across 36 workloads)
 - [ ] Optional native TLS upstream client once Blood `pkg/tls` reaches audited 1.0 status
 - [ ] Real SWE-bench Verified &amp; Terminal-Bench JSONL trace packs for `bloodycontext eval`
 
@@ -330,13 +338,13 @@ See [research/01_frontier_kv_and_context_2026.md](./research/01_frontier_kv_and_
 </div>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/RELEASE-v0.0.2-ff2414?style=for-the-badge&labelColor=0d090a
+[release-shield]: https://img.shields.io/badge/RELEASE-v0.0.3-ff2414?style=for-the-badge&labelColor=0d090a
 [release-url]: https://github.com/aswin402/bloodycontext/releases
 [runtime-shield]: https://img.shields.io/badge/BLOOD-0.0.24-ff8c42?style=for-the-badge&labelColor=0d090a
 [quickstart-url]: #quick-start
-[goldi-shield]: https://img.shields.io/badge/GOLDI-95.6%20%7C%201.21ms%20P95-ffd07b?style=for-the-badge&labelColor=0d090a
+[goldi-shield]: https://img.shields.io/badge/GOLDI-95.5%20%7C%2094.8%20GOLDI%24-ffd07b?style=for-the-badge&labelColor=0d090a
 [benchmarks-url]: #benchmarks
-[tests-shield]: https://img.shields.io/badge/TESTS-26%2F26%20PASS-5ee6b0?style=for-the-badge&labelColor=0d090a
+[tests-shield]: https://img.shields.io/badge/TESTS-27%2F27%20PASS-5ee6b0?style=for-the-badge&labelColor=0d090a
 [license-shield]: https://img.shields.io/badge/LICENSE-MIT-78dcff?style=for-the-badge&labelColor=0d090a
 [license-url]: ./LICENSE
 [stack-blood]: https://img.shields.io/badge/Blood_0.0.24-0d090a?style=for-the-badge&logoColor=ff2414

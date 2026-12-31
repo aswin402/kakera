@@ -644,7 +644,126 @@ priv fn build_w34() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 34 benchmark workloads (`W1`–`W34`) deterministically!
+// W35: LastKV Shared-Layer 1/L Historical KV Economics (`Zefan-Cai/LastKV`, L=32, C=512).
+// Authentic long-horizon multi-chunk session (~14 chunks of C=512 tokens!) where naive Ski-Rental
+// overestimates historical dead-token rent by 32x and triggers wasteful prefix sweeps across thousands of
+// live shared-layer tokens, whereas LastKV-aware scheduling preserves the ultra-cheap 1/32 shared prefix!
+priv fn build_w35() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["Preserve LastKV 512-token shared-layer prefix across multi-chunk edits"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Optimize chunked attention router under LastKV vLLM (L=32, C=512).", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .RecordDecision {
+            scenario: "kv_cache_layout", choice: "lastkv_shared_512",
+            rationale: "Keep 2C full-layer boundary and share last layer across older chunks",
+            premises: [], confidence: .Some(0.95)
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Establish a stable multi-chunk shared-layer prefix (~1,200 tokens > 2C=1024).
+    let k_core = bloodycontext.ResourceKey.file("src/chunk_router.rs")
+    steps.push(read_step("w35_core", "src/chunk_router.rs", "// LASTKV_CORE_ANCHOR\n${synth_code("chunk_router", 1, 32)}", [k_core.clone()], cons))
+    steps.push(read_step("w35_pool_0", "src/layer_pool_0.rs", synth_code("layer_pool_0", 1, 32), [bloodycontext.ResourceKey.file("src/layer_pool_0.rs")], cons))
+    // Mid-session refactor burst: 3 working files edited across 4 revisions (9 dead slots -> ~50% dead ratio
+    // once archived behind the 2C=1024 boundary, tempting naive full-layer Ski-Rental into busting the 1/32 prefix!).
+    let mods = ["src/cache_page.rs", "src/evict_plan.rs", "src/kv_shard.rs"]
+    for m in 0..3 {
+        steps.push(read_step("w35_mr_$m", mods[m], synth_code("cache_mod_$m", 1, 22), [bloodycontext.ResourceKey.file(mods[m])], cons))
+    }
+    for rev in 2..=4 {
+        for m in 0..3 {
+            steps.push(write_step("w35_mw_${rev}_$m", mods[m], synth_code("cache_mod_$m", rev, 22), [bloodycontext.ResourceKey.file(mods[m])], cons))
+        }
+    }
+    // 14 compact verification turns pushing the dead burst behind the 2C=1024 local window into 1/32 history!
+    for t in 0..14 {
+        let p = "src/pass_$t.rs"
+        steps.push(read_step("w35_tail_$t", p, synth_code("pass_$t", 1, 14), [k_core.clone(), bloodycontext.ResourceKey.file(p)], cons))
+    }
+    needles.insert(steps.len() - 1, ["LASTKV_CORE_ANCHOR"])
+    BenchmarkWorkload {
+        id: "W35_LastKvShared128K", name: "W35: LastKV Shared-Layer 1/32 KV Economics (L=32, C=512)",
+        system_prompt: "You exploit LastKV shared-layer persistence to avoid premature prefix sweeps.",
+        model: bloodycontext.ModelSpec.lastkv_128k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W36: Multi-Epoch Completed-Chunk Last-State Distillation + Smooth 2-Epoch Boundary + Cross-Depth Feedback.
+// 5 sequential engineering epochs on a tight 32K uncached window: each epoch reads a durable module file,
+// produces a verbose non-resource verification/audit trace that passes, and records a design decision.
+// Completed epochs older than the 2-epoch local boundary should fold verbose scratchpad to compact Merkle stubs
+// while keeping all durable file states & decisions 100% recallable!
+priv fn build_w36() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["Retain final module state and decisions across all 5 epochs"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let topics = ["lexer", "parser", "typeck", "codegen", "linker"]
+    let k0 = bloodycontext.ResourceKey.file("src/stage_0_lexer.rs")
+    for e in 0..5 {
+        let tname = topics[e]
+        let fpath = "src/stage_${e}_${tname}.rs"
+        let kf = bloodycontext.ResourceKey.file(fpath)
+        steps.push(TraceStep {
+            event: .UserMessage {
+                text: "Epoch ${e + 1}: implement and verify $tname stage in $fpath (preserve lexer contract)."
+                constraints: if e == 0 { cons.clone() } else { [] }
+                pin: e == 0
+            }
+            oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+        })
+        steps.push(read_step(
+            "w36_src_$e", fpath,
+            "// STAGE_FINAL_ANCHOR_${e}_${tname}\n${synth_code("stage_${e}_${tname}", 1, 14)}",
+            [kf.clone()], cons
+        ))
+        // Verbose non-resource verification transcript with distinct per-case diagnostics (~420 tokens)
+        // representing completed intermediate scratchpad once the epoch moves > 2 epochs back!
+        let vlog = "Running integration verification matrix for stage_${e}_${tname}:\n"
+        for c in 0..24 {
+            vlog.push("  check_${tname}_invariant_${e}_${c}: verified rule_alpha_${c * 7 + e} checksum=0x${c + 100} latency=${12 + c}ms PASS\n")
+        }
+        vlog.push("Suite summary stage_${e}_${tname}: 24 passed, 0 failed.\n")
+        steps.push(TraceStep {
+            event: .ToolExecution {
+                call_id: "w36_verify_$e", tool_name: "run_verify", args_json: "{\"stage\":\"$tname\"}",
+                raw_output: move vlog, effects: [.TestPass { target: "stage_$tname" }],
+                is_error: false, error_signature: .None, reasoning: .None
+            }
+            oracle_needed_resources: [kf.clone()], oracle_required_constraints: cons.clone()
+        })
+        steps.push(TraceStep {
+            event: .RecordDecision {
+                scenario: "stage_${tname}_abi", choice: "deterministic_ir_$e",
+                rationale: "Validated stage $tname invariants across 24 test vectors",
+                premises: [], confidence: .Some(0.96)
+            }
+            oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+        })
+    }
+    // Final cross-epoch recall check referencing Epoch 1 anchor (`STAGE_FINAL_ANCHOR_0_lexer`) + Epoch 5 linker!
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Final integration audit: verify stage_0_lexer ABI aligns with stage_4_linker."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k0.clone(), bloodycontext.ResourceKey.file("src/stage_4_linker.rs")],
+        oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["STAGE_FINAL_ANCHOR_0_lexer", "STAGE_FINAL_ANCHOR_4_linker"])
+    BenchmarkWorkload {
+        id: "W36_CompletedChunkFold", name: "W36: Completed-Chunk Last-State Distillation (32K Uncached)",
+        system_prompt: "You fold completed epoch scratchpad into Last-State Merkle stubs while preserving live code.",
+        model: bloodycontext.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 36 benchmark workloads (`W1`–`W36`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -683,5 +802,8 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w32(),
         build_w33(),
         build_w34(),
+        // Frontier 2026 Wave-3 Workloads (W35-W36: LastKV Shared-Layer Economics & Completed-Chunk Distillation):
+        build_w35(),
+        build_w36(),
     ]
 }

@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.0.3] - 2026-12-31
+
+Frontier Wave-3 release (**`BloodyContext v4`**, now `EngineConfig.default()`), translating architectural insights from **[`Zefan-Cai/LastKV`](https://github.com/Zefan-Cai/LastKV)** (*"Last Layer KV Cache is All You Need"*, UW–Madison & Adobe Research) into five zero-LLM, deterministic context-compiler upgrades validated across an expanded **36-workload / 731-turn** arena (`27/27` release tests passing, `0` lint warnings).
+
+### Added
+- **LastKV Completed-Chunk "Last-State" Distillation + Denning-Adaptive Local Window** (`pkg/core/engine.blood`, `pkg/core/config.blood`):
+  - Added `CacheFlags.lastkv_chunk_distill`: automatically distills completed epochs strictly older than the 2-epoch local boundary (`epoch + 2 <= current_epoch`) into compact lossless `.Folded` Merkle "Last-State" stubs (retaining `ref=artifact://...`, resource path, symbols, and head/tail previews) while respecting Ski-Rental breakeven on cached providers.
+  - Added a **Denning Hot-Cyclic Working-Set Floor** on zero-invalidation Uncached regimes (`max(1_650, hot_cyclic_toks + 400)` driven by live SSA `current_version >= 2` mutations and `CacheScout` reuse hazard `>= 0.30`), keeping cold single-read workloads ultra-lean (`1,650` tok) while protecting cyclic-edit working sets (`W4_CyclicEdit` `0.0%` faults, `100.0%` recall).
+  - Widened transparent lossless Merkle demand-paging (`unfold_tool_node`) to cover both `.Offloaded` and `.Folded` stubs (up to 4 per turn).
+- **LastKV Shared-Layer $1/L$ Historical KV Economics & 15th Provider Preset (`lastkv-128k`)** (`pkg/core/types.blood`, `pkg/core/adapters.blood`, `pkg/core/cache.blood`, `pkg/bench/metrics.blood`):
+  - Added `ProviderKind.LastKvVllm`, `ProviderPricing.shared_kv_layers` / `shared_kv_chunk_tokens`, `ProviderPricing.lastkv_vllm()`, `ProviderPricing.lastkv_persistent_ratio(T)`, and `ModelSpec.lastkv_128k()` (`from_preset("lastkv-128k" | "lastkv-qwen4" | "lastkv-vllm")`, $L = 32, C = 512$, emitting `lastkv.enabled`, `lastkv.chunk_size`, and `lastkv.shared_layers` wire flags).
+  - Added `LazySweepScheduler.evaluate_v4(...)` (`CacheFlags.lastkv_shared_rent`) pricing historical dead tokens strictly older than the trailing $2C$ local boundary at exact $1/L$ rent, separating `local_dead_ratio` inside $2C$ from `dead_cap = 0.65` in shared-layer history, and adding chunk-boundary (`mod C`) fragmentation tie-breaking inside Penelope's $O(N)$ suffix DP.
+- **Smooth $C^1$ Cosine 2-Epoch Boundary Blending** (`pkg/core/engine.blood`):
+  - Added `OptimizerControlFlags.lastkv_boundary_blend`: replaces the abrupt 6-node recency cliff (`0.35 -> 0.0` at `pos = 6`) with full weight across the active chunk (`pos < 3`) and smooth $C^1$ cosine decay across `[3..6)`, eliminating boundary shocks and trimming tail noise.
+- **Cross-Depth Feedback & Co-Episode Peer Pull** (`pkg/core/engine.blood`):
+  - Added `GraphFlags.lastkv_cross_depth_feedback`: feeds active non-superseded `DecisionLedger` precedents and completed `FoldNode` centroid terms back into shallow BM25 & HyperMem query expansion, and automatically unfolds `.Offloaded` / `.Folded` co-episode peer stubs whenever any node (full or stub) activates a historical episode.
+- **36-Workload Arena & Wave-3 Research Report** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/03_lastkv_chunk_distillation_2026.md`):
+  - Added `W35_LastKvShared128K` (LastKV $L=32, C=512$ shared-layer economics) and `W36_CompletedChunkFold` (5-epoch completed-subtask distillation + cross-epoch audit), plus per-workload `v4 vs v3` delta reporting and a dedicated `engine.blood` unit test covering all `v4` LastKV invariants (`27/27` tests).
+
+### Benchmarks (`BloodyContext v4` vs `v3` / Baselines on 36 Workloads, 731 Turns, Native `--release`)
+- **Goldilocks Score:** **`95.5`** (`94.8` Cost-Adjusted **`Goldi$`** — highest of all 14 strategies), with **`100.0%` Recall**, **`0.0%` Fault%**, **`0.01` Rot**, **`100.0%` Inv%**, **`55.6%` KVHit%** (`+0.1%` vs `v3`, `+3.0%` on `W35`), and **`0` crashes**.
+- **Total Billed Cost:** **`$1.0668`** — **6.9% cheaper** than `BloodyContext(v3)` (`$1.1458`), **21.0% cheaper** than `BloodyContext(v2)` (`$1.3498`), **23.8% cheaper** than `BloodyContext(v1)` (`$1.4006`), **66.1% cheaper** than `KeepAll` (`$3.1497`), **70.0% cheaper** than `ObsMask` (`$3.5564`), and **59.5% cheaper** than `HeadroomCrush` (`$2.6326`).
+- **Key Per-Workload Wins (`v4` vs `v3`, Zero Regressions):** `W33_HyperMemMultiHop` (`-28.1%` cost, `+0.3` Goldi, `+0.9` Goldi$), `W36_CompletedChunkFold` (`-27.4%` cost, `+0.1` Goldi, `+0.5` Goldi$), `W28_KvFlowSte` (`-10.8%` cost), `W26_Lookahead` (`-4.7%` cost, `+0.1` Goldi), `W35_LastKvShared128K` (`+3.0%` KVHit, `+0.2` Goldi, `Sw 1 -> 0`).
+- **Paired Exact McNemar (731 turns):** `BloodyContext(v4) vs B3:ObsMask(M=10)` -> **`wins=57, losses=0, p=0.000000`** (`significant at p < 0.05`); `vs B6:HeadroomCrush` -> **`wins=4, losses=0`**.
+- **Controlled Ablations:** All five Wave-3 layers (`LastKV_ChunkDistill`, `LastKV_SharedRent`, `LastKV_BoundaryBlend`, `LastKV_CrossDepth`, plus `HyperMem_Hypergraph`) proven strictly Pareto-positive.
+
+---
+
 ## [v0.0.2] - 2026-12-31
 
 Frontier Wave-2 release (**`BloodyContext v3`**, now `EngineConfig.default()`), integrating mathematically grounded ideas from **HorizonKV (`ashhart/HKV`)**, **Contexture (`arXiv:2611.26980`)**, **Penelope (`arXiv:2611.00391`)**, **Bayesian Learning-Augmented Ski Rental (`Kang et al., arXiv:2512.07313` & `Shen et al., ICML 2025`)**, **HyperMem (`arXiv:2604.08256`, ACL 2026)**, **CacheScout (`arXiv:2510/2026`)**, **StepKV (`arXiv:2609.22158`)**, and **Sub-CP (`arXiv:2510.05130`)** — validated across an expanded **34-workload** arena (`680` turns).

@@ -61,6 +61,15 @@ pub fn turn_input_cost(
         return (shared_hbm_toks.to_f64() * pricing.cache_read_per_mtok
             + uncached_toks.to_f64() * blend_rate) / m
     }
+    if pricing.shared_kv_layers > 1 && pricing.shared_kv_chunk_tokens > 0 {
+        let local_band = pricing.shared_kv_chunk_tokens * 2
+        let full_layer_sh = std.num.min(shared_hbm_toks, local_band)
+        let last_layer_sh = shared_hbm_toks.saturating_sub(full_layer_sh)
+        let hist_rate = pricing.cache_read_per_mtok / pricing.shared_kv_layers.to_f64()
+        return (full_layer_sh.to_f64() * pricing.cache_read_per_mtok
+            + last_layer_sh.to_f64() * hist_rate
+            + uncached_toks.to_f64() * pricing.cache_write_per_mtok) / m
+    }
     (shared_hbm_toks.to_f64() * pricing.cache_read_per_mtok
         + uncached_toks.to_f64() * pricing.cache_write_per_mtok) / m
 }

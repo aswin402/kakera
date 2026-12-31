@@ -780,6 +780,58 @@ priv fn node_role(n: bloodycontext.DagNode) -> str {
     }
 }
 
+/// LastKV Completed-Chunk "Last-State" Distillation predicate:
+/// Identifies verbose intermediate non-resource scratchpad tool outputs (e.g., passing test logs,
+/// build/lint transcripts, exploratory search dumps) strictly older than the 2-epoch local boundary
+/// (`n.user_turn_epoch + 2 <= current_epoch`), OR (when `include_cold_resources` is enabled on zero-invalidation
+/// Uncached regimes with lossless Merkle demand-paging!) cold completed-epoch file snapshots!
+priv fn is_distillable_completed_chunk(
+    n: bloodycontext.DagNode,
+    current_epoch: u64,
+    active_pins: Set<u64>,
+    active_err_epochs: Set<u64>,
+    include_cold_resources: bool,
+) -> bool {
+    if current_epoch < 3 || n.user_turn_epoch == 0 || n.user_turn_epoch + 2 > current_epoch { return false }
+    if n.marked_dead || n.pinned_override || n.stability_zone == .Zone0Immutable || n.stability_zone == .Zone1Stable {
+        return false
+    }
+    if active_pins.contains(n.id.raw) || active_err_epochs.contains(n.user_turn_epoch) { return false }
+    if !include_cold_resources && !n.referenced_resources.is_empty() { return false }
+    if n.active_token_count() < 70 { return false }
+    match n.kind {
+        .ToolSpan(sp) => !sp.is_error && sp.outcome.is_full()
+        _ => false
+    }
+}
+
+/// Distills eligible completed-epoch nodes into compact lossless Merkle "Last-State" stubs,
+/// leaving the 2 most recent epochs and `protected_ids` 100% untouched!
+priv fn distill_completed_epoch_scratchpad(
+    mut e: Engine,
+    active_pins: Set<u64>,
+    active_err_epochs: Set<u64>,
+    protected_ids: Set<u64>,
+    include_cold_resources: bool,
+    bpt: f64,
+) -> u64 {
+    let saved_total: u64 = 0
+    let nodes = e.ledger_c.ledger.active_nodes()
+    for n in nodes {
+        if protected_ids.contains(n.id.raw) { continue }
+        if !is_distillable_completed_chunk(n, e.user_turn_epoch, active_pins, active_err_epochs, include_cold_resources) { continue }
+        let saved = bloodycontext.rewrite.stub_tool_node(
+            mut e.ledger_c.ledger, mut e.ledger_c.merkle, n.id,
+            .Folded { region_id: n.user_turn_epoch }, bpt
+        )
+        if saved > 0 {
+            e.sched.tito.invalidate(n.id.raw)
+            saved_total += saved
+        }
+    }
+    saved_total
+}
+
 /// Runs the full 6-signal optimizer, Ski-Rental LazySweep, S1-S5 hard budget guard, real TITO freeze,
 /// UTF-8 PrefixCacheAligner, and 14-provider wire rendering!
 pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> MaterializedPrompt needs { bloodycontext.adapters.PatternMatcher } {
@@ -791,20 +843,39 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     let active_nodes = e.ledger_c.ledger.active_nodes()
     let hard_budget = e.model.usable_window()
     let base_sweet = std.num.min(e.model.effective_window, hard_budget)
-    // HorizonKV (`ashhart/HKV`) O(1) Bounded Active Working Set on Uncached regimes (P_buy == 0):
-    // When there is zero KV-prefix invalidation penalty, keep the active HBM working set tightly focused
-    // around 2.8K tokens and transparently demand-page offloaded stubs back from MerkleStore via HyperMem + CacheScout!
+    // HorizonKV (`ashhart/HKV`) + LastKV (`Zefan-Cai/LastKV`) Denning-Adaptive O(1) Local Working Set:
+    // Keep the active 2-3 chunk local HBM working set tight (1.65K base, smoothly expanded only to cover
+    // actively cyclic/re-edited hot resources via SSA version >= 2 or CacheScout hazard >= 0.30) and
+    // transparently demand-page `.Offloaded` and `.Folded` stubs losslessly back from MerkleStore!
     let uncached_horizon = e.config.flags.cache.horizon_tiered_prefetch
         && !e.model.pricing.supports_prefix_cache
         && !e.model.pricing.supports_portal_visibility
-    let sweet_spot = if uncached_horizon { std.num.min(base_sweet, 2_800) } else { base_sweet }
+    let uncached_cap: u64 = if uncached_horizon && e.config.flags.cache.lastkv_chunk_distill {
+        let hot_cyclic_toks: u64 = 0
+        for n in active_nodes {
+            if n.marked_dead || n.referenced_resources.is_empty() { continue }
+            let is_hot = for rk in n.referenced_resources {
+                let d_rk = rk.display()
+                let mutated = match e.analysis.ssa.resources.get_view(d_rk) {
+                    .Some(st) => st.current_version.raw >= 2
+                    .None => false
+                }
+                if mutated || e.sched.survival.imminent_reuse_hazard(d_rk, turn) >= 0.30 {
+                    break true
+                }
+            } else {
+                false
+            }
+            if is_hot { hot_cyclic_toks += n.active_token_count() }
+        }
+        std.num.clamp(std.num.max(1_650, hot_cyclic_toks + 400), 1_650, 2_800)
+    } else {
+        2_800
+    }
+    let sweet_spot = if uncached_horizon { std.num.min(base_sweet, uncached_cap) } else { base_sweet }
     let bpt = e.sched.controller.bytes_per_token_ema
 
     // Zero-Pressure Fast Path (Upgrade #6 + Round 2 decouple):
-    // Dead nodes are already excluded deterministically by `is_dead` in `optimize_context` Phase 1!
-    // Competition among LIVE nodes ONLY exists when `live_active_toks > 70% of sweet_spot` —
-    // decoupling `live_active_toks` from `dead_set.is_empty()` eliminates wasted O(N) retrieval + Zstd CELF
-    // rescans when plenty of budget remains, cutting p95 latency by 4x-6x with identical selection!
     let live_active_toks: u64 = 0
     let dead_set: Set<u64> = Set.new()
     let has_offloaded_stubs = false
@@ -819,14 +890,66 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         } else {
             live_active_toks += toks
             if n.kind is .ToolSpan(sp) {
-                if sp.outcome is .Stub { status: .Offloaded, .. } { has_offloaded_stubs = true }
+                match sp.outcome {
+                    .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => {
+                        has_offloaded_stubs = true
+                    }
+                    _ => {}
+                }
             }
         }
     }
     let zero_pressure = live_active_toks <= (sweet_spot * 7) / 10 && !(uncached_horizon && has_offloaded_stubs)
 
+    // v4 Upgrade (LastKV Cross-Depth Feedback): feed distilled "deep" state from active DecisionLedger
+    // precedents and completed FoldNodes back into shallow BM25/HyperMem query expansion on new turns!
+    let cross_depth_seeds: Vec<u64> = []
+    let cross_depth_terms: Vec<str> = []
+    let q_bm25 = q.clone()
+    if !zero_pressure && e.config.flags.graph.lastkv_cross_depth_feedback {
+        let dec_keys = e.gov.decisions.records.keys()
+        let added_d: u64 = 0
+        let di = dec_keys.len()
+        while di > 0 && added_d < 3 {
+            di -= 1
+            if e.gov.decisions.records.get_view(dec_keys[di]) is .Some(rec) {
+                if rec.archived || rec.superseded_by is .Some(_) { continue }
+                if rec.negative_outcomes > rec.positive_outcomes { continue }
+                cross_depth_seeds.push(rec.source_node.raw)
+                for t in bloodycontext.info.tokenize_info_terms("${rec.topic} ${rec.choice}") {
+                    if cross_depth_terms.len() < 8 && !cross_depth_terms.contains(t) {
+                        cross_depth_terms.push(t.clone())
+                    }
+                }
+                added_d += 1
+            }
+        }
+        // Also propagate distilled centroid terms from the most recent completed FoldNode!
+        let fi = n_count
+        while fi > 0 {
+            fi -= 1
+            if active_nodes[fi].kind is .Fold(fnod) {
+                for cw in fnod.centroid_terms {
+                    if cross_depth_terms.len() < 10 && !cross_depth_terms.contains(cw.term) {
+                        cross_depth_terms.push(cw.term.clone())
+                    }
+                }
+                for rt in fnod.resolved_targets {
+                    if cross_depth_terms.len() < 10 && !cross_depth_terms.contains(rt) {
+                        cross_depth_terms.push(rt.clone())
+                    }
+                }
+                break
+            }
+        }
+        if !cross_depth_terms.is_empty() {
+            q_bm25.push(" ")
+            q_bm25.push(std.text.join(cross_depth_terms, " "))
+        }
+    }
+
     // 1. Compute 6 orthogonal relevance signals (only when under pressure or dead nodes present!).
-    let bm25_s: std.OrderedMap<u64, f64> = if !zero_pressure { e.index.bm25.score_all(q, e.analysis.glossary) } else { std.OrderedMap.new() }
+    let bm25_s: std.OrderedMap<u64, f64> = if !zero_pressure { e.index.bm25.score_all(q_bm25, e.analysis.glossary) } else { std.OrderedMap.new() }
     let engram_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.info.engram_phrase_memory && n_count > 2 {
         e.index.engram.query_scores(q)
     } else { std.OrderedMap.new() }
@@ -855,13 +978,15 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             err_targets_lower.push(std.text.ascii_lower_str(ek))
         }
     }
-    // v3 Upgrade (HyperMem ACL 2026): 3-level hypergraph Laplacian propagation (Episodes + Resources + Symbols)!
+    // v3 Upgrade (HyperMem ACL 2026) + v4 LastKV Cross-Depth Recurrence:
     let hyper_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.graph.hypermem_hypergraph && n_count > 3 {
         let hseeds: Vec<u64> = []
         let t_st = n_count.saturating_sub(3)
         for i in t_st..n_count { hseeds.push(active_nodes[i].id.raw) }
+        for ds in cross_depth_seeds { hseeds.push(ds) }
         let q_toks = bloodycontext.info.tokenize_info_terms(q)
         for fp in bloodycontext.transform.extract_file_paths(q) { q_toks.push(fp.clone()) }
+        for ct in cross_depth_terms { q_toks.push(ct.clone()) }
         e.index.hypermem.query_scores(hseeds, q_toks)
     } else { std.OrderedMap.new() }
     // v3 Upgrade (HorizonKV + CacheScout): staggered 1-step-ahead reuse-hazard prefetch map!
@@ -885,27 +1010,68 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
 
-    // v3 Upgrade (HorizonKV Demand-Paging + HyperMem Auto-Unfold):
-    // When previously-offloaded WarmRAM/ColdNVMe stubs are demanded by the active query (BM25),
-    // 3-level HyperMem episode hyperedges, or CacheScout 1-step reuse hazard, transparently page
-    // up to 2 highest-relevance stubs losslessly back into HotHBM from MerkleStore!
+    // v3/v4 Upgrade (HorizonKV Demand-Paging + LastKV `.Folded` Auto-Unfold + Cross-Depth Co-Episode Peer Pull):
+    // When previously-offloaded or LastKV-folded stubs are demanded by the active query (BM25),
+    // 3-level HyperMem episode hyperedges, CacheScout 1-step reuse hazard, OR Cross-Depth co-episode activation
+    // from ANY matching node (Full or Stub!) in the same historical episode, transparently page up to 4 stubs
+    // losslessly back into HotHBM from MerkleStore!
     let demand_paged_ids: Set<u64> = Set.new()
+    let demand_epochs: Set<u64> = Set.new()
     if uncached_horizon && has_offloaded_stubs && !zero_pressure {
-        let unfold_cands: Vec<(u64, f64)> = []
+        let unfold_cands: Vec<(u64, f64, u64)> = []
+        let hit_eps: Set<u64> = Set.new()
+        let already_u: Set<u64> = Set.new()
+        let q_low = std.text.ascii_lower_str(q)
+        let min_u_score = if e.config.flags.cache.lastkv_chunk_distill { 0.28 } else { 0.42 }
         for n in active_nodes {
             if n.marked_dead { continue }
+            let s_b = bm25_s.get_cloned(n.id.raw) ?? 0.0
+            let s_h = hyper_s.get_cloned(n.id.raw) ?? 0.0
+            let direct_path_hit = false
+            for rk in n.referenced_resources {
+                if rk is .File { path, .. } {
+                    let pl = std.text.ascii_lower_str(path)
+                    if !pl.is_empty() && q_low.contains(pl) { direct_path_hit = true; break }
+                }
+            }
+            if e.config.flags.graph.lastkv_cross_depth_feedback && n.user_turn_epoch > 0
+                && !n.referenced_resources.is_empty()
+                && (direct_path_hit || s_b >= 0.28 || s_h >= 0.45) {
+                let _ = hit_eps.insert(n.user_turn_epoch)
+            }
             if n.kind is .ToolSpan(sp) {
-                if sp.outcome is .Stub { status: .Offloaded, .. } {
-                    let s_b = bm25_s.get_cloned(n.id.raw) ?? 0.0
-                    let s_h = hyper_s.get_cloned(n.id.raw) ?? 0.0
+                let is_pageable = match sp.outcome {
+                    .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => true
+                    _ => false
+                }
+                if is_pageable {
                     let s_p: f64 = 0.0
                     for rk in n.referenced_resources {
                         let ph = prefetch_map.lookup(rk.display()) ?? 0.0
                         if ph > s_p { s_p = ph }
                     }
-                    let score = std.f64.max(std.f64.max(s_b, s_h), s_p)
-                    if score >= 0.42 {
-                        unfold_cands.push((n.id.raw, score))
+                    let base_s = std.f64.max(std.f64.max(s_b, s_h), s_p)
+                    let score = if direct_path_hit { std.f64.max(base_s, 0.95) } else { base_s }
+                    if score >= min_u_score {
+                        unfold_cands.push((n.id.raw, score, n.user_turn_epoch))
+                        let _ = already_u.insert(n.id.raw)
+                    }
+                }
+            }
+        }
+        // LastKV Cross-Depth Co-Episode Peer Pull: pull peer resource stubs from any activated historical episode!
+        if e.config.flags.graph.lastkv_cross_depth_feedback && !hit_eps.is_empty() {
+            for n in active_nodes {
+                if n.marked_dead || already_u.contains(n.id.raw) || n.referenced_resources.is_empty() { continue }
+                if !hit_eps.contains(n.user_turn_epoch) { continue }
+                if n.kind is .ToolSpan(sp) {
+                    let is_pageable = match sp.outcome {
+                        .Stub { status: .Offloaded, .. } | .Stub { status: .Folded { .. }, .. } => true
+                        _ => false
+                    }
+                    if is_pageable {
+                        unfold_cands.push((n.id.raw, 0.55, n.user_turn_epoch))
+                        let _ = already_u.insert(n.id.raw)
                     }
                 }
             }
@@ -913,11 +1079,13 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         if !unfold_cands.is_empty() {
             unfold_cands.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
             let unfolded_any = false
-            let lim_u = std.num.min(unfold_cands.len(), 2)
+            let max_u: u64 = if e.config.flags.cache.lastkv_chunk_distill { 4 } else { 2 }
+            let lim_u = std.num.min(unfold_cands.len(), max_u)
             for ui in 0..lim_u {
                 let uid = unfold_cands[ui].0
                 if bloodycontext.rewrite.unfold_tool_node(mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(uid), bpt) {
                     let _ = demand_paged_ids.insert(uid)
+                    let _ = demand_epochs.insert(unfold_cands[ui].2)
                     let _ = e.evicted_set.remove(uid)
                     e.sched.tito.invalidate(uid)
                     unfolded_any = true
@@ -963,7 +1131,20 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
         let step_coh = if !zero_pressure && e.config.flags.opt.stepkv_coherence && !n.marked_dead
             && active_err_epochs.contains(n.user_turn_epoch) { 0.22 } else { 0.0 }
-        let rec_boost = if i + 6 >= n_count { 0.35 } else { 0.0 }
+        // v4 Upgrade (LastKV Smooth 2-Epoch Boundary Blending): replaces hard 6-node recency cliff with
+        // full weight in the active local chunk (`pos < 3`) + smooth C^1 cosine decay across boundary `[3..6)`
+        // (eliminating cliff shocks AND strictly tightening tail noise vs the flat 6-node boxcar)!
+        let rec_boost = if e.config.flags.opt.lastkv_boundary_blend {
+            let pos_dist = n_count.saturating_sub(1 + i)
+            let w_pos = if pos_dist < 3 {
+                1.0
+            } else if pos_dist < 6 {
+                0.5 * (1.0 + std.f64.cos(3.141592653589793 * (pos_dist - 3).to_f64() / 3.0))
+            } else {
+                0.0
+            }
+            0.35 * w_pos
+        } else if i + 6 >= n_count { 0.35 } else { 0.0 }
         cands.push(bloodycontext.optimizer.CandidateItem {
             node_id: n.id.raw
             turn: n.turn_index
@@ -1007,8 +1188,27 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         e.sched.cache.mark_evicted(id)
     }
 
-    // 4. Evaluate Ski-Rental + AKV/CARTA Suffix-Cut LazySweepScheduler in exact wire prefix order
-    //    (Zone1Stable pinned anchors FIRST, then chronological working set — matching wire layout 1:1!).
+    // 4. Evaluate Ski-Rental + AKV/CARTA Suffix-Cut + LastKV Shared-Layer LazySweepScheduler in exact wire prefix order.
+    let distill_set: Set<u64> = Set.new()
+    let distill_cold_res = uncached_horizon && e.config.flags.cache.lastkv_chunk_distill
+    if e.config.flags.cache.lastkv_chunk_distill && e.user_turn_epoch >= 3 {
+        for n in active_nodes {
+            if demand_paged_ids.contains(n.id.raw) || demand_epochs.contains(n.user_turn_epoch) { continue }
+            if !is_distillable_completed_chunk(n, e.user_turn_epoch, active_pins, active_err_epochs, distill_cold_res) { continue }
+            // Never distill a file resource currently demanded by the active query, HyperMem, or CacheScout!
+            if !n.referenced_resources.is_empty() {
+                let s_b = bm25_s.get_cloned(n.id.raw) ?? 0.0
+                let s_h = hyper_s.get_cloned(n.id.raw) ?? 0.0
+                let s_p: f64 = 0.0
+                for rk in n.referenced_resources {
+                    let ph = prefetch_map.lookup(rk.display()) ?? 0.0
+                    if ph > s_p { s_p = ph }
+                }
+                if s_b >= 0.25 || s_h >= 0.25 || s_p >= 0.30 { continue }
+            }
+            let _ = distill_set.insert(n.id.raw)
+        }
+    }
     let slots: Vec<bloodycontext.cache.PrefixSlotInfo> = []
     let dead_prefix_toks: u64 = 0
     for pass in 0..2 {
@@ -1024,10 +1224,22 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 _ => false
             }
             if is_live {
-                slots.push(bloodycontext.cache.PrefixSlotInfo {
-                    node_id: n.id.raw, live_tokens: toks, dead_tokens: 0, is_stale_clash: false,
-                    in_ssd_tier: ssd_new.contains(n.id.raw), is_thinking_block: is_think
-                })
+                // If this completed-epoch scratchpad node is eligible for LastKV Last-State distillation,
+                // report its reclaimable excess tokens (`toks - 45`) as dead rent so Ski-Rental/Penelope
+                // triggers a clean suffix distillation sweep ONLY when cumulative rent beats rewrite cost!
+                if distill_set.contains(n.id.raw) && toks > 45 {
+                    let excess = toks.saturating_sub(45)
+                    dead_prefix_toks += excess
+                    slots.push(bloodycontext.cache.PrefixSlotInfo {
+                        node_id: n.id.raw, live_tokens: 45, dead_tokens: excess, is_stale_clash: false,
+                        in_ssd_tier: ssd_new.contains(n.id.raw), is_thinking_block: is_think
+                    })
+                } else {
+                    slots.push(bloodycontext.cache.PrefixSlotInfo {
+                        node_id: n.id.raw, live_tokens: toks, dead_tokens: 0, is_stale_clash: false,
+                        in_ssd_tier: ssd_new.contains(n.id.raw), is_thinking_block: is_think
+                    })
+                }
             } else if e.live_set.contains(n.id.raw) {
                 dead_prefix_toks += toks
                 slots.push(bloodycontext.cache.PrefixSlotInfo {
@@ -1039,10 +1251,11 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
     let sweep_dec = if e.config.flags.cache.lazysweep {
-        e.sched.lazy_sweep.evaluate_ex(
+        e.sched.lazy_sweep.evaluate_v4(
             slots, e.model.pricing, hard_budget, e.model.pricing.blend_recompute_ratio,
             e.config.flags.adapters.frontier_adapters_and_thinking,
-            e.config.flags.cache.bayesian_penelope_cut
+            e.config.flags.cache.bayesian_penelope_cut,
+            e.config.flags.cache.lastkv_shared_rent
         )
     } else {
         // Without LazySweep, physically sweep immediately on any dead/evicted node (busting prefix cache!).
@@ -1056,8 +1269,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
 
-    // 5. AKV/CARTA Suffix-Only Partial Cut (Upgrade #1): when sweeping at `sweep_cut_index = k`,
-    // keep prefix slots `[0..k)` 100% frozen in KV cache and stub/drop ONLY suffix nodes `>= k`!
+    // 5. AKV/CARTA Suffix-Only Partial Cut (Upgrade #1) + LastKV Completed-Chunk Last-State Distillation:
+    // Keep prefix slots `[0..k)` 100% frozen in KV cache and stub/distill ONLY suffix nodes `>= k`!
     let cut_protected: Set<u64> = Set.new()
     if sweep_dec.should_sweep && e.config.flags.cache.carta_suffix_only_cut {
         if sweep_dec.sweep_cut_index is .Some(cut_i) {
@@ -1075,6 +1288,17 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 mut e.ledger_c.ledger, mut e.ledger_c.merkle, bloodycontext.NodeId.new(ev_id), .Offloaded, bpt
             )
             e.sched.tito.invalidate(ev_id)
+        }
+        // Distill completed-epoch scratchpad (and cold completed-epoch chunks on Uncached regimes!)
+        // in the swept suffix, leaving the 2 most recent epochs + cut_protected + demanded nodes untouched!
+        if e.config.flags.cache.lastkv_chunk_distill && !distill_set.is_empty() {
+            let prot_d: Set<u64> = Set.new()
+            for n in active_nodes {
+                if !distill_set.contains(n.id.raw) || cut_protected.contains(n.id.raw) || demand_paged_ids.contains(n.id.raw) {
+                    let _ = prot_d.insert(n.id.raw)
+                }
+            }
+            let _ = distill_completed_epoch_scratchpad(mut e, active_pins, active_err_epochs, prot_d, distill_cold_res, bpt)
         }
     }
     let rw = bloodycontext.rewrite.enforce_hard_budget_s1_s5(
@@ -1168,8 +1392,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     let matched_kv = aligned.matched_kv_tokens
     let total_toks = aligned.total_prompt_tokens
     let uncached = total_toks.saturating_sub(matched_kv)
-    let turn_cost = (matched_kv.to_f64() * e.model.pricing.cache_read_per_mtok
-        + uncached.to_f64() * e.model.pricing.cache_write_per_mtok) / 1_000_000.0
+    let turn_cost = e.model.pricing.turn_input_cost(matched_kv, uncached)
     e.cumulative_cost_usd += turn_cost
     e.total_kv_hit_tokens += matched_kv
     e.total_prompt_tokens += total_toks
@@ -1757,5 +1980,65 @@ test "engine: full end-to-end ingest, materialize, TITO, KV hit, tool dispatch, 
     )?
     assert replayed.ledger_c.ledger.len() == eng.ledger_c.ledger.len()
     let _ = m2
+    }
+}
+
+test "engine: LastKV v4 completed-chunk distillation, cross-depth peer unfold & LastKvVllm preset" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        // 1. Verify LastKvVllm preset, 1/L persistent ratio & wire flags
+        let lkv_spec = bloodycontext.ModelSpec.from_preset("lastkv-128k")
+        assert lkv_spec.provider == .LastKvVllm
+        assert lkv_spec.pricing.shared_kv_layers == 32 && lkv_spec.pricing.shared_kv_chunk_tokens == 512
+        assert lkv_spec.pricing.lastkv_persistent_ratio(16_384) < 0.08
+        let lkv_eng = Engine.new(lkv_spec, bloodycontext.EngineConfig.bloody_v4())
+        lkv_eng.set_system_prompt("LastKV shared-layer engine.")
+        let _ = lkv_eng.ingest(.UserMessage { text: "Verify LastKV flags", constraints: [], pin: true })
+        let lkv_mat = lkv_eng.materialize_prompt("Verify LastKV flags")
+        let has_lkv_flag = for kv in lkv_mat.wire.extra_body_flags {
+            if kv.key == "lastkv.enabled" && kv.value == "true" { break true }
+        } else { false }
+        assert has_lkv_flag
+
+        // 2. Verify completed-epoch distillation into .Folded Merkle stubs + lossless Cross-Depth peer unfold!
+        let eng = Engine.new(bloodycontext.ModelSpec.tight_32k_uncached(), bloodycontext.EngineConfig.bloody_v4())
+        eng.set_system_prompt("LastKV completed-chunk distillation test.")
+        let _ = eng.ingest(.UserMessage { text: "Epoch 1: audit src/a.rs and src/b.rs", constraints: [], pin: true })
+        let body_a = "// ANCHOR_PEER_A\n"
+        let body_b = "// ANCHOR_PEER_B\n"
+        for i in 0..18 {
+            body_a.push("pub fn alpha_fn_$i(x: u64) -> u64 { x + ${i * 3 + 1} }\n")
+            body_b.push("pub fn beta_fn_$i(x: u64) -> u64 { x + ${i * 5 + 2} }\n")
+        }
+        let ha = bloodycontext.ledger.hash_str(body_a)
+        let hb = bloodycontext.ledger.hash_str(body_b)
+        let ra = eng.ingest(.ToolExecution {
+            call_id: "c_a", tool_name: "read_file", args_json: "{\"path\":\"src/a.rs\"}",
+            raw_output: body_a, effects: [.Read { key: bloodycontext.ResourceKey.file("src/a.rs"), content_hash: ha }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        let rb = eng.ingest(.ToolExecution {
+            call_id: "c_b", tool_name: "read_file", args_json: "{\"path\":\"src/b.rs\"}",
+            raw_output: body_b, effects: [.Read { key: bloodycontext.ResourceKey.file("src/b.rs"), content_hash: hb }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        let _ = eng.materialize_prompt("")
+        // Advance 2 more epochs on unrelated work so Epoch 1 moves strictly behind the 2-epoch local boundary!
+        let _ = eng.ingest(.UserMessage { text: "Epoch 2: work on unrelated module src/c.rs", constraints: [], pin: false })
+        let _ = eng.materialize_prompt("")
+        let _ = eng.ingest(.UserMessage { text: "Epoch 3: work on unrelated module src/d.rs", constraints: [], pin: false })
+        let _ = eng.materialize_prompt("")
+        // Both Epoch 1 nodes should now be cleanly distilled to compact .Folded Merkle stubs!
+        if eng.ledger_c.ledger.get_view(ra.node_id) is .Some(na) {
+            assert !na.is_full_tool_span()
+        }
+        if eng.ledger_c.ledger.get_view(rb.node_id) is .Some(nb) {
+            assert !nb.is_full_tool_span()
+        }
+        // Now query ONLY src/a.rs — Cross-Depth Co-Episode Peer Pull must transparently unfold BOTH a.rs and b.rs!
+        let _ = eng.ingest(.UserMessage { text: "Epoch 4: revisit src/a.rs with its Epoch 1 peer module", constraints: [], pin: false })
+        let final_mat = eng.materialize_prompt("")
+        let wire_all = ""
+        for m in final_mat.wire.messages { wire_all.push(m.content); wire_all.push("\n") }
+        assert wire_all.contains("ANCHOR_PEER_A") && wire_all.contains("ANCHOR_PEER_B")
     }
 }

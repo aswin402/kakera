@@ -44,6 +44,7 @@ pub struct GraphFlags {
     pub subspace_cofetch: bool = true
     pub csa2_dsa_hierarchy: bool = true
     pub hypermem_hypergraph: bool = false
+    pub lastkv_cross_depth_feedback: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -72,6 +73,8 @@ pub struct CacheFlags {
     pub meter_prefix_floor_guard: bool = false
     pub bayesian_penelope_cut: bool = false
     pub horizon_tiered_prefetch: bool = false
+    pub lastkv_shared_rent: bool = false
+    pub lastkv_chunk_distill: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -82,6 +85,7 @@ pub struct OptimizerControlFlags {
     pub tool_telemetry: bool = true
     pub utility_credit_and_loop_guards: bool = true
     pub stepkv_coherence: bool = false
+    pub lastkv_boundary_blend: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -101,6 +105,26 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v4() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v3()
+    FeatureFlags {
+        graph: GraphFlags {
+            lastkv_cross_depth_feedback: true
+            ..f.graph
+        }
+        cache: CacheFlags {
+            lastkv_shared_rent: true
+            lastkv_chunk_distill: true
+            ..f.cache
+        }
+        opt: OptimizerControlFlags {
+            lastkv_boundary_blend: true
+            ..f.opt
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v3() -> FeatureFlags {
@@ -266,7 +290,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v3()
+    EngineConfig.bloody_v4()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -279,6 +303,10 @@ pub fn EngineConfig.bloody_v2() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v3() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v3() }
+}
+
+pub fn EngineConfig.bloody_v4() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v4() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

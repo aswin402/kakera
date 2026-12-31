@@ -470,6 +470,11 @@ pub fn render_provider_wire(
         .BasinKVLocal => {
             flags.push(KeyValuePair { key: "basinkv.cofetch", value: "true" })
         }
+        .LastKvVllm => {
+            flags.push(KeyValuePair { key: "lastkv.enabled", value: "true" })
+            flags.push(KeyValuePair { key: "lastkv.chunk_size", value: "${spec.pricing.shared_kv_chunk_tokens}" })
+            flags.push(KeyValuePair { key: "lastkv.shared_layers", value: "${spec.pricing.shared_kv_layers}" })
+        }
         .Generic => {}
     }
     if has_quarantined_content && spec.provider != .LmCachePrefix && spec.provider != .LmCacheBlend {
