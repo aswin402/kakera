@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.1.3] - 2026-12-31
+
+Frontier Wave-13 release (**`BloodyContext v14`**, now `EngineConfig.default()`), fusing Stack-Graph scoped symbol resolution & declarative rule edges inspired by **[`tree-sitter/tree-sitter-graph`](https://github.com/tree-sitter/tree-sitter-graph)** with **HyperGraphRAG (NeurIPS 2025)** indivisible N-ary factual hyperedges, Dual-Path bipartite retrieval ($R_V \oplus R_H$), transactional provenance rollback, and zero-dep Obsidian/OKF `[[wikilink]]` vault export inspired by **[`yifanfeng97/Hyper-Extract`](https://github.com/yifanfeng97/Hyper-Extract)** natively in pure Blood `0.0.24` — verified across **82 workloads / 1,410 turns**, **37 controlled ablation layers**, **72 MCP tools (57 pure SDK tools)**, and **`47/47` `--release` tests (`0` lint warnings)**.
+
+### Added
+- **HyperGraphRAG N-ary Factual Hyperedges & Dual-Path Bipartite Retrieval (`hypergraph_nary_and_stack_scope`)** (`pkg/core/graph.blood`, `pkg/core/engine.blood`, `pkg/core/tools.blood`, `pkg/store/persistent.blood`):
+  - Added `NaryHyperedge`, `HyperedgeHit`, `HyperedgeQueryResult`, and an `O(1)` entity-to-hyperedge bipartite incidence matrix `M` (`entity_to_hyperedges`) on `ContextGraph` persisted in `EpistemicSnapshot.nary_hyperedges` + consolidated into cross-session `MemoryBank`.
+  - Added zero-LLM 4-tier entity-priority hyperedge synthesis (`file paths` -> `UPPER_SNAKE`/`CamelCase` -> `LazyGraphRAG` noun phrases -> remaining `snake_case`, cap `24`) with entity-anchored compact `fact_text` summaries across Decisions, Constraints, Errors, `TestPass` fixes, `DiffImpactSynced` capsules, and `.Config`/`.PlainText` artifacts.
+  - Added `ContextGraph.query_nary_hyperedges` combining Entity Path $R_V$ (sharp multi-entity synergy boost when `matched_entities >= 2`) $\oplus$ Hyperedge Factual Description Path $R_H$ (projected via $M^\top$ to provenance `source_nodes`), gated inside `materialize_prompt` by a strict multi-entity synergy + live-node guard to unfold offloaded `.Stub` files without single-entity noise.
+  - Added pure SDK tool `ToolCall.QueryHyperedges` (**57 pure SDK tools**) and MCP tool **`bloodycontext_query_hyperedges`** (included in `core` profile).
+- **Transactional Provenance Rollback & GDPR Hyperedge Erasure** (`pkg/core/graph.blood`, `pkg/core/engine.blood`):
+  - Added `ContextGraph.rollback_to_turn` (atomically invalidating `typed_edges`, `facts`, `claims`, and `nary_hyperedges` created after `target_node.turn_index` on `RewindContext`), `retract_hyperedges_for_nodes` on `FinishSubtask` & `forget_semantic`, `purge_matching_hyperedges` (scrubbing both active and previously retracted hyperedges on GDPR erasure), and `active_hyperedges` / `orphaned_hyperedges` checks in `audit_health`.
+- **Stack-Graph Scoped Symbol Resolution, Precedence Shadowing & Declarative `StackGraphRule` Table** (`pkg/store/codegraph.blood`):
+  - Upgraded `IndexedSourceFile` with `dir_path`, `local_defs`, `explicit_imports` (`use a::b::Sym`, `from a import Sym`, `import { Sym } from ...`), `qualified_refs` (`mod::Sym` / `mod.Sym`), plain call-site identifiers (`extract_call_site_idents` covering single-word functions like `verify()`), and declarative `StackGraphRule` targets (`needs_effect`, `derives`, `references_table`, `declares_mod`).
+  - Added `resolve_symbol_binding_precedence` (`30` explicit import > `25` qualified ref > `15` module import > `10` same-directory scope > `2` global fallback; `0` when shadowed by another explicit import or local def) across `impact_ripple` and `build_static_typed_edges_ex`, eliminating false-positive same-named symbol collisions (`audit_codegraph` now reports `rule_edges` and `shadowed_collisions_avoided`).
+- **Zero-Dep Obsidian / OKF v0.3 `[[Wikilink]]` Knowledge Vault Export** (`pkg/store/codegraph.blood`, `pkg/server/mcp.blood`, `pkg/cli/main.blood`, `pkg/server/setup.blood`):
+  - Added symlink-safe atomic `export_obsidian_vault` writing `INDEX.md`, `decisions.md`, `claims.md`, `hyperedges.md`, `memory_bank.md`, and `architecture.md` (with Mermaid `flowchart LR` & Stack-Graph stats).
+  - Exposed MCP tool **`bloodycontext_export_vault`** (**72 MCP tools total**; live measured progressive `tools/list`: `minimal` 8 tools `-86.5%` / `5,084 B`, `core` 19 tools `-69.1%` / `11,692 B`, `full` 72 tools `37,780 B`; `doctor` checks `>= 72`) and CLI **`bloodycontext export-vault --out DIR [--wal DIR] [--root DIR]`**.
+- **Wave-13 Benchmarks (`W79`–`W82`), 37-Layer Ablations & Research Report** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/13_stackgraphs_hyperextract_v14_2026.md`):
+  - **`BloodyContext(v14)`** leads all **24 strategies** across **82 workloads (`1,410` turns)**: **`92.3`** Goldi (`91.6` Goldi$), **`100.0%`** Recall, **`100.0%`** Inv%, **`0.0%`** Fault%, **`0.03`** Rot, **`$2.3080`** Cost (`-63.5%` vs `ObsMask`, `-62.2%` vs `KeepAll`, `-58.2%` vs `HeadroomCrush`, `-36.4%` vs `LATTICE v0.0.10`), **`1,492`** MeanTok, **`0`** Crashes, **`1.93 ms`** p95, paired exact McNemar **`209–0` vs `ObsMask`** & **`159–0` vs `HeadroomCrush`** (`p = 0.000000`), and lifts `W79` (`4K SLM`) from `87.7` / `98.0%` Recall (`v13`) to **`88.3` / `100.0%` Recall** with zero regressions across `W1`–`W78`.
+
+---
+
 ## [v0.1.2] - 2026-12-31
 
 Frontier Wave-12 release (**`BloodyContext v13`**, now `EngineConfig.default()`), integrating six zero-LLM static CodeGraph, diff-impact, guided-tour, graph-integrity, and progressive MCP schema-diet breakthroughs inspired by **[`colbymchenry/codegraph`](https://github.com/colbymchenry/codegraph)** and **[`KnowifyLab/Understand-Anything`](https://github.com/KnowifyLab/Understand-Anything)** natively in pure Blood `0.0.24` — verified across **78 workloads / 1,326 turns**, **36 controlled ablation layers**, **70 MCP tools (56 pure SDK tools)**, and **`44/44` `--release` tests (`0` lint warnings)**.

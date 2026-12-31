@@ -152,6 +152,37 @@ pub struct GuidedTourReport {
 }
 
 @derive(Show, std.Json)
+pub struct StackGraphRule {
+    pub name: str
+    pub edge_kind: str
+    pub pattern: str
+    pub precedence: u64
+}
+
+/// Default declarative zero-FFI Stack-Graph rule table (`v14`):
+/// models language-specific scoped references without C-FFI or external grammar runtimes.
+pub fn default_stack_graph_rules() -> Vec<StackGraphRule> {
+    [
+        StackGraphRule { name: "blood_needs_effect", edge_kind: "needs_effect", pattern: "needs { ... }", precedence: 22 },
+        StackGraphRule { name: "derive_trait", edge_kind: "derives", pattern: "@derive(...) / #[derive(...)]", precedence: 18 },
+        StackGraphRule { name: "sql_foreign_key", edge_kind: "references_table", pattern: "REFERENCES <table>", precedence: 24 },
+        StackGraphRule { name: "rust_mod_decl", edge_kind: "declares_mod", pattern: "mod <name>;", precedence: 20 },
+    ]
+}
+
+@derive(Show, std.Json)
+pub struct VaultExportReport {
+    pub out_dir: str
+    pub files_written: Vec<str>
+    pub decisions_exported: u64
+    pub claims_exported: u64
+    pub hyperedges_exported: u64
+    pub memory_episodes_exported: u64
+    pub code_layers_exported: u64
+    pub wikilinks_emitted: u64
+}
+
+@derive(Show, std.Json)
 pub struct CodeGraphAuditReport {
     pub files_indexed: u64
     pub cache_hits: u64
@@ -163,6 +194,8 @@ pub struct CodeGraphAuditReport {
     pub config_edges: u64
     pub endpoint_edges: u64
     pub test_edges: u64
+    pub rule_edges: u64 = 0
+    pub shadowed_collisions_avoided: u64 = 0
     pub layer_counts: Vec<str>
     pub layer_cycles: Vec<str>
     pub healthy: bool
@@ -231,6 +264,7 @@ pub struct TraceToCodeReport {
 
 priv struct IndexedSourceFile {
     pub rel_path: str
+    pub dir_path: str
     pub stem: str
     pub node_kind: CodeNodeKind
     pub layer: ArchLayer
@@ -238,8 +272,12 @@ priv struct IndexedSourceFile {
     pub has_inline_tests: bool
     pub symbol_spans: Vec<bloodycontext.transform.SymbolSpan>
     pub defined_symbols: Vec<str>
+    pub local_defs: Set<str>
     pub referenced_idents: Set<str>
     pub import_hints: Vec<str>
+    pub explicit_imports: Vec<(str, str)>
+    pub qualified_refs: Vec<(str, str)>
+    pub rule_targets: Vec<(str, str)>
     pub implements_targets: Vec<str>
     pub endpoints: Vec<str>
     pub config_keys: Vec<str>
@@ -448,6 +486,340 @@ priv fn extract_config_keys(kind: CodeNodeKind, text: str) -> Vec<str> {
     out
 }
 
+priv fn dir_path_lower(rel_path: str) -> str {
+    let norm = std.text.ascii_lower_str(rel_path.replace("\\", "/"))
+    let parts = norm.split("/")
+    if parts.len() <= 1 { return "" }
+    let parent_parts = parts.slice(0, parts.len() - 1)
+    std.text.join(parent_parts, "/")
+}
+
+/// Extracts explicit scoped symbol imports `(module_hint_lower, symbol)` for Stack-Graph Precedence Shadowing (`v14`):
+///   - Rust/Blood: `use crate::billing::invoice::verify;` / `use a::b::{Foo, Bar};`
+///   - Python: `from billing.invoice import verify, check`
+///   - TS/JS: `import { verify, check } from "./billing/invoice"`
+priv fn extract_explicit_imports(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let seen: Set<str> = Set.new()
+    for raw_ln in text.lines() {
+        let t = raw_ln.trim()
+        if t.starts_with("use ") && t.contains("::") {
+            let body = t[4..t.len()].trim().replace(";", "")
+            if (try body.find("{")).ok() is .Some(lb) && (try body.find("}")).ok() is .Some(rb) {
+                if rb > lb + 1 {
+                    let mod_h = std.text.ascii_lower_str(body[0..lb].trim().replace("::", "/"))
+                    while mod_h.ends_with("/") { mod_h = mod_h[0..(mod_h.len() - 1)].clone() }
+                    let inner = body[(lb + 1)..rb].clone()
+                    for part in inner.split(",") {
+                        let p = part.trim()
+                        let sym = if (try p.find(" as ")).ok() is .Some(ai) { p[0..ai].trim() } else { p }
+                        if sym.len() >= 3 && sym != "*" && sym != "self" {
+                            let k = "$mod_h|$sym"
+                            if seen.insert(move k) && out.len() < 48 { out.push((mod_h.clone(), sym.clone())) }
+                        }
+                    }
+                }
+            } else {
+                let clean = if (try body.find(" as ")).ok() is .Some(ai) { body[0..ai].trim() } else { body }
+                let segs = clean.split("::")
+                if segs.len() >= 2 {
+                    let sym = segs[segs.len() - 1].trim()
+                    if sym.len() >= 3 && sym != "*" && sym != "self" {
+                        let mod_segs = segs.slice(0, segs.len() - 1)
+                        let mod_h = std.text.ascii_lower_str(std.text.join(mod_segs, "/"))
+                        let k = "$mod_h|$sym"
+                        if seen.insert(move k) && out.len() < 48 { out.push((move mod_h, sym.clone())) }
+                    }
+                }
+            }
+        } else if t.starts_with("from ") && t.contains(" import ") {
+            if (try t.find(" import ")).ok() is .Some(ii) {
+                let mod_h = std.text.ascii_lower_str(t[5..ii].trim().replace(".", "/"))
+                let rest = t[(ii + 8)..t.len()].trim().replace("(", "").replace(")", "")
+                for part in rest.split(",") {
+                    let p = part.trim()
+                    let sym = if (try p.find(" as ")).ok() is .Some(ai) { p[0..ai].trim() } else { p }
+                    if sym.len() >= 3 && sym != "*" {
+                        let k = "$mod_h|$sym"
+                        if seen.insert(move k) && out.len() < 48 { out.push((mod_h.clone(), sym.clone())) }
+                    }
+                }
+            }
+        } else if t.starts_with("import ") && t.contains("{") && t.contains("}") && t.contains(" from ") {
+            if (try t.find("{")).ok() is .Some(lb) && (try t.find("}")).ok() is .Some(rb) && (try t.find(" from ")).ok() is .Some(fi) {
+                if rb > lb + 1 && fi > rb {
+                    let mod_raw = t[(fi + 6)..t.len()].trim().replace(";", "").replace("\"", "").replace("'", "")
+                    let mod_h = std.text.ascii_lower_str(mod_raw.replace("\\", "/"))
+                    let inner = t[(lb + 1)..rb].clone()
+                    for part in inner.split(",") {
+                        let p = part.trim()
+                        let sym = if (try p.find(" as ")).ok() is .Some(ai) { p[0..ai].trim() } else { p }
+                        if sym.len() >= 3 {
+                            let k = "$mod_h|$sym"
+                            if seen.insert(move k) && out.len() < 48 { out.push((mod_h.clone(), sym.clone())) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Extracts module-qualified symbol references `qualifier::Sym` or `qualifier.Sym` for Stack-Graph Precedence (`v14`).
+priv fn extract_qualified_refs(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let seen: Set<str> = Set.new()
+    for raw_ln in text.lines() {
+        let t = raw_ln.trim()
+        if t.is_empty() || t.starts_with("//") || t.starts_with("#") || t.starts_with("use ") || t.starts_with("import ") {
+            continue
+        }
+        let bytes: [u8] = t
+        let n = bytes.len()
+        let i: u64 = 0
+        while i < n && out.len() < 64 {
+            let is_sep2 = bytes[i] == ':' && i + 1 < n && bytes[i + 1] == ':'
+            let is_dot = bytes[i] == '.'
+            if is_sep2 || is_dot {
+                let qs = i
+                while qs > 0 && (bloodycontext.is_ascii_alnum(bytes[qs - 1]) || bytes[qs - 1] == '_') { qs -= 1 }
+                let ns = if is_sep2 { i + 2 } else { i + 1 }
+                let ne = ns
+                while ne < n && (bloodycontext.is_ascii_alnum(bytes[ne]) || bytes[ne] == '_') { ne += 1 }
+                if i > qs + 1 && ne > ns + 2 {
+                    let qual = std.text.ascii_lower_str(t[qs..i].clone())
+                    let sym = t[ns..ne].clone()
+                    let skip_q = qual == "std" || qual == "self" || qual == "this" || qual == "super" || qual == "crate"
+                    let skip_s = sym == "len" || sym == "push" || sym == "clone" || sym == "trim"
+                        || sym == "contains" || sym == "is_empty" || sym == "new" || sym == "unwrap"
+                    if !skip_q && !skip_s {
+                        let k = "$qual|$sym"
+                        if seen.insert(move k) { out.push((move qual, move sym)) }
+                    }
+                }
+                i = ne
+            } else {
+                i += 1
+            }
+        }
+    }
+    out
+}
+
+/// Evaluates the declarative zero-FFI `StackGraphRule` table on a source file (`v14`).
+priv fn extract_declarative_rule_targets(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let seen: Set<str> = Set.new()
+    for raw_ln in text.lines() {
+        let t = raw_ln.trim()
+        if t.is_empty() || t.starts_with("//") || t.starts_with("--") { continue }
+        // Rule 1: Blood `needs { EffectA, pkg.EffectB }`
+        if (try t.find("needs {")).ok() is .Some(ni) {
+            let rest = t[(ni + 7)..t.len()]
+            if (try rest.find("}")).ok() is .Some(rb) {
+                let inner = rest[0..rb].clone()
+                for part in inner.split(",") {
+                    let toks = bloodycontext.transform.extract_code_identifiers(part)
+                    if !toks.is_empty() {
+                        let ef = toks[toks.len() - 1].clone()
+                        if ef.len() >= 3 && seen.insert("needs_effect|$ef") && out.len() < 32 {
+                            out.push(("needs_effect", move ef))
+                        }
+                    }
+                }
+            }
+        }
+        // Rule 2: `@derive(...)` / `#[derive(...)]`
+        if t.starts_with("@derive(") || t.starts_with("#[derive(") {
+            if (try t.find("(")).ok() is .Some(lp) && (try t.find(")")).ok() is .Some(rp) {
+                if rp > lp + 1 {
+                    let inner_d = t[(lp + 1)..rp].clone()
+                    for part in inner_d.split(",") {
+                        let toks = bloodycontext.transform.extract_code_identifiers(part)
+                        if !toks.is_empty() {
+                            let tr = toks[toks.len() - 1].clone()
+                            if tr.len() >= 3 && tr != "Copy" && tr != "Eq" && tr != "Show" && tr != "Hash" && tr != "Ord" && tr != "Debug" && tr != "Clone" {
+                                if seen.insert("derives|$tr") && out.len() < 32 {
+                                    out.push(("derives", move tr))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Rule 3: SQL `REFERENCES <table>`
+        let low = std.text.ascii_lower_str(t)
+        if (try low.find("references ")).ok() is .Some(ri) {
+            let after = t[(ri + 11)..t.len()].trim()
+            let toks = bloodycontext.transform.extract_code_identifiers(after)
+            if !toks.is_empty() && toks[0].len() >= 3 {
+                let tbl = toks[0].clone()
+                if seen.insert("references_table|$tbl") && out.len() < 32 {
+                    out.push(("references_table", move tbl))
+                }
+            }
+        }
+        // Rule 4: Rust/Blood `mod <name>;`
+        if (t.starts_with("mod ") || t.starts_with("pub mod ")) && t.ends_with(";") {
+            let toks = bloodycontext.transform.extract_code_identifiers(t)
+            if !toks.is_empty() {
+                let m = toks[toks.len() - 1].clone()
+                if m.len() >= 3 && m != "mod" && seen.insert("declares_mod|$m") && out.len() < 32 {
+                    out.push(("declares_mod", move m))
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn definer_matches_module_hint(definer: IndexedSourceFile, hint_lower: str) -> bool {
+    let h = hint_lower.trim().replace("::", "/").replace(".", "/")
+    while h.starts_with("./") { h = h[2..h.len()].clone() }
+    while h.starts_with("../") { h = h[3..h.len()].clone() }
+    while h.starts_with("/") { h = h[1..h.len()].clone() }
+    if h.is_empty() { return false }
+    if h == definer.stem { return true }
+    let rel_no_ext = if !definer.dir_path.is_empty() { "${definer.dir_path}/${definer.stem}" } else { definer.stem.clone() }
+    if rel_no_ext == h || rel_no_ext.ends_with("/$h") || h.ends_with("/$rel_no_ext") { return true }
+    let segs = h.split("/")
+    let last_seg = if segs.is_empty() { h.clone() } else { segs[segs.len() - 1].clone() }
+    if last_seg == definer.stem {
+        if segs.len() >= 2 {
+            let prev_seg = segs[segs.len() - 2]
+            if prev_seg != "crate" && prev_seg != "super" && prev_seg != "self" && prev_seg != "src" && prev_seg != "pkg" {
+                return definer.dir_path == prev_seg || definer.dir_path.ends_with("/$prev_seg") || definer.dir_path.contains("/$prev_seg/")
+            }
+        }
+        return true
+    }
+    false
+}
+
+/// Stack-Graph Lexical Scope & Precedence Shadowing (`v14`):
+/// Computes deterministic binding precedence for `(caller -> definer)` on `sym`:
+///   - `30`: explicit scoped import (`use crate::billing::invoice::verify;` / `from a import b`)
+///   - `25`: explicit module-qualified call (`invoice::verify` / `invoice.verify`)
+///   - `15`: file-level module import (`use crate::invoice`)
+///   - `10`: same-directory lexical scope (`caller.dir_path == definer.dir_path`)
+///   -  `2`: ambient global fallback
+///   -  `0`: shadowed (explicit import targets another module OR local def shadows external)
+priv fn resolve_symbol_binding_precedence(
+    caller: IndexedSourceFile,
+    definer: IndexedSourceFile,
+    sym: str,
+) -> u64 {
+    if !caller.referenced_idents.contains(sym) { return 0 }
+    // 1. Explicit scoped symbol import (`use a::b::Sym` / `from a import Sym` / `import { Sym } from ...`)
+    let has_explicit_for_sym = false
+    for (mod_h, imp_sym) in caller.explicit_imports {
+        if imp_sym == sym {
+            has_explicit_for_sym = true
+            if definer_matches_module_hint(definer, mod_h) {
+                return 30
+            }
+        }
+    }
+    // 2. Qualified module call (`mod::Sym` / `mod.Sym`)
+    let has_qual_for_sym = false
+    for (qual, qsym) in caller.qualified_refs {
+        if qsym == sym {
+            has_qual_for_sym = true
+            if definer_matches_module_hint(definer, qual) {
+                return 25
+            }
+        }
+    }
+    // If the caller explicitly imported `sym` from ANOTHER module, or locally defines `sym` without importing `definer`,
+    // Stack-Graph shadowing blocks linking to this unrelated definer!
+    if has_explicit_for_sym { return 0 }
+    if caller.local_defs.contains(sym) { return 0 }
+    if has_qual_for_sym && !caller.import_hints.contains(definer.stem) { return 0 }
+    // 3. Module-level import hint
+    if definer.stem.len() >= 3 && caller.import_hints.contains(definer.stem) {
+        return 15
+    }
+    // 4. Same-directory lexical scope precedence
+    if caller.dir_path == definer.dir_path {
+        return 10
+    }
+    // 5. Global ambient fallback
+    2
+}
+
+priv fn build_symbol_definers_map(files: [IndexedSourceFile]) -> Map<str, Vec<u64>> {
+    let m: Map<str, Vec<u64>> = Map.new()
+    for i in 0..files.len() {
+        for sym in files[i].defined_symbols {
+            let cur = m.lookup(sym) ?? []
+            if !cur.contains(i) { cur.push(i) }
+            m.insert(sym.clone(), move cur)
+        }
+    }
+    m
+}
+
+/// Returns `(best_precedence, shadowed_count_avoided)` for a caller referencing `sym` across all workspace definers.
+priv fn best_binding_for_caller_symbol(
+    files: [IndexedSourceFile],
+    sym_defs: Map<str, Vec<u64>>,
+    caller_idx: u64,
+    sym: str,
+) -> (u64, u64) {
+    let .Some(def_list) = sym_defs.get_view(sym) else { return (0, 0) }
+    let best: u64 = 0
+    let cands: u64 = 0
+    let winners: u64 = 0
+    for d in def_list {
+        if d == caller_idx { continue }
+        cands += 1
+        let p = resolve_symbol_binding_precedence(files[caller_idx], files[d], sym)
+        if p > best {
+            best = p
+            winners = 1
+        } else if p > 0 && p == best {
+            winners += 1
+        }
+    }
+    let avoided = if cands > winners { cands - winners } else { 0 }
+    (best, avoided)
+}
+
+/// Extracts plain lowercase/single-word function call identifiers (`verify(x)`, `parse(s)`) so Stack-Graph
+/// resolution covers ALL called symbols, not only `snake_case`/`CamelCase` identifiers!
+priv fn extract_call_site_idents(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for raw_ln in text.lines() {
+        let t = raw_ln.trim()
+        if t.is_empty() || t.starts_with("//") || t.starts_with("#") { continue }
+        let bytes: [u8] = t
+        let n = bytes.len()
+        let i: u64 = 0
+        while i < n && out.len() < 128 {
+            if bytes[i] == '(' {
+                let end = i
+                let st = end
+                while st > 0 && (bloodycontext.is_ascii_alnum(bytes[st - 1]) || bytes[st - 1] == '_') { st -= 1 }
+                if end > st + 2 {
+                    let cand = t[st..end].clone()
+                    let skip = cand == "if" || cand == "for" || cand == "while" || cand == "match"
+                        || cand == "switch" || cand == "return" || cand == "catch" || cand == "assert"
+                        || cand == "print" || cand == "println" || cand == "len" || cand == "push"
+                        || cand == "clone" || cand == "trim" || cand == "new" || cand == "Some" || cand == "Ok" || cand == "Err"
+                    if !skip && seen.insert(cand.clone()) {
+                        out.push(move cand)
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    out
+}
+
 priv fn parse_source_file(rel_path: str, text: str) -> IndexedSourceFile {
     let has_inl = detect_inline_tests(text)
     let kind = classify_node_kind(rel_path, has_inl)
@@ -480,11 +852,21 @@ priv fn parse_source_file(rel_path: str, text: str) -> IndexedSourceFile {
     }
     let is_t = kind == .Test
     let stem = path_stem_lower(rel_path)
+    let dpath = dir_path_lower(rel_path)
     let imps = extract_import_hints(text)
+    let exp_imps = extract_explicit_imports(text)
+    let q_refs = if kind == .Source || kind == .Test { extract_qualified_refs(text) } else { [] }
+    if kind == .Source || kind == .Test {
+        for cid in extract_call_site_idents(text) { let _ = ref_set.insert(cid.clone()) }
+        for (_, isym) in exp_imps { let _ = ref_set.insert(isym.clone()) }
+        for (_, qsym) in q_refs { let _ = ref_set.insert(qsym.clone()) }
+    }
+    let r_tgts = extract_declarative_rule_targets(text)
     let impls = if kind == .Source || kind == .Test { extract_implements_targets(text) } else { [] }
     let eps = extract_endpoints(text)
     IndexedSourceFile {
         rel_path: rel_path.clone()
+        dir_path: move dpath
         stem: move stem
         node_kind: kind
         layer
@@ -492,8 +874,12 @@ priv fn parse_source_file(rel_path: str, text: str) -> IndexedSourceFile {
         has_inline_tests: has_inl
         symbol_spans: move spans
         defined_symbols: move defs
+        local_defs: move def_seen
         referenced_idents: move ref_set
         import_hints: move imps
+        explicit_imports: move exp_imps
+        qualified_refs: move q_refs
+        rule_targets: move r_tgts
         implements_targets: move impls
         endpoints: move eps
         config_keys: move cfg_keys
@@ -729,7 +1115,10 @@ priv fn compute_impact_ripple(
         _ => .None
     }
 
-    // Build reverse adjacency (`def_file_idx -> [(caller_file_idx, matched_syms)]`).
+    // Build reverse adjacency (`def_file_idx -> [(caller_file_idx, matched_syms)]`)
+    // using Stack-Graph Scoped Resolution & Precedence Shadowing (`v14`) so same-named symbols
+    // across unrelated modules (e.g., `auth/token.rs::verify` vs `billing/invoice.rs::verify`) never collide!
+    let sym_defs = build_symbol_definers_map(files)
     let rev_adj: Vec<Vec<(u64, Vec<str>)>> = Vec.with_capacity(n)
     for _ in 0..n { rev_adj.push([]) }
 
@@ -745,13 +1134,26 @@ priv fn compute_impact_ripple(
                         if sym != fs && !sym.ends_with(".$fs") && !sym.ends_with("::$fs") { continue }
                     }
                 }
-                if files[v].referenced_idents.contains(sym) {
-                    if !matched.contains(sym) && matched.len() < 8 { matched.push(sym.clone()) }
+                let prec = resolve_symbol_binding_precedence(files[v], files[u], sym)
+                if prec > 0 {
+                    let (best_p, _) = best_binding_for_caller_symbol(files, sym_defs, v, sym)
+                    if prec == best_p {
+                        if !matched.contains(sym) && matched.len() < 8 { matched.push(sym.clone()) }
+                    }
                 }
             }
             if matched.is_empty() && u_stem.len() >= 3 && filter_sym is .None {
                 if files[v].import_hints.contains(u_stem) {
                     matched.push("import:$u_stem")
+                }
+            }
+            // Declarative StackGraphRule links (`needs_effect`, `derives`, `references_table`, `declares_mod`)
+            if filter_sym is .None {
+                for (rk, rt) in files[v].rule_targets {
+                    if def_syms.contains(rt) || (rk == "declares_mod" && std.text.ascii_lower_str(rt) == u_stem) {
+                        let tag = "$rk:$rt"
+                        if !matched.contains(tag) && matched.len() < 8 { matched.push(move tag) }
+                    }
                 }
             }
             // Dynamic dispatch / inheritance (`implements` / `extends`) edge linking!
@@ -1116,12 +1518,16 @@ priv fn slice_file_lines(content: str, start_line: u64, end_line: u64, max_lines
     (s, e, move out)
 }
 
-/// Builds typed directed static edges `(from_idx, to_idx, edge_kind, symbol)` across indexed files.
-/// Direction: `caller/importer/implementer/configurer -> callee/target`.
-priv fn build_static_typed_edges(files: [IndexedSourceFile]) -> Vec<(u64, u64, str, str)> {
+/// Builds typed directed static edges `(from_idx, to_idx, edge_kind, symbol)` across indexed files
+/// using Stack-Graph Precedence Shadowing + Declarative `StackGraphRule` edges (`v14`).
+/// Returns `(edges, shadowed_collisions_avoided)`.
+priv fn build_static_typed_edges_ex(files: [IndexedSourceFile]) -> (Vec<(u64, u64, str, str)>, u64) {
     let n = files.len()
+    let sym_defs = build_symbol_definers_map(files)
     let edges: Vec<(u64, u64, str, str)> = []
     let seen: Set<str> = Set.new()
+    let shadowed_avoided: u64 = 0
+    let counted_shadow: Set<str> = Set.new()
     for u in 0..n {
         for v in 0..n {
             if u == v { continue }
@@ -1132,11 +1538,17 @@ priv fn build_static_typed_edges(files: [IndexedSourceFile]) -> Vec<(u64, u64, s
                     if seen.insert(move k) { edges.push((u, v, "implements", imp_t.clone())) }
                 }
             }
-            // 2. `calls` / `tests` (u references symbol defined in v)
+            // 2. Stack-Graph Scoped `calls` / `tests` / `configures` (precedence shadowing eliminates same-name collisions!)
             let sym_added: u64 = 0
             for sym in files[v].defined_symbols {
                 if sym_added >= 4 { break }
-                if files[u].referenced_idents.contains(sym) {
+                if !files[u].referenced_idents.contains(sym) { continue }
+                let prec = resolve_symbol_binding_precedence(files[u], files[v], sym)
+                let (best_p, avoided) = best_binding_for_caller_symbol(files, sym_defs, u, sym)
+                if avoided > 0 && counted_shadow.insert("$u:$sym") {
+                    shadowed_avoided += avoided
+                }
+                if prec > 0 && prec == best_p {
                     let ek = if files[u].is_test { "tests" } else if files[u].node_kind == .Config || files[v].node_kind == .Config || files[v].node_kind == .Schema { "configures" } else { "calls" }
                     let k = "$u:$v:$ek:$sym"
                     if seen.insert(move k) {
@@ -1150,7 +1562,16 @@ priv fn build_static_typed_edges(files: [IndexedSourceFile]) -> Vec<(u64, u64, s
                 let k = "$u:$v:imports:${files[v].stem}"
                 if seen.insert(move k) { edges.push((u, v, "imports", files[v].stem.clone())) }
             }
-            // 4. `configures` (shared env var / SQL table / manifest key between config/schema & source)
+            // 4. Declarative `StackGraphRule` edges (`needs_effect`, `derives`, `references_table`, `declares_mod`)
+            for (rk, rt) in files[u].rule_targets {
+                let hit_rule = files[v].defined_symbols.contains(rt)
+                    || (rk == "declares_mod" && std.text.ascii_lower_str(rt) == files[v].stem)
+                if hit_rule {
+                    let k = "$u:$v:$rk:$rt"
+                    if seen.insert(move k) { edges.push((u, v, rk.clone(), rt.clone())) }
+                }
+            }
+            // 5. `configures` (shared env var / SQL table / manifest key between config/schema & source)
             if files[u].node_kind == .Config || files[u].node_kind == .Schema || files[v].node_kind == .Config || files[v].node_kind == .Schema {
                 for ck in files[u].config_keys {
                     if ck.len() >= 5 && (files[v].referenced_idents.contains(ck) || files[v].config_keys.contains(ck)) {
@@ -1159,7 +1580,7 @@ priv fn build_static_typed_edges(files: [IndexedSourceFile]) -> Vec<(u64, u64, s
                     }
                 }
             }
-            // 5. `endpoint` (shared HTTP route between caller/client & server handler)
+            // 6. `endpoint` (shared HTTP route between caller/client & server handler)
             for ep in files[u].endpoints {
                 if files[v].endpoints.contains(ep) {
                     let k = "$u:$v:endpoint:$ep"
@@ -1168,6 +1589,11 @@ priv fn build_static_typed_edges(files: [IndexedSourceFile]) -> Vec<(u64, u64, s
             }
         }
     }
+    (move edges, shadowed_avoided)
+}
+
+priv fn build_static_typed_edges(files: [IndexedSourceFile]) -> Vec<(u64, u64, str, str)> {
+    let (edges, _) = build_static_typed_edges_ex(files)
     edges
 }
 
@@ -1668,7 +2094,7 @@ pub fn CodeGraphCache.audit_codegraph(
 ) -> CodeGraphAuditReport needs { std.sys.Fs } {
     let (files, hits, reparsed) = refresh_cached_sources(mut cache, jail, 384)
     let n = files.len()
-    let edges = build_static_typed_edges(files)
+    let (edges, shadowed_avoided) = build_static_typed_edges_ex(files)
     let total_syms: u64 = 0
     let layer_map: std.OrderedMap<str, u64> = std.OrderedMap.new()
     for f in files {
@@ -1682,6 +2108,7 @@ pub fn CodeGraphCache.audit_codegraph(
     let c_cfg: u64 = 0
     let c_ep: u64 = 0
     let c_tst: u64 = 0
+    let c_rule: u64 = 0
     let l_pairs: Set<str> = Set.new()
     let l_pairs_list: Vec<str> = []
     for (u, v, ek, _) in edges {
@@ -1692,6 +2119,7 @@ pub fn CodeGraphCache.audit_codegraph(
             "configures" => { c_cfg += 1 }
             "endpoint" => { c_ep += 1 }
             "tests" => { c_tst += 1 }
+            "needs_effect" | "derives" | "references_table" | "declares_mod" => { c_rule += 1 }
             _ => {}
         }
         let lu = files[u].layer.tag()
@@ -1729,9 +2157,219 @@ pub fn CodeGraphCache.audit_codegraph(
         config_edges: c_cfg
         endpoint_edges: c_ep
         test_edges: c_tst
+        rule_edges: c_rule
+        shadowed_collisions_avoided: shadowed_avoided
         layer_counts: move l_counts
         layer_cycles: move cycles
         healthy: cycles.is_empty()
+    }
+}
+
+// ============================================================================
+// v14 Zero-Dep Obsidian / OKF v0.3 `[[Wikilink]]` Knowledge Vault Export
+// ============================================================================
+
+priv fn wikilink_sanitize(raw: str) -> str {
+    raw.trim().replace("[[", "").replace("]]", "").replace("|", "-").replace("\n", " ")
+}
+
+priv fn write_vault_md_safe(out_dir: str, rel_name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+    if rel_name.contains("..") || rel_name.starts_with("/") || rel_name.contains("\\") {
+        fail bloodycontext.security_err("path traversal rejected in vault export: $rel_name")
+    }
+    let full = std.path.join(out_dir, rel_name)
+    if std.sys.Fs.exists(full)? {
+        let st = std.sys.Fs.lstat(full)?
+        if st.kind == .Symlink {
+            fail bloodycontext.security_err("refusing to overwrite symlink in vault export: $full")
+        }
+    }
+    std.sys.Fs.write_atomic(full, body)?
+}
+
+/// Zero-Dep Obsidian / OKF v0.3 `[[Wikilink]]` Vault Export (`v14`):
+/// Materializes the live ContextGraph (`decisions`, `claims`, `nary_hyperedges`, `memory_bank`) and
+/// optional static CodeGraph (`guided_tour` Mermaid + Stack-Graph audit) into a symlink-safe,
+/// human-browsable Markdown vault with OKF frontmatter & `[[wikilinks]]`!
+pub fn export_obsidian_vault(
+    out_dir: str,
+    mut eng: bloodycontext.engine.Engine,
+    mut cache: CodeGraphCache,
+    jail_opt: Option<WorkspaceJail>,
+) -> VaultExportReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+    let dir = out_dir.trim()
+    if dir.is_empty() {
+        fail bloodycontext.security_err("export_obsidian_vault requires non-empty out_dir")
+    }
+    std.sys.Fs.make_dir_all(dir)?
+
+    let files_written: Vec<str> = []
+    let wikilinks: u64 = 0
+
+    // 1. decisions.md
+    let dec_cnt: u64 = 0
+    let dec_md = "---\nid: bloodycontext_decisions\nkind: decisions\ntrust: verified\n---\n# Architectural Decisions\n\nBack to [[INDEX]].\n\n"
+    wikilinks += 1
+    for did in eng.gov.decisions.records.keys() {
+        if eng.gov.decisions.records.get_view(did) is .Some(rec) {
+            if rec.archived { continue }
+            dec_cnt += 1
+            let topic_w = wikilink_sanitize(rec.topic)
+            dec_md.push("## Decision #$did: [[$topic_w]]\n\n")
+            wikilinks += 1
+            dec_md.push("- **Choice:** ${rec.choice}\n")
+            dec_md.push("- **Rationale:** ${rec.rationale}\n")
+            dec_md.push("- **Turn:** ${rec.created_turn} | **Outcomes:** +${rec.positive_outcomes} / -${rec.negative_outcomes}\n")
+            if !rec.tags.is_empty() {
+                let t_links: Vec<str> = []
+                for tg in rec.tags {
+                    let tw = wikilink_sanitize(tg)
+                    if !tw.is_empty() { t_links.push("[[$tw]]"); wikilinks += 1 }
+                }
+                dec_md.push("- **Entities:** ${std.text.join(t_links, ", ")}\n")
+            }
+            dec_md.push("\n")
+        }
+    }
+    for nid in eng.index.graph.node_meta.keys() {
+        if eng.index.graph.node_meta.get_view(nid) is .Some(nm) {
+            if nm.category == .Decision {
+                dec_cnt += 1
+                dec_md.push("- Node `n$nid` (turn ${nm.turn_index}): ${nm.label} (see [[hyperedges]])\n")
+                wikilinks += 1
+            }
+        }
+    }
+    if dec_cnt == 0 { dec_md.push("_No active decisions recorded in this session yet._\n") }
+    write_vault_md_safe(dir, "decisions.md", dec_md)?
+    files_written.push("decisions.md")
+
+    // 2. claims.md
+    let cl_cnt: u64 = 0
+    let cl_md = "---\nid: bloodycontext_claims\nkind: claims\ntrust: verified\n---\n# Structured Verification Claims\n\nBack to [[INDEX]].\n\n"
+    wikilinks += 1
+    for cl in eng.index.graph.claims {
+        if cl.status == .Superseded { continue }
+        cl_cnt += 1
+        let sub_w = wikilink_sanitize(cl.subject)
+        let st_tag = cl.status.tag()
+        cl_md.push("- **[$st_tag]** [[$sub_w]] (`${cl.claim_type}`): ${cl.predicate} — turn ${cl.updated_turn}, evidence `${cl.evidence_ref}`\n")
+        wikilinks += 1
+    }
+    if cl_cnt == 0 { cl_md.push("_No active verification claims recorded yet._\n") }
+    write_vault_md_safe(dir, "claims.md", cl_md)?
+    files_written.push("claims.md")
+
+    // 3. hyperedges.md
+    let he_cnt: u64 = 0
+    let he_md = "---\nid: bloodycontext_hyperedges\nkind: hypergraph\ntrust: verified\n---\n# N-ary Factual Hyperedges (HyperGraphRAG)\n\nBack to [[INDEX]].\n\n"
+    wikilinks += 1
+    for h in eng.index.graph.nary_hyperedges {
+        if h.retracted { continue }
+        he_cnt += 1
+        let elinks: Vec<str> = []
+        for ent in h.entities {
+            let ew = wikilink_sanitize(ent)
+            if !ew.is_empty() { elinks.push("[[$ew]]"); wikilinks += 1 }
+        }
+        let n_strs: Vec<str> = []
+        for sn in h.source_nodes { n_strs.push("n$sn") }
+        he_md.push("## H#${h.id} (`${h.kind}`, arity=${h.entities.len()}, turn=${h.created_turn})\n\n")
+        he_md.push("- **Fact:** ${h.fact_text}\n")
+        he_md.push("- **Connected Entities:** ${std.text.join(elinks, " <-> ")}\n")
+        he_md.push("- **Provenance Nodes:** ${std.text.join(n_strs, ", ")}\n\n")
+    }
+    if he_cnt == 0 { he_md.push("_No active n-ary hyperedges recorded yet._\n") }
+    write_vault_md_safe(dir, "hyperedges.md", he_md)?
+    files_written.push("hyperedges.md")
+
+    // 4. memory_bank.md
+    let mb_cnt: u64 = 0
+    let mb_md = "---\nid: bloodycontext_memory_bank\nkind: memory_bank\ntrust: verified\n---\n# Cross-Session Episodic Memory Bank\n\nBack to [[INDEX]].\n\n"
+    wikilinks += 1
+    for ep in eng.gov.memory_bank.items {
+        if ep.archived { continue }
+        mb_cnt += 1
+        let sc_w = wikilink_sanitize(ep.scope)
+        mb_md.push("## [${ep.kind}] ${ep.title} (scope: [[$sc_w]], support=${ep.support_count})\n\n")
+        wikilinks += 1
+        mb_md.push("${ep.body}\n\n")
+    }
+    if !eng.gov.memory_bank.scope_links.is_empty() {
+        mb_md.push("## Static CodeRipple Scope Links\n\n")
+        for sl in eng.gov.memory_bank.scope_links {
+            let tw = wikilink_sanitize(sl.target_scope)
+            let lw = wikilink_sanitize(sl.linked_scope)
+            mb_md.push("- [[$tw]] -> [[$lw]] (weight=${sl.weight})\n")
+            wikilinks += 2
+        }
+    }
+    if mb_cnt == 0 { mb_md.push("_No active cross-session episodes consolidated yet._\n") }
+    write_vault_md_safe(dir, "memory_bank.md", mb_md)?
+    files_written.push("memory_bank.md")
+
+    // 5. architecture.md
+    let layers_cnt: u64 = 0
+    let arch_md = "---\nid: bloodycontext_architecture\nkind: architecture\ntrust: verified\n---\n# Repository & ContextGraph Architecture\n\nBack to [[INDEX]].\n\n"
+    wikilinks += 1
+    match jail_opt {
+        .Some(jail) => {
+            let tour = cache.guided_tour(jail, 16, 2_400)
+            let aud = cache.audit_codegraph(jail)
+            layers_cnt = tour.layers_present.len()
+            arch_md.push("## Layer Topology\n\n```mermaid\n${tour.mermaid_diagram}```\n\n")
+            arch_md.push("- **Indexed Files:** ${aud.files_indexed} | **Symbols:** ${aud.total_symbols}\n")
+            arch_md.push("- **Typed Edges:** calls=${aud.call_edges}, imports=${aud.import_edges}, implements=${aud.implements_edges}, config=${aud.config_edges}, endpoints=${aud.endpoint_edges}, tests=${aud.test_edges}, rules=${aud.rule_edges}\n")
+            arch_md.push("- **Stack-Graph Shadowed Collisions Avoided:** ${aud.shadowed_collisions_avoided}\n\n")
+            arch_md.push("## Guided Architecture Walkthrough\n\n")
+            for st in tour.steps {
+                let fw = wikilink_sanitize(st.rel_path)
+                arch_md.push("${st.order}. **[[$fw]]** (`${st.layer}`, fan-in=${st.fan_in}) — ${st.explanation}\n")
+                wikilinks += 1
+            }
+        }
+        .None => {
+            let ins = eng.index.graph.build_community_insights()
+            layers_cnt = ins.len()
+            arch_md.push("## Leiden ContextGraph Communities\n\n")
+            for c in ins {
+                arch_md.push("- Community #${c.community_id} (exemplar `n${c.exemplar_node}`, members=${c.member_nodes.len()}): ${c.insight_digest}\n")
+            }
+            if ins.is_empty() { arch_md.push("_Run with `--root <repo>` to include static CodeGraph architecture tour._\n") }
+        }
+    }
+    write_vault_md_safe(dir, "architecture.md", arch_md)?
+    files_written.push("architecture.md")
+
+    // 6. INDEX.md
+    let live_ids: Set<u64> = Set.new()
+    for n in eng.ledger_c.ledger.active_nodes() { let _ = live_ids.insert(n.id.raw) }
+    let health = eng.index.graph.audit_health(live_ids)
+    let idx_md = "---\nid: vault_index\nkind: index\ntrust: verified\n---\n# BloodyContext Knowledge Vault\n\n"
+    idx_md.push("Deterministic Obsidian / OKF v0.3 knowledge export (zero LLM).\n\n")
+    idx_md.push("## Navigation\n\n")
+    idx_md.push("- [[decisions]] — $dec_cnt architectural decisions\n")
+    idx_md.push("- [[claims]] — $cl_cnt structured verification claims\n")
+    idx_md.push("- [[hyperedges]] — $he_cnt N-ary factual hyperedges\n")
+    idx_md.push("- [[memory_bank]] — $mb_cnt cross-session episodes\n")
+    idx_md.push("- [[architecture]] — $layers_cnt architectural layers / communities\n\n")
+    wikilinks += 5
+    idx_md.push("## Graph Health Summary\n\n")
+    idx_md.push("- **Healthy:** `${health.healthy}` | **Nodes:** `${health.total_nodes}` | **Active Typed Edges:** `${health.active_typed_edges}`\n")
+    idx_md.push("- **Active Facts:** `${health.active_facts}` | **Active Claims:** `${health.active_claims}` | **Active Hyperedges:** `${health.active_hyperedges}`\n")
+    idx_md.push("- **Dangling Edges:** `${health.dangling_edges}` | **Orphaned Hyperedges:** `${health.orphaned_hyperedges}`\n")
+    write_vault_md_safe(dir, "INDEX.md", idx_md)?
+    files_written.push("INDEX.md")
+
+    VaultExportReport {
+        out_dir: dir.clone()
+        files_written: move files_written
+        decisions_exported: dec_cnt
+        claims_exported: cl_cnt
+        hyperedges_exported: he_cnt
+        memory_episodes_exported: mb_cnt
+        code_layers_exported: layers_cnt
+        wikilinks_emitted: wikilinks
     }
 }
 
@@ -1815,5 +2453,55 @@ test "codegraph: confined impact_ripple (edit2ripple), map_code_to_tests (code2t
         let r_inc = cache.impact_ripple(jail, "src/auth.rs", .Some("VerifyJwtToken"), 2)?
         assert r_inc.files_indexed == 4 && r_inc.cache_hits == 3 && r_inc.files_reparsed == 1
         assert r_inc.impacted_files.len() == 3
+    }
+}
+
+test "codegraph v14: stack-graph precedence shadowing disambiguates same-named symbols + Obsidian wikilink vault export" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/v14repo/src/auth")?
+        std.sys.Fs.make_dir_all("/v14repo/src/billing")?
+        std.sys.Fs.make_dir_all("/v14repo/src/checkout")?
+        std.sys.Fs.make_dir_all("/v14repo/src/local")?
+        std.sys.Fs.make_dir_all("/v14repo/sql")?
+        // Two unrelated modules both define `verify`!
+        std.sys.write_text("/v14repo/src/auth/token.rs", "pub fn verify(tok: u64) -> bool { tok > 10 }\n")?
+        std.sys.write_text("/v14repo/src/auth/login.rs", "pub fn login_check(t: u64) -> bool { verify(t) }\n")?
+        std.sys.write_text("/v14repo/src/billing/invoice.rs", "pub fn verify(inv: u64) -> bool { inv > 0 }\n")?
+        std.sys.write_text("/v14repo/src/checkout/pay.rs", "use crate::billing::invoice::verify;\npub fn charge(amt: u64) -> bool { verify(amt) }\n")?
+        std.sys.write_text("/v14repo/src/local/self_check.rs", "pub fn verify(x: u64) -> bool { x == 1 }\npub fn run_local() -> bool { verify(1) }\n")?
+        std.sys.write_text("/v14repo/sql/schema.sql", "CREATE TABLE invoices (id INT);\nCREATE TABLE payments (inv_id INT REFERENCES invoices);\n")?
+
+        let jail = WorkspaceJail.new("/v14repo", true)
+        let cache = CodeGraphCache.new("/v14repo")
+
+        // 1. Editing `src/auth/token.rs::verify` ripples ONLY to same-dir `src/auth/login.rs`
+        //    and NEVER falsely flags `checkout/pay.rs` (imported billing::invoice::verify) or `local/self_check.rs` (local shadow)!
+        let rip_auth = cache.impact_ripple(jail, "src/auth/token.rs", .Some("verify"), 2)?
+        assert rip_auth.impacted_files.len() == 1 && rip_auth.impacted_files[0].rel_path == "src/auth/login.rs"
+
+        // 2. Editing `src/billing/invoice.rs::verify` ripples ONLY to explicit importer `src/checkout/pay.rs`!
+        let rip_bill = cache.impact_ripple(jail, "src/billing/invoice.rs", .Some("verify"), 2)?
+        assert rip_bill.impacted_files.len() == 1 && rip_bill.impacted_files[0].rel_path == "src/checkout/pay.rs"
+
+        // 3. Audit detects Stack-Graph shadowed collisions avoided!
+        let aud = cache.audit_codegraph(jail)
+        assert aud.shadowed_collisions_avoided >= 2
+        assert default_stack_graph_rules().len() == 4
+
+        // 4. Zero-Dep Obsidian / OKF `[[Wikilink]]` Vault Export!
+        let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v14())
+        let _ = eng.ingest(.UserMessage {
+            text: "Joint rule: src/auth/token.rs requires REDIS_TTL_30S and clock skew guard"
+            constraints: ["Keep zero-trust"]
+            pin: true
+        })
+        let vrep = export_obsidian_vault("/v14vault", mut eng, mut cache, .Some(jail))?
+        assert vrep.files_written.len() == 6
+        assert vrep.hyperedges_exported >= 1
+        assert vrep.wikilinks_emitted >= 8
+        let idx_raw = std.sys.Fs.read_text("/v14vault/INDEX.md")?
+        let he_raw = std.sys.Fs.read_text("/v14vault/hyperedges.md")?
+        let arch_raw = std.sys.Fs.read_text("/v14vault/architecture.md")?
+        assert idx_raw.contains("[[hyperedges]]") && he_raw.contains("[[") && arch_raw.contains("flowchart LR")
     }
 }

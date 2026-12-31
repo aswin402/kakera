@@ -139,6 +139,7 @@ pub struct EpistemicSnapshot {
     pub typed_edges: Vec<bloodycontext.graph.TypedEdge>
     pub facts: Vec<bloodycontext.graph.BitemporalFact> = []
     pub claims: Vec<bloodycontext.graph.ContextClaim> = []
+    pub nary_hyperedges: Vec<bloodycontext.graph.NaryHyperedge> = []
     pub memory_bank: Vec<bloodycontext.EpisodicMemoryItem> = []
     pub memory_edges: Vec<bloodycontext.governance.MemoryGraphEdge> = []
     pub memory_scope_links: Vec<bloodycontext.governance.ScopeRippleLink> = []
@@ -213,6 +214,15 @@ pub fn PersistentEngine.open(
                 }
                 eng.index.graph.next_claim_id = max_cid + 1
             }
+            if !snap.nary_hyperedges.is_empty() {
+                eng.index.graph.nary_hyperedges = snap.nary_hyperedges.clone()
+                let max_hid: u64 = 0
+                for h in eng.index.graph.nary_hyperedges {
+                    if h.id > max_hid { max_hid = h.id }
+                }
+                eng.index.graph.next_hyperedge_id = max_hid + 1
+                eng.index.graph.rebuild_hyperedge_index()
+            }
             if !snap.memory_scope_links.is_empty() {
                 eng.gov.memory_bank.scope_links = snap.memory_scope_links.clone()
             }
@@ -272,6 +282,7 @@ pub fn PersistentEngine.flush(mut pe: PersistentEngine) needs { std.sys.Fs } fai
         typed_edges: pe.engine.index.graph.typed_edges.clone()
         facts: pe.engine.index.graph.facts.clone()
         claims: pe.engine.index.graph.claims.clone()
+        nary_hyperedges: pe.engine.index.graph.nary_hyperedges.clone()
         memory_bank: pe.engine.gov.memory_bank.items.clone()
         memory_edges: pe.engine.gov.memory_bank.edges.clone()
         memory_scope_links: pe.engine.gov.memory_bank.scope_links.clone()
@@ -357,7 +368,7 @@ pub fn consolidate_wal_into_memory_bank(
     bank_path: str,
     session_id: str,
 ) -> bloodycontext.governance.ConsolidationReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
-    let pe = PersistentEngine.open(wal_dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v13())?
+    let pe = PersistentEngine.open(wal_dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v14())?
     let existing = load_memory_bank_file(bank_path)
     for sl in existing.scope_links {
         let dup = for cur in pe.engine.gov.memory_bank.scope_links {

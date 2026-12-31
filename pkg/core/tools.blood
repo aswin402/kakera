@@ -111,4 +111,5 @@ pub enum ToolCall {
     DriftSearch { query: str, max_communities: u64, max_depth: u64, budget_nodes: u64 }
     QueryClaims { subject: Option<str>, status: Option<str>, limit: u64 }
     AuditGraphHealth
+    QueryHyperedges { query: str, min_arity: u64, limit: u64 }
 }

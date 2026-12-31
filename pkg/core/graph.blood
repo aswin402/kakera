@@ -61,6 +61,9 @@ pub struct ContextGraph {
     pub next_fact_id: u64
     pub claims: Vec<ContextClaim>
     pub next_claim_id: u64
+    pub nary_hyperedges: Vec<NaryHyperedge>
+    pub entity_to_hyperedges: Map<str, Vec<u64>>
+    pub next_hyperedge_id: u64
     pub cached_insights: Vec<CommunityInsight>
     pub insights_dirty: bool
     pub cached_comm_tree: Vec<CommunityTreeNode>
@@ -84,6 +87,9 @@ pub fn ContextGraph.new() -> ContextGraph {
         next_fact_id: 1
         claims: []
         next_claim_id: 1
+        nary_hyperedges: []
+        entity_to_hyperedges: Map.new()
+        next_hyperedge_id: 1
         cached_insights: []
         insights_dirty: false
         cached_comm_tree: []
@@ -204,7 +210,7 @@ pub struct DriftRankedNode {
     pub score: f64
 }
 
-/// Deterministic `graph-reviewer` referential integrity audit report (`v13`).
+/// Deterministic `graph-reviewer` referential integrity audit report (`v13`/`v14`).
 @derive(Copy, Show, std.Json)
 pub struct GraphHealthReport {
     pub total_nodes: u64
@@ -217,9 +223,45 @@ pub struct GraphHealthReport {
     pub orphaned_facts: u64
     pub active_claims: u64
     pub orphaned_claims: u64
+    pub active_hyperedges: u64
+    pub orphaned_hyperedges: u64
     pub cached_views: u64
     pub comm_tree_nodes: u64
     pub healthy: bool
+}
+
+/// HyperGraphRAG (NeurIPS 2025) + Hyper-Extract N-ary Factual Hyperedge (`v14`).
+/// Captures indivisible multi-factor relationships linking `>= 2` entities simultaneously
+/// with node-level provenance (`source_nodes`, `created_turn`, `retracted`) for surgical rollback.
+@derive(Show, std.Json)
+pub struct NaryHyperedge {
+    pub id: u64
+    pub fact_text: str
+    pub kind: str
+    pub entities: Vec<str>
+    pub source_nodes: Vec<u64>
+    pub created_turn: u64
+    pub confidence: f64
+    pub retracted: bool
+}
+
+/// Scored hit from Dual-Path Bipartite Hyperedge Retrieval ($R_V$ Entity Path via $M$ + $R_H$ Fact Path via $M^\top$).
+@derive(Show, std.Json)
+pub struct HyperedgeHit {
+    pub hyperedge: NaryHyperedge
+    pub score: f64
+    pub matched_entities: u64
+    pub via_entity_path: bool
+    pub via_fact_path: bool
+}
+
+/// Result returned by `ContextGraph.query_nary_hyperedges`.
+@derive(Show, std.Json)
+pub struct HyperedgeQueryResult {
+    pub hits: Vec<HyperedgeHit>
+    pub entity_path_hits: u64
+    pub fact_path_hits: u64
+    pub related_nodes: Vec<DriftRankedNode>
 }
 
 /// Result returned by zero-LLM DRIFT Search (Global Primer -> Local Follow-Up + LazyGraphRAG Budgeted Deepening).
@@ -2234,6 +2276,19 @@ pub fn ContextGraph.audit_health(g: ContextGraph, live_node_ids: Set<u64>) -> Gr
             }
         }
     }
+    let act_h: u64 = 0
+    let orph_h: u64 = 0
+    for h in g.nary_hyperedges {
+        if !h.retracted {
+            act_h += 1
+            if check_live && !h.source_nodes.is_empty() {
+                let any_live = for sn in h.source_nodes {
+                    if sn == 0 || live_node_ids.contains(sn) { break true }
+                } else { false }
+                if !any_live { orph_h += 1 }
+            }
+        }
+    }
     GraphHealthReport {
         total_nodes: g.node_meta.len()
         typed_edges: g.typed_edges.len()
@@ -2245,10 +2300,423 @@ pub fn ContextGraph.audit_health(g: ContextGraph, live_node_ids: Set<u64>) -> Gr
         orphaned_facts: orph_f
         active_claims: act_c
         orphaned_claims: orph_c
+        active_hyperedges: act_h
+        orphaned_hyperedges: orph_h
         cached_views: g.view_cache.len()
         comm_tree_nodes: g.cached_comm_tree.len()
-        healthy: dangling_e == 0 && self_l == 0 && orph_f == 0 && orph_c == 0
+        healthy: dangling_e == 0 && self_l == 0 && orph_f == 0 && orph_c == 0 && orph_h == 0
     }
+}
+
+// ============================================================================
+// 1B2. HyperGraphRAG (NeurIPS 2025) + Hyper-Extract N-ary Factual Hyperedges
+//      Dual-Path Bipartite Retrieval (R_V via M + R_H via M^T) & Provenance Rollback
+// ============================================================================
+
+priv fn normalize_hyperedge_entity(raw: str) -> str {
+    let t = raw.trim().replace("\\", "/")
+    if t.is_empty() { return "" }
+    if t.contains("/") || t.contains(".") {
+        let low = std.text.ascii_lower_str(t)
+        if low.len() >= 2 { return low }
+        return ""
+    }
+    let canon = canonicalize_entity_token(t)
+    if canon.len() < 2 || is_fact_stop_key(canon) { "" } else { canon }
+}
+
+/// Rebuilds the O(1) entity-to-hyperedge bipartite incidence matrix `M` from active `nary_hyperedges`.
+pub fn ContextGraph.rebuild_hyperedge_index(mut g: ContextGraph) {
+    g.entity_to_hyperedges = Map.new()
+    for hi in 0..g.nary_hyperedges.len() {
+        let h = g.nary_hyperedges[hi]
+        if h.retracted { continue }
+        for ent in h.entities {
+            let ek = normalize_hyperedge_entity(ent)
+            if ek.is_empty() { continue }
+            let cur = g.entity_to_hyperedges.lookup(ek) ?? []
+            if !cur.contains(hi) { cur.push(hi) }
+            g.entity_to_hyperedges.insert(move ek, move cur)
+        }
+    }
+}
+
+/// Records or merges an indivisible N-ary Factual Hyperedge (`>= 2` entities) into the bipartite incidence index.
+pub fn ContextGraph.record_nary_hyperedge(
+    mut g: ContextGraph,
+    fact_text: str,
+    kind: str,
+    entities: Vec<str>,
+    source_nodes: Vec<u64>,
+    turn: u64,
+    confidence: f64,
+) -> u64 {
+    let clean_ents: Vec<str> = []
+    let seen_e: Set<str> = Set.new()
+    for raw_e in entities {
+        let ek = normalize_hyperedge_entity(raw_e)
+        if ek.len() >= 2 && seen_e.insert(ek.clone()) {
+            clean_ents.push(move ek)
+            if clean_ents.len() >= 24 { break }
+        }
+    }
+    if clean_ents.len() < 2 { return 0 }
+    let clean_fact = fact_text.trim()
+    if clean_fact.is_empty() { return 0 }
+    let clean_nodes: Vec<u64> = []
+    let seen_n: Set<u64> = Set.new()
+    for sn in source_nodes {
+        if sn > 0 && seen_n.insert(sn) { clean_nodes.push(sn) }
+    }
+    let clean_kind = if kind.trim().is_empty() { "fact" } else { std.text.ascii_lower_str(kind.trim()) }
+    let fact_low = std.text.ascii_lower_str(clean_fact)
+
+    // Merge duplicate / near-identical active hyperedge with same kind + high entity overlap
+    if g.entity_to_hyperedges.get_view(clean_ents[0]) is .Some(cands) {
+        for hi in cands {
+            if hi >= g.nary_hyperedges.len() { continue }
+            let ex = g.nary_hyperedges[hi]
+            if ex.retracted || ex.kind != clean_kind { continue }
+            let shared: u64 = 0
+            for ce in clean_ents {
+                if ex.entities.contains(ce) { shared += 1 }
+            }
+            let min_sz = std.num.min(clean_ents.len(), ex.entities.len())
+            let exact_txt = std.text.ascii_lower_str(ex.fact_text) == fact_low
+            if exact_txt || (min_sz >= 2 && shared * 4 >= min_sz * 3 && ex.entities.len() == clean_ents.len()) {
+                let merged = ex.clone()
+                for sn in clean_nodes {
+                    if !merged.source_nodes.contains(sn) { merged.source_nodes.push(sn) }
+                }
+                for ce in clean_ents {
+                    if !merged.entities.contains(ce) && merged.entities.len() < 24 {
+                        merged.entities.push(ce.clone())
+                        let lst = g.entity_to_hyperedges.lookup(ce) ?? []
+                        if !lst.contains(hi) { lst.push(hi) }
+                        g.entity_to_hyperedges.insert(ce.clone(), move lst)
+                    }
+                }
+                merged.confidence = std.f64.min(std.f64.max(merged.confidence, confidence) + 0.04, 1.0)
+                let mid = merged.id
+                g.nary_hyperedges[hi] = move merged
+                return mid
+            }
+        }
+    }
+
+    let hid = g.next_hyperedge_id
+    g.next_hyperedge_id += 1
+    let idx = g.nary_hyperedges.len()
+    for ce in clean_ents {
+        let lst = g.entity_to_hyperedges.lookup(ce) ?? []
+        if !lst.contains(idx) { lst.push(idx) }
+        g.entity_to_hyperedges.insert(ce.clone(), move lst)
+    }
+    g.nary_hyperedges.push(NaryHyperedge {
+        id: hid
+        fact_text: clean_fact.clone()
+        kind: move clean_kind
+        entities: move clean_ents
+        source_nodes: move clean_nodes
+        created_turn: turn
+        confidence: std.f64.clamp(confidence, 0.10, 1.0)
+        retracted: false
+    })
+    hid
+}
+
+/// Dual-Path Bipartite Hyperedge Retrieval (HyperGraphRAG, NeurIPS 2025):
+///   - Path R_V (Entity Path via incidence M): rewards multi-entity joint synergy when >= 2 query entities
+///     co-activate the same n-ary hyperedge simultaneously!
+///   - Path R_H (Hyperedge Fact Path via M^T): directly matches factual descriptions & projects back to source nodes.
+pub fn ContextGraph.query_nary_hyperedges(
+    g: ContextGraph,
+    query: str,
+    min_arity: u64,
+    limit: u64,
+) -> HyperedgeQueryResult {
+    let eff_arity = std.num.max(min_arity, 2)
+    let eff_lim = std.num.max(limit, 1)
+    if g.nary_hyperedges.is_empty() || query.trim().is_empty() {
+        return HyperedgeQueryResult { hits: [], entity_path_hits: 0, fact_path_hits: 0, related_nodes: [] }
+    }
+
+    // Extract canonical query entity keys: info terms + code identifiers + file paths + stems + noun phrases
+    let q_ents: Vec<str> = []
+    let q_ent_set: Set<str> = Set.new()
+    for t in bloodycontext.info.tokenize_info_terms(query) {
+        let ek = normalize_hyperedge_entity(t)
+        if ek.len() >= 2 && q_ent_set.insert(ek.clone()) { q_ents.push(move ek) }
+    }
+    for sym in bloodycontext.transform.extract_code_identifiers(query) {
+        let ek = normalize_hyperedge_entity(sym)
+        if ek.len() >= 2 && q_ent_set.insert(ek.clone()) { q_ents.push(move ek) }
+        if sym.contains("_") {
+            for seg in sym.split("_") {
+                let sk = normalize_hyperedge_entity(seg)
+                if sk.len() >= 3 && q_ent_set.insert(sk.clone()) { q_ents.push(move sk) }
+            }
+        }
+    }
+    for fp in bloodycontext.transform.extract_file_paths(query) {
+        let fl = normalize_hyperedge_entity(fp)
+        if fl.len() >= 2 && q_ent_set.insert(fl.clone()) { q_ents.push(fl.clone()) }
+        let parts = fl.split("/")
+        if !parts.is_empty() {
+            let base = parts[parts.len() - 1]
+            if base.len() >= 3 && q_ent_set.insert(base.clone()) { q_ents.push(base.clone()) }
+        }
+    }
+    let q_phrases = extract_noun_phrases(query)
+    for phr in q_phrases {
+        if phr.len() >= 4 && q_ent_set.insert(phr.clone()) { q_ents.push(phr.clone()) }
+    }
+
+    // Path R_V: Entity -> Hyperedge incidence M (count distinct query entities hitting each hyperedge)
+    let ent_hit_counts: Map<u64, u64> = Map.new()
+    let seen_pair: Set<str> = Set.new()
+    for qk in q_ents {
+        if g.entity_to_hyperedges.get_view(qk) is .Some(hidxs) {
+            for hi in hidxs {
+                let pk = "$hi:$qk"
+                if seen_pair.insert(move pk) {
+                    ent_hit_counts.insert(hi, (ent_hit_counts.lookup(hi) ?? 0) + 1)
+                }
+            }
+        }
+        // Suffix/basename match for file paths stored in incidence keys (e.g., query "token.rs" -> "auth/token.rs")
+        if qk.contains(".") && !qk.contains("/") {
+            for ek in g.entity_to_hyperedges.keys_view() {
+                if ek.ends_with("/$qk") {
+                    if g.entity_to_hyperedges.get_view(ek) is .Some(hidxs) {
+                        for hi in hidxs {
+                            let pk = "$hi:$ek"
+                            if seen_pair.insert(move pk) {
+                                ent_hit_counts.insert(hi, (ent_hit_counts.lookup(hi) ?? 0) + 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let q_terms = bloodycontext.info.tokenize_info_terms(query)
+    let q_low = std.text.ascii_lower_str(query)
+    let hits: Vec<HyperedgeHit> = []
+    let ep_total: u64 = 0
+    let fp_total: u64 = 0
+
+    for hi in 0..g.nary_hyperedges.len() {
+        let h = g.nary_hyperedges[hi]
+        if h.retracted || h.entities.len() < eff_arity { continue }
+
+        let matched_e = ent_hit_counts.lookup(hi) ?? 0
+        // Also count entities matching as substrings inside query (e.g., multi-word noun phrases or file paths)
+        let extra_e: u64 = 0
+        for ent in h.entities {
+            if !q_ent_set.contains(ent) && ent.len() >= 5 && q_low.contains(ent) {
+                extra_e += 1
+            }
+        }
+        let tot_me = std.num.min(matched_e + extra_e, h.entities.len())
+        let via_e = tot_me > 0
+        let arity_f = std.f64.max(h.entities.len().to_f64(), 2.0)
+        // Multi-entity synergy curve: >= 2 simultaneous entity hits jump sharply above single-entity noise!
+        let s_ent: f64 = if tot_me >= 2 {
+            let syn = std.f64.min((tot_me - 1).to_f64(), 4.0) * 0.16
+            std.f64.min(0.56 + syn + 0.14 * (tot_me.to_f64() / arity_f), 1.0)
+        } else if tot_me == 1 {
+            0.24 + 0.08 * (1.0 / arity_f)
+        } else {
+            0.0
+        }
+
+        // Path R_H: Hyperedge Factual Description Path
+        let fl = std.text.ascii_lower_str(h.fact_text)
+        let ft_hits: u64 = 0
+        let ft_total: u64 = 0
+        for qt in q_terms {
+            if qt.len() < 3 { continue }
+            ft_total += 1
+            if fl.contains(qt) { ft_hits += 1 }
+        }
+        let phr_hits: u64 = 0
+        for phr in q_phrases {
+            if fl.contains(phr) { phr_hits += 1 }
+        }
+        let s_fact: f64 = if ft_total > 0 {
+            let cov = ft_hits.to_f64() / ft_total.to_f64()
+            std.f64.min(cov * 0.72 + std.f64.min(phr_hits.to_f64(), 3.0) * 0.18, 1.0)
+        } else {
+            0.0
+        }
+        let via_f = s_fact >= 0.28
+
+        if !via_e && !via_f { continue }
+        let dual_bonus = if via_e && via_f { 0.08 } else { 0.0 }
+        let base_sc = std.f64.max(s_ent, s_fact) + 0.22 * std.f64.min(s_ent, s_fact) + dual_bonus
+        let score = std.f64.min(base_sc * (0.62 + 0.38 * h.confidence), 1.0)
+        if score < 0.24 { continue }
+
+        if via_e { ep_total += 1 }
+        if via_f { fp_total += 1 }
+        hits.push(HyperedgeHit {
+            hyperedge: h.clone()
+            score
+            matched_entities: tot_me
+            via_entity_path: via_e
+            via_fact_path: via_f
+        })
+    }
+
+    hits.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.score, b.score)
+        if c != .Equal {
+            c
+        } else if a.matched_entities != b.matched_entities {
+            b.matched_entities.cmp(a.matched_entities)
+        } else {
+            a.hyperedge.id.cmp(b.hyperedge.id)
+        }
+    }
+    if hits.len() > eff_lim { hits = hits.slice(0, eff_lim) }
+
+    // Project top hyperedges back through M^T to their provenance source nodes!
+    let node_sc: Map<u64, f64> = Map.new()
+    for hit in hits {
+        for sn in hit.hyperedge.source_nodes {
+            if sn == 0 { continue }
+            let prev = node_sc.lookup(sn) ?? 0.0
+            if hit.score > prev { node_sc.insert(sn, hit.score) }
+        }
+    }
+    let rel_nodes: Vec<DriftRankedNode> = []
+    for nid in node_sc.keys_view() {
+        rel_nodes.push(DriftRankedNode { node_id: nid, score: node_sc.lookup(nid) ?? 0.0 })
+    }
+    rel_nodes.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.score, b.score)
+        if c != .Equal { c } else { a.node_id.cmp(b.node_id) }
+    }
+
+    HyperedgeQueryResult {
+        hits: move hits
+        entity_path_hits: ep_total
+        fact_path_hits: fp_total
+        related_nodes: move rel_nodes
+    }
+}
+
+/// Surgical Hyper-Extract Provenance Rollback (`RewindContext`): retracts every hyperedge created after `max_turn`.
+pub fn ContextGraph.rollback_hyperedges_to_turn(mut g: ContextGraph, max_turn: u64) -> u64 {
+    let dropped: u64 = 0
+    for i in 0..g.nary_hyperedges.len() {
+        if !g.nary_hyperedges[i].retracted && g.nary_hyperedges[i].created_turn > max_turn {
+            let mut_h = g.nary_hyperedges[i].clone()
+            mut_h.retracted = true
+            g.nary_hyperedges[i] = move mut_h
+            dropped += 1
+        }
+    }
+    if dropped > 0 { g.rebuild_hyperedge_index() }
+    dropped
+}
+
+/// Full transactional ContextGraph rollback (`RewindContext`, `v14`):
+/// invalidates typed edges, facts, claims, and n-ary hyperedges created after `max_turn`
+/// so `audit_health` preserves 0 dangling edges and 0 orphaned facts/claims/hyperedges!
+pub fn ContextGraph.rollback_to_turn(mut g: ContextGraph, max_turn: u64) -> (u64, u64) {
+    let edges_dropped: u64 = 0
+    for i in 0..g.typed_edges.len() {
+        if g.typed_edges[i].invalidated_turn is .None && g.typed_edges[i].created_turn > max_turn {
+            let te = g.typed_edges[i]
+            g.typed_edges[i] = TypedEdge { invalidated_turn: .Some(max_turn), ..te }
+            edges_dropped += 1
+        }
+    }
+    for i in 0..g.facts.len() {
+        if g.facts[i].invalid_at_turn is .None && g.facts[i].valid_from_turn > max_turn {
+            let f = g.facts[i].clone()
+            g.facts[i] = BitemporalFact { invalid_at_turn: .Some(max_turn), ..f }
+        }
+    }
+    for i in 0..g.claims.len() {
+        if g.claims[i].status != .Superseded && g.claims[i].valid_from_turn > max_turn {
+            let cl = g.claims[i].clone()
+            g.claims[i] = ContextClaim { status: .Superseded, updated_turn: max_turn, ..cl }
+        }
+    }
+    let hyp_dropped = g.rollback_hyperedges_to_turn(max_turn)
+    if edges_dropped > 0 {
+        g.rebuild_indexes()
+        g.insights_dirty = true
+        g.comm_tree_dirty = true
+        g.graph_epoch += 1
+    }
+    (edges_dropped, hyp_dropped)
+}
+
+/// Surgical Node-Provenance Retraction (`FinishSubtask` / `forget_semantic`): removes retired nodes from
+/// hyperedge provenance and retracts any hyperedge left with zero live source nodes!
+pub fn ContextGraph.retract_hyperedges_for_nodes(mut g: ContextGraph, node_ids: Vec<u64>) -> u64 {
+    if node_ids.is_empty() || g.nary_hyperedges.is_empty() { return 0 }
+    let kill_set: Set<u64> = Set.new()
+    for id in node_ids { let _ = kill_set.insert(id) }
+    let retracted: u64 = 0
+    for i in 0..g.nary_hyperedges.len() {
+        if g.nary_hyperedges[i].retracted || g.nary_hyperedges[i].source_nodes.is_empty() { continue }
+        let touched = false
+        let kept: Vec<u64> = []
+        for sn in g.nary_hyperedges[i].source_nodes {
+            if kill_set.contains(sn) {
+                touched = true
+            } else {
+                kept.push(sn)
+            }
+        }
+        if touched {
+            let mut_h = g.nary_hyperedges[i].clone()
+            mut_h.source_nodes = move kept
+            if mut_h.source_nodes.is_empty() {
+                mut_h.retracted = true
+                retracted += 1
+            }
+            g.nary_hyperedges[i] = move mut_h
+        }
+    }
+    if retracted > 0 { g.rebuild_hyperedge_index() }
+    retracted
+}
+
+/// GDPR Erasure (`forget_semantic`): retracts and scrubs every hyperedge matching `needle_lower`.
+pub fn ContextGraph.purge_matching_hyperedges(mut g: ContextGraph, needle_lower: str) -> u64 {
+    if needle_lower.is_empty() || g.nary_hyperedges.is_empty() { return 0 }
+    let purged: u64 = 0
+    for i in 0..g.nary_hyperedges.len() {
+        let h = g.nary_hyperedges[i]
+        let hit = std.text.ascii_lower_str(h.fact_text).contains(needle_lower) || {
+            for ent in h.entities {
+                if std.text.ascii_lower_str(ent).contains(needle_lower) { break true }
+            } else { false }
+        }
+        if hit {
+            let scrubbed = NaryHyperedge {
+                id: h.id
+                fact_text: "[REDACTED]"
+                kind: h.kind.clone()
+                entities: []
+                source_nodes: []
+                created_turn: h.created_turn
+                confidence: 0.0
+                retracted: true
+            }
+            g.nary_hyperedges[i] = move scrubbed
+            purged += 1
+        }
+    }
+    if purged > 0 { g.rebuild_hyperedge_index() }
+    purged
 }
 
 // ============================================================================
@@ -4340,4 +4808,62 @@ test "graph v12: BasinKV Dual-Subspace SphereIndex + d_ring_lo, GraphRAG Dynamic
     g.add_typed_edge(2, 999, .CodeRipple, 1.0, 8)
     let h_bad = g.audit_health(live)
     assert !h_bad.healthy && h_bad.dangling_edges == 1
+}
+
+test "graph v14: HyperGraphRAG n-ary hyperedges, dual-path M/M^T retrieval & provenance rollback" {
+    let g = ContextGraph.new()
+    g.register_typed_node(1, .Decision, [.Verified], "Auth+Redis+ClockSkew joint decision", 1, 1)
+    g.register_typed_node(2, .CodeArtifact, [], "src/billing/invoice.rs routine", 2, 1)
+    g.register_typed_node(3, .Decision, [], "Speculative dead-end hyperedge", 5, 2)
+
+    // Joint 4-ary hyperedge connecting (src/auth/token.rs, redis_ttl, clock skew, Ed25519Verifier)
+    let h1 = g.record_nary_hyperedge(
+        "Joint invariant: src/auth/token.rs requires REDIS_TTL_30S and clock skew leeway under Ed25519Verifier",
+        "decision",
+        ["src/auth/token.rs", "REDIS_TTL_30S", "clock skew", "Ed25519Verifier"],
+        [1u64], 1, 0.92
+    )
+    // Single-entity distractor hyperedge sharing only `clock skew`
+    let h2 = g.record_nary_hyperedge(
+        "Billing metrics dashboard logs clock skew latency histograms in src/billing/invoice.rs",
+        "observation",
+        ["src/billing/invoice.rs", "clock skew", "metrics_histogram"],
+        [2u64], 2, 0.80
+    )
+    // Later speculative hyperedge at turn 5 (must be retracted on rollback to turn 3!)
+    let h3 = g.record_nary_hyperedge(
+        "Speculative branch: disable Ed25519Verifier and set REDIS_TTL_30S=0",
+        "decision",
+        ["Ed25519Verifier", "REDIS_TTL_30S", "speculative_branch"],
+        [3u64], 5, 0.85
+    )
+    assert h1 == 1 && h2 == 2 && h3 == 3
+
+    // Dual-path retrieval ranks 4-ary joint hyperedge h1 strictly above single-hit distractor h2!
+    let res = g.query_nary_hyperedges("How do src/auth/token.rs, REDIS_TTL_30S, and clock skew interact with Ed25519Verifier?", 2, 5)
+    assert !res.hits.is_empty()
+    assert res.hits[0].hyperedge.id == h1
+    assert res.hits[0].matched_entities >= 3
+    assert res.hits[0].via_entity_path && res.hits[0].via_fact_path
+    assert res.entity_path_hits >= 1 && res.fact_path_hits >= 1
+    assert !res.related_nodes.is_empty() && res.related_nodes[0].node_id == 1
+
+    // Surgical provenance rollback to turn 3 retracts h3 while keeping h1 & h2 intact!
+    let rb = g.rollback_hyperedges_to_turn(3)
+    assert rb == 1
+    let res_after = g.query_nary_hyperedges("speculative_branch Ed25519Verifier", 2, 5)
+    let saw_h3 = for ht in res_after.hits { if ht.hyperedge.id == h3 { break true } } else { false }
+    assert !saw_h3
+
+    // Audit health detects zero orphaned hyperedges for live nodes [1, 2]
+    let live: Set<u64> = Set.new()
+    let _ = live.insert(1); let _ = live.insert(2)
+    let hr = g.audit_health(live)
+    assert hr.healthy && hr.active_hyperedges == 2 && hr.orphaned_hyperedges == 0
+
+    // Node retraction + GDPR semantic purge scrub hyperedges cleanly (GDPR scrubs both active h1 and rolled-back h3!)
+    assert g.retract_hyperedges_for_nodes([2u64]) == 1
+    assert g.purge_matching_hyperedges("redis_ttl_30s") == 2
+    let hr2 = g.audit_health(live)
+    assert hr2.active_hyperedges == 0
 }

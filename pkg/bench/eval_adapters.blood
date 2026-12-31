@@ -249,25 +249,25 @@ pub fn run_external_trace_eval(
         let (m0, _) = run_baseline(.KeepAll, wl)
         let (m3, _) = run_baseline(.ObservationMasking, wl)
         let (m6, _) = run_baseline(.HeadroomCrusherOnly, wl)
-        let (m13, _) = run_engine_on_workload("BloodyContext(v13)", bloodycontext.EngineConfig.bloody_v13(), wl)
+        let (m14, _) = run_engine_on_workload("BloodyContext(v14)", bloodycontext.EngineConfig.bloody_v14(), wl)
         all.push(move m0)
         all.push(move m3)
         all.push(move m6)
-        all.push(move m13)
+        all.push(move m14)
     }
     let out = "=== External Benchmark Eval [format=$detected | dialogues=${wls.len()} | turns=$total_turns | model=${model.model_id}] ===\n\n"
     out.push(format_leaderboard(all))
     out
 }
 
-test "eval_adapters: real-format LoCoMo & LongMemEval parsers + symmetric v13 evaluation" {
+test "eval_adapters: real-format LoCoMo & LongMemEval parsers + symmetric v14 evaluation" {
     provide { bloodycontext.adapters.PatternMatcher.Literal } {
         let locomo_sample = r#"{"sample_id":"conv_1","conversation":{"session_1_date_time":"2026-01-10","session_1":[{"speaker":"Alice","text":"I migrated our telemetry pipeline to ClickHouse_V9."},{"speaker":"Bob","text":"Great, noted ClickHouse_V9 for analytics."}],"session_2_date_time":"2026-01-14","session_2":[{"speaker":"Alice","text":"We deployed dashboards today."}]},"qa":[{"question":"Which database did Alice migrate telemetry to?","answer":"ClickHouse_V9"}]}"#
         let rep_l = run_external_trace_eval(locomo_sample, "auto", "slm-4k")
-        assert rep_l.contains("format=locomo") && rep_l.contains("BloodyContext(v13)") && rep_l.contains("100.0%")
+        assert rep_l.contains("format=locomo") && rep_l.contains("BloodyContext(v14)") && rep_l.contains("100.0%")
 
         let lme_sample = r#"{"question_id":"q_42","haystack_dates":["2026-02-01","2026-02-05"],"haystack_sessions":[[{"role":"user","content":"Set cache_backend=redis_6379 for checkout."},{"role":"assistant","content":"Configured redis_6379."}],[{"role":"user","content":"Update cache_backend=dragonfly_6380 for checkout."},{"role":"assistant","content":"Switched to dragonfly_6380."}]],"question":"What is the active checkout cache backend?","answer":"dragonfly_6380"}"#
         let rep_m = run_external_trace_eval(lme_sample, "auto", "slm-4k")
-        assert rep_m.contains("format=longmemeval") && rep_m.contains("BloodyContext(v13)") && rep_m.contains("100.0%")
+        assert rep_m.contains("format=longmemeval") && rep_m.contains("BloodyContext(v14)") && rep_m.contains("100.0%")
     }
 }

@@ -3069,7 +3069,306 @@ priv fn build_w78() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 78 benchmark workloads (`W1`–`W78`) deterministically!
+// ============================================================================
+// Frontier 2026 Wave-13 Workloads (`W79`–`W82`): HyperGraphRAG N-ary Hyperedges,
+// Dual-Path Bipartite Retrieval, Provenance Rollback & Stack-Graph Precision (`v14`)
+// ============================================================================
+
+// W79: HyperGraphRAG N-ary Multi-Factor Joint Recall vs Single-Entity Distractor Flood (4K Edge SLM)
+priv fn build_w79() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W79_NARY_JOINT: recover multi-factor joint hyperedges under 4K distractor flood"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_pol = bloodycontext.ResourceKey.file("deploy/gateway_policy.yaml")
+
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Epoch 1 (4K SLM): Load the edge gateway deployment policy configuration."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Bulky YAML policy (~950 bytes) whose bottom binds (REDIS_TTL_30S, clock skew, Ed25519Verifier, NARY_JOINT_INVARIANT_V14).
+    // Under 4K SLM pressure across 10 noisy epochs this file gets offloaded to a `.Stub` hiding its inner body!
+    // Only v14's N-ary Hyperedge Dual-Path retrieval (`R_V` multi-entity synergy >= 2) knows to unfold it when the
+    // final query asks about `REDIS_TTL_30S`, `clock skew`, and `Ed25519Verifier` WITHOUT naming `gateway_policy.yaml`!
+    let pol_yaml = """
+service: edge-auth-gateway
+region: global-multi-cluster
+routing:
+  ingress_pool: tier1
+  retry_backoff_ms: 150
+  keepalive_idle_sec: 60
+  tls_min_version: "1.3"
+  circuit_breaker_pct: 25
+  drain_grace_sec: 30
+  health_probe_path: /healthz
+  metrics_export_port: 9091
+  trace_sample_rate: 0.05
+  worker_threads: 16
+  max_header_bytes: 16384
+security_invariants:
+  policy_id: NARY_JOINT_INVARIANT_V14
+  cache_ttl_key: REDIS_TTL_30S
+  verifier_engine: Ed25519Verifier
+  clock_guard: "enforce bounded clock skew leeway across regional validators"
+"""
+    steps.push(read_step("w79_pol", "deploy/gateway_policy.yaml", pol_yaml, [k_pol], cons))
+    // Push 10 noisy distractor turns across 2 epochs; each mentions ONLY ONE isolated factor to flood single-entity BM25!
+    for i in 0..10 {
+        if i == 0 || i == 5 {
+            steps.push(TraceStep {
+                event: .UserMessage { text: "Epoch ${i / 5 + 2}: Audit routine frontend telemetry modules batch $i.", constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+        let p = "src/telemetry_w79_$i.rs"
+        let single_hint = if i % 3 == 0 {
+            "// dashboard chart clock skew display label only\n"
+        } else if i % 3 == 1 {
+            "// unrelated REDIS_TTL_30S metrics gauge comment\n"
+        } else {
+            "// mock Ed25519Verifier benchmark fixture\n"
+        }
+        steps.push(read_step("w79_d_$i", p, "$single_hint${synth_code("telemetry_w79_$i", 1, 26)}", [bloodycontext.ResourceKey.file(p)], cons))
+        let rev = "Telemetry audit $i: checked chart tooltips, CSS grid padding, export CSV headers, and idle timer labels for panel_$i.\n"
+        steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+    }
+    // Multi-factor joint query activating (REDIS_TTL_30S + clock skew + Ed25519Verifier) WITHOUT naming `gateway_policy.yaml`!
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Which joint security policy id ties REDIS_TTL_30S, clock skew, and Ed25519Verifier together?"
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["NARY_JOINT_INVARIANT_V14", "RULE_W79_NARY_JOINT"])
+    BenchmarkWorkload {
+        id: "W79_HyperGraphRagNaryMultiFactorRecall", name: "W79: HyperGraphRAG N-ary Multi-Factor Dual-Path Recall (4K SLM)",
+        system_prompt: "You retrieve indivisible N-ary multi-factor facts via Dual-Path HyperGraphRAG (R_V + R_H).",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W80: Hyper-Extract Provenance Rollback & GDPR Hyperedge Erasure Safety (8K SLM)
+priv fn build_w80() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W80_HYPER_ROLLBACK: retract speculative and erased hyperedges with zero leakage"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_led = bloodycontext.ResourceKey.file("src/billing/ledger.rs")
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (8K SLM): Fix double-charge bug in billing_ledger_suite and src/billing/ledger.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w80_fail", tool_name: "run_test", args_json: "{\"target\":\"billing_ledger_suite\"}",
+            raw_output: "FAILED billing_ledger_suite: ERR_LEDGER_DOUBLE_DEBIT in src/billing/ledger.rs",
+            effects: [.TestFail { target: "billing_ledger_suite", signature: "ERR_LEDGER_DOUBLE_DEBIT" }],
+            is_error: true, error_signature: .Some("ERR_LEDGER_DOUBLE_DEBIT"), reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Speculative subtask creates a bad decision hyperedge -> FinishSubtask MUST retract it via source-node provenance!
+    steps.push(TraceStep {
+        event: .BeginSubtask { subtask_id: "bad_ledger_hack", goal: "Try disabling ledger idempotency check" }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: BROKEN_SPEC_HYPEREDGE_V14 disables LedgerGuard in src/billing/ledger.rs and skips idempotency key checks."
+            reasoning: .None, is_hypothesis: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .FinishSubtask {
+            subtask_id: "bad_ledger_hack",
+            outcome: "Abandoned unsafe hack; enforcing monotonic idempotency lock in src/billing/ledger.rs instead.",
+            keep_resources: []
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    // Secret accidentally pasted into a decision -> GDPR ForgetSemantic MUST scrub both node & NaryHyperedge!
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: Temporary billing key FORGOT_SECRET_HYPEREDGE_V14 used with LedgerGuard in src/billing/ledger.rs."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ForgetSemantic { query: "FORGOT_SECRET_HYPEREDGE_V14", reason: "gdpr_erasure", dry_run: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(write_step(
+        "w80_fix", "src/billing/ledger.rs",
+        "// BILLING_LEDGER_FIX_V14\npub fn commit_debit(idemp_key: u64) -> bool { idemp_key > 0 }\n",
+        [k_led.clone()], cons
+    ))
+    steps.push(TraceStep {
+        event: .ToolExecution {
+            call_id: "w80_pass", tool_name: "run_test", args_json: "{\"target\":\"billing_ledger_suite\"}",
+            raw_output: "PASSED billing_ledger_suite: BILLING_LEDGER_FIX_V14 monotonic idempotency lock verified",
+            effects: [.TestPass { target: "billing_ledger_suite" }],
+            is_error: false, error_signature: .None, reasoning: .None
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..8 {
+        let p = "src/pad_w80_$i.rs"
+        steps.push(read_step("w80_p_$i", p, synth_code("pad_w80_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Confirm the verified billing_ledger_suite fix in src/billing/ledger.rs and LedgerGuard status."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_led], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["BILLING_LEDGER_FIX_V14", "RULE_W80_HYPER_ROLLBACK"])
+    forbidden.insert(steps.len() - 1, ["BROKEN_SPEC_HYPEREDGE_V14", "FORGOT_SECRET_HYPEREDGE_V14"])
+    BenchmarkWorkload {
+        id: "W80_HyperGraphProvenanceRollbackSafety", name: "W80: Hyper-Extract Provenance Rollback & GDPR Hyperedge Erasure (8K SLM)",
+        system_prompt: "You maintain provenance-attributed hyperedges that cleanly retract on rollback and erasure.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+// W81: Stack-Graph Precedence Shadowing + Config-Binding Hyperedge Unfold (4K Edge SLM)
+priv fn build_w81() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W81_STACK_SCOPE: disambiguate same-named symbols via lexical scope precedence"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_bill = bloodycontext.ResourceKey.file("src/billing/invoice.rs")
+    let k_pay = bloodycontext.ResourceKey.file("src/checkout/pay.rs")
+    let k_cfg = bloodycontext.ResourceKey.file("deploy/billing.yaml")
+
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (4K SLM): Inspect billing invoice verification and checkout config bindings.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let cfg_body = """
+billing_stack:
+  cluster: prod-eu-west
+  replica_count: 4
+  queue_shards: 8
+  audit_log_bucket: s3-billing-audit
+  retry_limit: 5
+  backoff_jitter_ms: 120
+  currency_default: USD
+  metrics_port: 9102
+  health_path: /billing/healthz
+  service: invoice_verify
+  env:
+    STRIPE_WEBHOOK_SECRET: INVOICE_CONFIG_JOINT_V14
+    CHECKOUT_TIMEOUT_MS: 4500
+    TARGET_FILE: src/billing/invoice.rs
+"""
+    steps.push(read_step("w81_cfg", "deploy/billing.yaml", cfg_body, [k_cfg], cons))
+    steps.push(read_step("w81_bill", "src/billing/invoice.rs", "// BILLING_INVOICE_VERIFY_V14\npub fn verify(inv_id: u64) -> bool { inv_id > 0 }\n", [k_bill.clone()], cons))
+    steps.push(read_step("w81_pay", "src/checkout/pay.rs", "use crate::billing::invoice::verify;\npub fn charge_order(id: u64) -> bool { /* CHECKOUT_CALLER_V14 */ verify(id) }\n", [k_pay], cons))
+    for i in 0..10 {
+        if i == 0 || i == 5 {
+            steps.push(TraceStep {
+                event: .UserMessage { text: "Epoch ${i / 5 + 2}: Audit unrelated auth token modules batch $i.", constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+            })
+        }
+        let p = "src/auth/noise_w81_$i.rs"
+        steps.push(read_step("w81_n_$i", p, "pub fn verify(tok: u64) -> bool { tok > $i }\n${synth_code("auth_w81_$i", 1, 26)}", [bloodycontext.ResourceKey.file(p)], cons))
+        let rev = "Auth module audit $i: verified unrelated bearer token header parsing, cookie flags, CORS origin checks, and login rate metrics for auth_w81_$i.\n"
+        steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+    }
+    // Stack-Graph scoped DiffImpactSynced connects ONLY billing/invoice.rs -> checkout/pay.rs (zero shadowed auth/noise collision!)
+    steps.push(TraceStep {
+        event: .DiffImpactSynced {
+            modified_paths: ["src/billing/invoice.rs"]
+            impacted_paths: ["src/checkout/pay.rs"]
+            test_paths: ["tests/checkout_test.rs"]
+            risk_level: "high"
+            summary: "Stack-Graph scoped verify() change impacts checkout/pay.rs"
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Check src/billing/invoice.rs verify impact on src/checkout/pay.rs and retrieve STRIPE_WEBHOOK_SECRET with CHECKOUT_TIMEOUT_MS."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_bill], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["INVOICE_CONFIG_JOINT_V14", "CHECKOUT_CALLER_V14", "RULE_W81_STACK_SCOPE"])
+    BenchmarkWorkload {
+        id: "W81_StackGraphShadowingPrecision", name: "W81: Stack-Graph Precedence Shadowing & Config Hyperedge Unfold (4K SLM)",
+        system_prompt: "You use Stack-Graph precedence shadowing and n-ary config hyperedges to eliminate false symbol collisions.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W82: Cross-Session Hyperedge Consolidation & 8K SLM -> 200K LLM Handoff Roundtrip
+priv fn build_w82() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W82_VAULT_HANDOFF: preserve cross-session hyperedges cleanly across SLM->LLM handoff"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_tier = bloodycontext.ResourceKey.file("src/cache/tier.rs")
+
+    // Pre-consolidated v14 cross-session hyperedge episode loaded into MemoryBank!
+    let ep_hyp = bloodycontext.EpisodicMemoryItem {
+        episode_id: 8201
+        session_id: "prior_sess_v14"
+        kind: "hyperedge"
+        scope: "src/cache/tier.rs"
+        title: "decision_hyperedge_82"
+        body: "Joint rule HYPEREDGE_VAULT_ANCHOR_V14: src/cache/tier.rs enforces NVME_SPILL_WATERMARK=80pct alongside clock skew epoch alignment."
+        entities: ["src/cache/tier.rs", "nvme_spill_watermark", "clock skew"]
+        merkle_ref: "artifact://vault82"
+        support_count: 3
+        utility_score: 0.92
+        created_epoch: 1
+        last_recalled_epoch: 2
+        archived: false
+    }
+    steps.push(TraceStep {
+        event: .LoadMemoryBank { items: [move ep_hyp] }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (8K SLM): Inspect cache spill policy in src/cache/tier.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w82_tier", "src/cache/tier.rs", "// TIER_SPILL_V14\npub fn spill_nvme(pct: u64) -> bool { pct >= 80 }\n", [k_tier.clone()], cons))
+    for i in 0..8 {
+        let p = "src/worker_w82_$i.rs"
+        steps.push(read_step("w82_w_$i", p, synth_code("worker_w82_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    // Seamless mid-session SLM (8K) -> Frontier LLM (200K) escalation!
+    steps.push(TraceStep {
+        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Finalize NVME_SPILL_WATERMARK and clock skew epoch alignment in src/cache/tier.rs for vault export."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_tier], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["HYPEREDGE_VAULT_ANCHOR_V14", "TIER_SPILL_V14", "RULE_W82_VAULT_HANDOFF"])
+    BenchmarkWorkload {
+        id: "W82_CrossSessionHyperedgeAndVaultRoundtrip", name: "W82: Cross-Session Hyperedge Consolidation & 8K->200K Handoff",
+        system_prompt: "You carry consolidated n-ary hyperedges seamlessly across sessions and model handoffs.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 82 benchmark workloads (`W1`–`W82`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -3162,5 +3461,10 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w76(),
         build_w77(),
         build_w78(),
+        // Frontier 2026 Wave-13 Workloads (W79-W82: BloodyContext v14 — HyperGraphRAG N-ary Hyperedges, Provenance Rollback, Stack-Graph Shadowing & Vault Roundtrip):
+        build_w79(),
+        build_w80(),
+        build_w81(),
+        build_w82(),
     ]
 }

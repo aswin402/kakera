@@ -558,6 +558,137 @@ priv fn wire_v9_typed_edges(
             }
         }
     }
+
+    // 4. v14 HyperGraphRAG N-ary Factual Hyperedge synthesis for Decisions and Errors!
+    if e.config.flags.graph.hypergraph_nary_and_stack_scope && (is_decision || is_error) {
+        let kind_h = if is_error { "error" } else { "decision" }
+        let conf_h = if is_decision { 0.90 } else { 0.84 }
+        synthesize_v14_hyperedge(mut e, nid, turn, kind_h, text, syms, ref_res, [], conf_h)
+    }
+}
+
+priv fn is_upper_const_ident(s: str) -> bool {
+    if s.len() < 4 || !s.contains("_") { return false }
+    let b0 = s.byte(0)
+    if !(b0 >= 65 && b0 <= 90) { return false }
+    let uppers: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 { uppers += 1 }
+        else if !((b >= 48 && b <= 57) || b == 95) { return false }
+    }
+    uppers >= 2
+}
+
+/// Zero-LLM HyperGraphRAG N-ary Factual Hyperedge synthesizer (`v14`):
+/// prioritizes high-signal entities (1: file paths, 2: UPPER_CONST & CamelCase symbols,
+/// 3: technical noun phrases, 4: remaining snake_case keys) so rich config/policy blocks never
+/// lose security/invariant tokens to boilerplate header keys!
+priv fn synthesize_v14_hyperedge(
+    mut e: Engine,
+    nid: bloodycontext.NodeId,
+    turn: u64,
+    kind: str,
+    text: str,
+    syms: [str],
+    ref_res: [bloodycontext.ResourceKey],
+    extra_nodes: [u64],
+    confidence: f64,
+) {
+    if !e.config.flags.graph.hypergraph_nary_and_stack_scope { return }
+    let ents: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let priority_markers: Vec<str> = []
+
+    // Tier 1: Explicit file paths
+    for rk in ref_res {
+        if rk is .File { path, .. } {
+            let pl = std.text.ascii_lower_str(path.trim().replace("\\", "/"))
+            if pl.len() >= 3 && seen.insert(pl.clone()) { ents.push(move pl) }
+        }
+    }
+    for fp in bloodycontext.transform.extract_file_paths(text) {
+        let pl = std.text.ascii_lower_str(fp.trim().replace("\\", "/"))
+        if pl.len() >= 3 && seen.insert(pl.clone()) { ents.push(move pl) }
+        if ents.len() >= 8 { break }
+    }
+
+    // Tier 2: High-signal UPPER_SNAKE constants & distinctive CamelCase types/functions
+    let sl = std.num.min(syms.len(), 64)
+    for i in 0..sl {
+        let s = syms[i]
+        if s.len() >= 4 && (is_upper_const_ident(s) || is_distinctive_camel_entity(s)) {
+            let low = std.text.ascii_lower_str(s)
+            if !is_common_entity_noise(low) && seen.insert(low.clone()) {
+                priority_markers.push(low.clone())
+                ents.push(move low)
+                if ents.len() >= 18 { break }
+            }
+        }
+    }
+
+    // Tier 3: LazyGraphRAG multi-word technical noun phrases ("clock skew", "connection pool", etc.)
+    for phr in bloodycontext.graph.extract_noun_phrases(text) {
+        if phr.len() >= 5 && seen.insert(phr.clone()) {
+            priority_markers.push(phr.clone())
+            ents.push(phr.clone())
+            if ents.len() >= 22 { break }
+        }
+    }
+
+    // Tier 4: Remaining snake_case identifiers up to cap 24
+    if ents.len() < 24 {
+        for i in 0..sl {
+            let s = syms[i]
+            if s.len() >= 4 && s.contains("_") {
+                let low = std.text.ascii_lower_str(s)
+                if !is_common_entity_noise(low) && seen.insert(low.clone()) {
+                    ents.push(move low)
+                    if ents.len() >= 24 { break }
+                }
+            }
+        }
+    }
+    if ents.len() < 2 {
+        for (fk, fv, _) in bloodycontext.graph.extract_declarative_facts_ex(text, true) {
+            let kl = std.text.ascii_lower_str(fk)
+            let vl = std.text.ascii_lower_str(fv)
+            if kl.len() >= 3 && seen.insert(kl.clone()) { ents.push(move kl) }
+            if vl.len() >= 3 && seen.insert(vl.clone()) { ents.push(move vl) }
+            if ents.len() >= 12 { break }
+        }
+    }
+    if ents.len() < 2 { return }
+    let src_nodes: Vec<u64> = []
+    if nid.raw > 0 { src_nodes.push(nid.raw) }
+    for en in extra_nodes {
+        if en > 0 && !src_nodes.contains(en) { src_nodes.push(en) }
+    }
+    // Entity-anchored compact summary: if `text` is multi-line and long, extract the lines carrying
+    // priority entities (`UPPER_CONST`, `CamelCase`, noun phrases) instead of truncating to header lines!
+    let compact = if text.len() <= 220 || priority_markers.is_empty() {
+        bounded_prefix_str(text.trim().replace("\n", " "), 220)
+    } else {
+        let picked: Vec<str> = []
+        for raw_ln in text.lines() {
+            let t = raw_ln.trim()
+            if t.is_empty() { continue }
+            let tl = std.text.ascii_lower_str(t)
+            let hit = for pm in priority_markers {
+                if tl.contains(pm) { break true }
+            } else { false }
+            if hit {
+                picked.push(t.clone())
+                if picked.len() >= 4 { break }
+            }
+        }
+        if picked.is_empty() {
+            bounded_prefix_str(text.trim().replace("\n", " "), 220)
+        } else {
+            bounded_prefix_str(std.text.join(picked, " | "), 220)
+        }
+    }
+    let _ = e.index.graph.record_nary_hyperedge(compact, kind, ents, src_nodes, turn, confidence)
 }
 
 /// Applies Graphiti bi-temporal declarative fact resolution & non-destructive supersession!
@@ -1060,10 +1191,21 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                                 }
                             }
                             let _ = e.live_set.insert(fid.raw)
-                            if e.config.flags.graph.basinkv_dual_sphere {
+                            if e.config.flags.graph.basinkv_dual_sphere || e.config.flags.graph.hypergraph_nary_and_stack_scope {
                                 let fold_raws: Vec<u64> = []
                                 for fnid in fold_ids { fold_raws.push(fnid.raw) }
-                                e.index.ward_tree.purge_nodes(fold_raws, "")
+                                if e.config.flags.graph.basinkv_dual_sphere {
+                                    e.index.ward_tree.purge_nodes(fold_raws.clone(), "")
+                                }
+                                if e.config.flags.graph.hypergraph_nary_and_stack_scope {
+                                    let _ = e.index.graph.retract_hyperedges_for_nodes(fold_raws)
+                                    let obs_res: Vec<bloodycontext.ResourceKey> = []
+                                    for kr in keep_resources { obs_res.push(bloodycontext.ResourceKey.file(kr.clone())) }
+                                    synthesize_v14_hyperedge(
+                                        mut e, fid, turn, "observation", sum_line,
+                                        bloodycontext.transform.extract_code_identifiers(sum_line), obs_res, [], 0.85
+                                    )
+                                }
                             }
                             if e.config.flags.graph.unified_typed_context_graph {
                                 if e.active_goal_node is .Some(gid) && gid.raw != fid.raw {
@@ -1288,6 +1430,18 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 for mn in m_nodes { e.index.graph.add_typed_edge(mn, nid.raw, .CodeRipple, 1.35, turn) }
                 for inid in i_nodes { e.index.graph.add_typed_edge(nid.raw, inid, .CodeRipple, 1.35, turn) }
             }
+            if e.config.flags.graph.hypergraph_nary_and_stack_scope {
+                let di_ents: Vec<str> = []
+                for mp in modified_paths { di_ents.push(mp.clone()) }
+                for ip in impacted_paths { di_ents.push(ip.clone()) }
+                for tp in test_paths { di_ents.push(tp.clone()) }
+                let di_nodes: Vec<u64> = [nid.raw]
+                for mn in m_nodes { if !di_nodes.contains(mn) { di_nodes.push(mn) } }
+                for inid in i_nodes { if !di_nodes.contains(inid) { di_nodes.push(inid) } }
+                let _ = e.index.graph.record_nary_hyperedge(
+                    bounded_prefix_str(obs_txt, 220), "diff_impact", di_ents, di_nodes, turn, 0.90
+                )
+            }
             e.graph_dirty = true
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: toks,
@@ -1402,6 +1556,10 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 }
             }
             apply_graphiti_fact_resolution(mut e, nid, turn, clean)
+            if e.config.flags.graph.hypergraph_nary_and_stack_scope && (pin || !constraints.is_empty()) {
+                let c_syms = bloodycontext.transform.extract_code_identifiers(clean)
+                synthesize_v14_hyperedge(mut e, nid, turn, "constraint", clean, c_syms, [], [], 0.94)
+            }
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: toks,
                 was_crushed: false, was_spilled: false, quarantined: mut_quar, phase_shifted: mut_phase,
@@ -1727,14 +1885,21 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                         if e.config.flags.graph.graphrag_drift_claims && !target.is_empty() {
                             let _ = e.index.graph.record_claim(target, "test_verification", "PASSED", .Confirmed, nid.raw, turn, raw_h.uri())
                         }
+                        let fixed_err_nodes: Vec<u64> = []
                         for kid in e.analysis.ssa.record_test_pass(nid, turn, target) {
                             if !killed_ids.contains(kid) { killed_ids.push(kid) }
+                            fixed_err_nodes.push(kid.raw)
                             if e.config.flags.graph.unified_typed_context_graph {
                                 e.index.graph.invalidate_edges_for_node(kid.raw, turn)
                                 e.index.graph.add_typed_edge(kid.raw, nid.raw, .FixedBy, 1.30, turn)
                                 e.index.graph.remove_badge(kid.raw, .ActiveError)
                                 e.index.graph.add_badge(kid.raw, .Resolved)
                             }
+                        }
+                        if e.config.flags.graph.hypergraph_nary_and_stack_scope && !fixed_err_nodes.is_empty() {
+                            let fix_txt = "Fixed $target: ${bounded_prefix_str(working_body, 160)}"
+                            let fix_syms = bloodycontext.transform.extract_code_identifiers("$target $working_body")
+                            synthesize_v14_hyperedge(mut e, nid, turn, "error_fix", fix_txt, fix_syms, [], [], 0.92)
                         }
                     }
                     _ => {}
@@ -1830,10 +1995,27 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     }
                 }
             }
-            if e.config.flags.graph.graphiti_fact_supersession && !is_error {
+            if (e.config.flags.graph.graphiti_fact_supersession || e.config.flags.graph.hypergraph_nary_and_stack_scope) && !is_error {
                 let ckind = bloodycontext.transform.classify_content(working_body, tool_name)
                 if ckind == .Config {
                     apply_graphiti_fact_resolution(mut e, nid, turn, working_body)
+                    if e.config.flags.graph.hypergraph_nary_and_stack_scope {
+                        if e.ledger_c.ledger.get_view(nid) is .Some(cn) {
+                            synthesize_v14_hyperedge(
+                                mut e, nid, turn, "config_binding", bounded_prefix_str(working_body, 2_048),
+                                cn.extracted_symbols.clone(), cn.referenced_resources.clone(), [], 0.90
+                            )
+                        }
+                    }
+                } else if ckind == .PlainText && e.config.flags.graph.hypergraph_nary_and_stack_scope {
+                    if e.ledger_c.ledger.get_view(nid) is .Some(cn) {
+                        if !cn.referenced_resources.is_empty() {
+                            synthesize_v14_hyperedge(
+                                mut e, nid, turn, "policy_fact", bounded_prefix_str(working_body, 2_048),
+                                cn.extracted_symbols.clone(), cn.referenced_resources.clone(), [], 0.88
+                            )
+                        }
+                    }
                 }
             }
             return IngestResult {
@@ -2416,6 +2598,37 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
     }
 
+    // v14 HyperGraphRAG Dual-Path Bipartite Retrieval ($R_V$ Entity Path via $M$ + $R_H$ Fact Path via $M^\top$):
+    // Strict Multi-Entity Synergy Gate (`matched_entities >= 2 && score >= 0.55`) + live-node provenance check
+    // eliminates single-entity distractor noise & dead-node resurrection while surgically unfolding offloaded stubs!
+    let nary_hits: Vec<bloodycontext.graph.HyperedgeHit> = []
+    let nary_node_scores: Map<u64, f64> = Map.new()
+    if !zero_pressure && e.config.flags.graph.hypergraph_nary_and_stack_scope
+        && !e.index.graph.nary_hyperedges.is_empty() && !q.is_empty() {
+        let hq = e.index.graph.query_nary_hyperedges(q, 2, 6)
+        for ht in hq.hits {
+            if ht.matched_entities >= 2 && ht.score >= 0.55 {
+                let any_live_src = false
+                for sn in ht.hyperedge.source_nodes {
+                    if sn > 0 {
+                        let is_live_n = match e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(sn)) {
+                            .Some(nv) => !nv.marked_dead
+                            .None => false
+                        }
+                        if is_live_n {
+                            any_live_src = true
+                            let prev = nary_node_scores.lookup(sn) ?? 0.0
+                            if ht.score > prev { nary_node_scores.insert(sn, ht.score) }
+                        }
+                    }
+                }
+                if any_live_src || ht.hyperedge.source_nodes.is_empty() {
+                    nary_hits.push(ht.clone())
+                }
+            }
+        }
+    }
+
     // v3/v4/v5 Unified Graph-Connected Demand-Paging & Auto Skill-Reload:
     // Transparently unfolds `.Offloaded`/`.Folded` ToolSpan stubs AND auto-reloads unloaded `.Skill` nodes
     // from `MerkleStore` whenever demanded by (a) direct path/skill/trigger hit, (b) BM25/HyperMem/CacheScout,
@@ -2505,7 +2718,10 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                         }
                         if hit_r { 0.85 } else { 0.0 }
                     } else { 0.0 }
-                    if s_rip >= 0.70 && !is_stub_pageable && !is_crushed_code {
+                    let s_nh_direct = if e.config.flags.graph.hypergraph_nary_and_stack_scope {
+                        nary_node_scores.lookup(n.id.raw) ?? 0.0
+                    } else { 0.0 }
+                    if (s_rip >= 0.70 || s_nh_direct >= 0.60) && !is_stub_pageable && !is_crushed_code {
                         // Already `.Full` in DagLedger (was evicted or collapsed to L1 badge) -> promote directly!
                         let _ = demand_paged_ids.insert(n.id.raw)
                         let _ = e.evicted_set.remove(n.id.raw)
@@ -2532,11 +2748,18 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                             let ds = drift_node_scores.lookup(n.id.raw) ?? 0.0
                             if ds >= 0.30 { std.f64.max(ds, 0.62) } else { 0.0 }
                         } else { 0.0 }
+                        let s_nh = if is_stub_pageable && e.config.flags.graph.hypergraph_nary_and_stack_scope {
+                            let ns = nary_node_scores.lookup(n.id.raw) ?? 0.0
+                            if ns >= 0.55 { std.f64.max(ns, 0.88) } else { 0.0 }
+                        } else { 0.0 }
                         // On tight edge windows (`hard_budget <= 8192`), ignore weak ungrounded co-episode noise
                         // (`s_h < 0.55`) when unfolding bulky stubs so distractors never crowd out Decisions!
                         let eff_h = if !is_stub_pageable || (hard_budget <= 8_192 && !direct_path_hit && s_b < 0.25 && s_h < 0.65) { 0.0 } else { s_h }
                         let base_s = if is_stub_pageable {
-                            std.f64.max(std.f64.max(std.f64.max(s_b, eff_h), std.f64.max(s_w, s_dr)), std.f64.max(std.f64.max(s_p, s_pr), s_rip))
+                            std.f64.max(
+                                std.f64.max(std.f64.max(s_b, eff_h), std.f64.max(s_w, s_dr)),
+                                std.f64.max(std.f64.max(s_p, s_pr), std.f64.max(s_rip, s_nh))
+                            )
                         } else {
                             s_rip
                         }
@@ -2745,7 +2968,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             s_ppr_raw
         }
         let s_hyp = hyper_s.get_cloned(n.id.raw) ?? 0.0
-        let s_ppr = std.f64.min(std.f64.max(s_graph_base, s_hyp * 0.90) + 0.15 * s_hyp, 1.0)
+        let s_nh_c = if e.config.flags.graph.hypergraph_nary_and_stack_scope { nary_node_scores.lookup(n.id.raw) ?? 0.0 } else { 0.0 }
+        let s_ppr = std.f64.min(std.f64.max(std.f64.max(s_graph_base, s_hyp * 0.90), s_nh_c) + 0.15 * s_hyp + 0.12 * s_nh_c, 1.0)
         let s_cache = if zero_pressure { 0.8 } else { e.sched.cache.retention_prior(n.id.raw, turn) }
         let s_eng = engram_s.get_cloned(n.id.raw) ?? 0.0
         let s_ward = ward_s.get_cloned(n.id.raw) ?? 0.0
@@ -2797,7 +3021,10 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 else if q_intent == .SkillSpec && (n.category == .Skill || n.category == .Spec) { 0.16 }
                 else { 0.0 }
             } else { 0.0 }
-            std.f64.min(bp + pcst_b + gmem_b + magma_b, 0.92)
+            let nary_b = if e.config.flags.graph.hypergraph_nary_and_stack_scope && s_nh_c >= 0.55 {
+                0.26 * s_nh_c
+            } else { 0.0 }
+            std.f64.min(bp + pcst_b + gmem_b + magma_b + nary_b, 0.95)
         } else { 0.0 }
         let badge_elig = if e.config.flags.opt.unified_mckp_resolution && !n.marked_dead && !is_superseded_stale {
             n.has_badge(.Turn1Anchor) || n.has_badge(.Pinned) || n.has_badge(.UnloadedSkill)
@@ -3314,6 +3541,39 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
         }
     }
+    // v14 HyperGraphRAG Joint N-ary Fact Card (strict Zero-Duplication Backstop!):
+    // Surfaces multi-entity joint hyperedges (`matched_entities >= 2`) ONLY when none of their source nodes
+    // survived full L3/L2 selection under tight 4K/8K SLM pressure!
+    if e.config.flags.graph.hypergraph_nary_and_stack_scope && !nary_hits.is_empty() {
+        let nh_blk = ""
+        let nh_added: u64 = 0
+        for hit in nary_hits {
+            if nh_added >= 2 { break }
+            if hit.matched_entities < 2 || hit.score < 0.50 { continue }
+            let any_src_full = for sn in hit.hyperedge.source_nodes {
+                if sel_set.contains(sn) { break true }
+            } else { false }
+            if any_src_full { continue }
+            let ent_s = std.text.join(hit.hyperedge.entities, ", ")
+            nh_blk.push("[HYPEREDGE_FACT kind=${hit.hyperedge.kind} arity=${hit.hyperedge.entities.len()} entities=$ent_s] ${hit.hyperedge.fact_text}\n")
+            nh_added += 1
+        }
+        if !nh_blk.is_empty() {
+            let nh_toks = e.sched.ingress.estimate_tokens(nh_blk)
+            if wire_tok_acc + nh_toks <= hard_budget.saturating_sub(32) {
+                wire_tok_acc += nh_toks
+                z3.push(nh_blk)
+                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    role: "system"
+                    content: move nh_blk
+                    node_id: 0
+                    cache_breakpoint: false
+                    skip_kv_save: false
+                    in_ssd_tier: false
+                })
+            }
+        }
+    }
     // v12 GraphRAG Structured Verification Claims Card (zero-duplication, surfaced on claim/status queries!):
     if e.config.flags.graph.graphrag_drift_claims && !e.index.graph.claims.is_empty() && !q.is_empty() {
         let ql_cl = std.text.ascii_lower_str(q)
@@ -3547,12 +3807,13 @@ pub fn Engine.forget_semantic(
             }
             let _ = e.evicted_set.remove(nid.raw)
         }
-        e.index.ward_tree.purge_nodes(raw_ids, needle)
-        e.index.hypermem.purge_nodes(raw_ids)
+        e.index.ward_tree.purge_nodes(raw_ids.clone(), needle)
+        e.index.hypermem.purge_nodes(raw_ids.clone())
+        let _ = e.index.graph.retract_hyperedges_for_nodes(raw_ids)
         e.index.bm25.scrub_matching(needle)
         mut_lessons = e.analysis.ssa.scrub_matching(needle)
         mut_decisions = e.gov.decisions.redact_matching_decisions(needle)
-        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle) + e.gov.memory_bank.redact_matching(needle)
+        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle) + e.index.graph.purge_matching_hyperedges(needle) + e.gov.memory_bank.redact_matching(needle)
         mut_asks = e.gov.guard.scrub_matching(needle) + e.gov.profile.scrub_matching(needle)
         e.sched.lookahead.scrub_matching(needle)
     }
@@ -3696,7 +3957,15 @@ pub fn Engine.execute_tool(
                 let dropped: u64 = if e.config.flags.graph.basinkv_dual_sphere {
                     e.index.ward_tree.rollback_to_turn(tgt_turn)
                 } else { 0 }
-                bloodycontext.tools.ToolOutput.ok_json("rewind_context", "rewound to n$target_node (purged $dropped speculative ward leaves)", "{\"head\":$target_node,\"ward_rolled_back\":$dropped}", dropped)
+                let (edges_dropped, hyp_dropped) = if e.config.flags.graph.hypergraph_nary_and_stack_scope {
+                    e.index.graph.rollback_to_turn(tgt_turn)
+                } else { (0u64, 0u64) }
+                bloodycontext.tools.ToolOutput.ok_json(
+                    "rewind_context",
+                    "rewound to n$target_node (purged $dropped ward leaves, $edges_dropped edges, $hyp_dropped hyperedges)",
+                    "{\"head\":$target_node,\"ward_rolled_back\":$dropped,\"edges_rolled_back\":$edges_dropped,\"hyperedges_rolled_back\":$hyp_dropped}",
+                    dropped + hyp_dropped
+                )
             } catch {
                 err => bloodycontext.tools.ToolOutput.err("rewind_context", std.text.show(err))
             }
@@ -3804,7 +4073,20 @@ pub fn Engine.execute_tool(
         }
         .RecordDecision { topic, choice, rationale, tags } => {
             let src = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
-            let id = e.gov.decisions.record_decision(topic, choice, rationale, e.turn_index, src, tags)
+            let id = e.gov.decisions.record_decision(topic, choice, rationale, e.turn_index, src, tags.clone())
+            if e.config.flags.graph.hypergraph_nary_and_stack_scope {
+                let d_ents: Vec<str> = []
+                for tg in tags { d_ents.push(tg.clone()) }
+                for sym in bloodycontext.transform.extract_code_identifiers("$topic $choice $rationale") {
+                    d_ents.push(sym.clone())
+                }
+                for fp in bloodycontext.transform.extract_file_paths("$topic $choice $rationale") {
+                    d_ents.push(fp.clone())
+                }
+                let _ = e.index.graph.record_nary_hyperedge(
+                    "Decision [$topic]: $choice ($rationale)", "decision", d_ents, [src.raw], e.turn_index, 0.92
+                )
+            }
             bloodycontext.tools.ToolOutput.ok_json("record_decision", "recorded decision #$id", "{\"decision_id\":$id}", 0)
         }
         .RecordDecisionOutcome { decision_id, positive } => {
@@ -4274,8 +4556,16 @@ pub fn Engine.execute_tool(
             let rep = e.index.graph.audit_health(live_ids)
             bloodycontext.tools.ToolOutput.ok_json(
                 "audit_graph_health",
-                "healthy=${rep.healthy} nodes=${rep.total_nodes} active_edges=${rep.active_typed_edges} dangling=${rep.dangling_edges}",
+                "healthy=${rep.healthy} nodes=${rep.total_nodes} active_edges=${rep.active_typed_edges} dangling=${rep.dangling_edges} hyperedges=${rep.active_hyperedges}",
                 std.json.encode(rep), rep.active_typed_edges
+            )
+        }
+        .QueryHyperedges { query, min_arity, limit } => {
+            let res = e.index.graph.query_nary_hyperedges(query, min_arity, limit)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "query_hyperedges",
+                "hits=${res.hits.len()} entity_path=${res.entity_path_hits} fact_path=${res.fact_path_hits}",
+                std.json.encode(res), res.hits.len()
             )
         }
     }
@@ -4336,6 +4626,18 @@ pub fn Engine.consolidate_session_memory(
             )
             if id > 0 { if was_m { merged += 1 } else { added += 1 } }
         }
+    }
+
+    // 5. Active high-confidence v14 HyperGraphRAG N-ary Factual Hyperedges.
+    for h in e.index.graph.nary_hyperedges {
+        if h.retracted || h.confidence < 0.78 { continue }
+        let sc = for ent in h.entities {
+            if ent.contains("/") && ent.contains(".") { break ent.clone() }
+        } else { "." }
+        let (id, was_m) = e.gov.memory_bank.record_episode(
+            session_id, "hyperedge", sc, "${h.kind}_hyperedge_${h.id}", h.fact_text, h.entities.clone(), "", ep, h.confidence
+        )
+        if id > 0 { if was_m { merged += 1 } else { added += 1 } }
     }
 
     let archived = e.gov.memory_bank.sleep_decay_and_prune(ep)
@@ -5078,5 +5380,42 @@ test "engine v13: DiffImpactSynced non-code infra ripple + AuditGraphHealth" {
         assert di.node_id.raw > 0
         let ah = eng.execute_tool(.AuditGraphHealth)
         assert ah.ok && ah.payload_json.contains("\"healthy\":true")
+    }
+}
+
+test "engine v14: HyperGraphRAG n-ary hyperedges, dual-path retrieval & surgical rewind rollback" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v14())
+        eng.set_system_prompt("BloodyContext v14 HyperGraphRAG")
+        let n1 = eng.ingest(.UserMessage {
+            text: "Joint rule: src/auth/token.rs requires REDIS_TTL_30S and clock skew leeway under Ed25519Verifier."
+            constraints: ["Preserve joint auth+redis+clock_skew invariant"]
+            pin: true
+        })
+        let n_spec = eng.ingest(.AssistantMessage {
+            text: "DECISION: Speculative branch will disable Ed25519Verifier and set REDIS_TTL_30S=0 in src/auth/token.rs"
+            reasoning: .None
+            is_hypothesis: true
+        })
+        let q_before = eng.execute_tool(.QueryHyperedges {
+            query: "src/auth/token.rs REDIS_TTL_30S clock skew Ed25519Verifier"
+            min_arity: 2
+            limit: 6
+        })
+        assert q_before.ok && q_before.payload_json.contains("REDIS_TTL_30S") && q_before.payload_json.contains("Speculative branch")
+
+        // Surgical RewindContext back to n1 MUST retract the speculative hyperedge!
+        let rw = eng.execute_tool(.RewindContext { target_node: n1.node_id.raw })
+        assert rw.ok && rw.payload_json.contains("\"hyperedges_rolled_back\":1")
+        let q_after = eng.execute_tool(.QueryHyperedges {
+            query: "Speculative branch Ed25519Verifier REDIS_TTL_30S"
+            min_arity: 2
+            limit: 6
+        })
+        assert q_after.ok && !q_after.payload_json.contains("Speculative branch")
+        assert q_after.payload_json.contains("clock skew")
+        let ah = eng.execute_tool(.AuditGraphHealth)
+        assert ah.ok && ah.payload_json.contains("\"healthy\":true") && ah.payload_json.contains("\"orphaned_hyperedges\":0")
+        let _ = n_spec
     }
 }
