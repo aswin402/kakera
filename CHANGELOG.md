@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.0.9] - 2026-12-31
+
+Frontier Wave-9 release (**`BloodyContext v10`**, now `EngineConfig.default()`), introducing lifelong cross-session episodic memory with zero-LLM sleep consolidation, scoped sub-trajectory `Context-Folding`, zero-LLM software-engineering concept equivalence + `snake_case` sub-token indexing + Reciprocal Rank Fusion (`RRF`), workspace-wide static call/import ripple graphs (`edit2ripple`, `code2test`, `trace2code`), real external benchmark adapters (`LoCoMo` & `LongMemEval`), and multi-provider proxy support (OpenAI `/v1/responses` & Gemini `generateContent`) — verified across **66 workloads / 1,089 turns**, **32 ablation layers**, **62 MCP tools**, and **`38/38` `--release` tests (`0` lint warnings)**.
+
+### Added
+- **Cross-Session Episodic/Procedural `MemoryBank` & Zero-LLM Sleep Consolidation (`episodic_memory_bank`)** (`pkg/core/types.blood`, `pkg/core/governance.blood`, `pkg/core/engine.blood`, `pkg/store/persistent.blood`, `pkg/cli/main.blood`):
+  - Added `EpisodicMemoryItem`, `MemoryBank` (Jaccard/title deduplication, reinforcement, sleep decay/archiving, concept-expanded recall, GDPR `redact_matching`), `TurnEvent.LoadMemoryBank`, `Engine.consolidate_session_memory`, `memory_bank.json` persistence, and `bloodycontext consolidate --dir WAL_DIR [--bank FILE]`.
+  - Lifts cross-session recall on `W61` (`98.3% → 100.0%`) and `W66` (`99.0% → 100.0%`) with zero-duplication Zone-3 injection.
+- **First-Class Scoped Sub-Trajectory `Context-Folding` (`scoped_context_folding`)** (`pkg/core/types.blood`, `pkg/core/engine.blood`):
+  - Added `TurnEvent.BeginSubtask` & `TurnEvent.FinishSubtask`, `ContextCategory.Observation`, and `ContextBadge.SubtaskFrame` (inspired by *Context-Folding / FoldPO* & *Mastra Observational Memory*).
+  - Atomically folds messy subtask exploration scratchpads (`marked_dead = true`, lossless raw artifacts retained in `MerkleStore`) into one dense `[SUBTASK_OBSERVATION]` block + kept files while leaving the outer KV prefix byte-identical (`W62` `-28.1%` cost/tokens; `W66` `-30.0%` cost / `-32.0%` tokens).
+- **Zero-LLM SE Concept Equivalence Lattice, `snake_case` Sub-Token Indexing & Reciprocal Rank Fusion (`rrf_concept_fusion`)** (`pkg/core/lexical.blood`, `pkg/core/engine.blood`):
+  - Added `stem_info_term`, 12 high-precision SE domain concept clusters (`expand_se_concept_terms`), `O(1)` `snake_case` sub-token indexing in `CorpusBm25`, corpus-size-invariant zero-overlap paraphrase rescue (`hits >= 2` with ubiquity filtering), and zero-clone 6-channel `reciprocal_rank_fusion_6` (`W63` Recall `96.7% → 100.0%`, `+1.1` Goldi, lower cost).
+- **Confined Workspace-Wide Static Codebase Graph (`pkg/store/codegraph.blood`, `pkg/server/mcp.blood`)**:
+  - Added 3 symlink-safe **Agent Retrieval Bench (2026)** tools in `WorkspaceJail` + MCP (**62 MCP tools total**): `impact_ripple` (`edit2ripple`), `map_code_to_tests` (`code2test`), and `trace_to_code` (`trace2code`), plus `consolidate_memory`, `recall_memory_bank`, `begin_subtask`, and `finish_subtask`.
+- **Real External Benchmark Dataset Adapters & Multi-Provider Proxy Parity (`pkg/bench/eval_adapters.blood`, `pkg/server/proxy.blood`, `pkg/cli/main.blood`)**:
+  - Added native `LoCoMo` JSON & `LongMemEval` JSON/JSONL parsers wired into `bloodycontext eval --trace FILE --format auto|jsonl|locomo|longmemeval`.
+  - Extended `HttpProxy` with native **OpenAI `/v1/responses` (`input`)**, **Gemini `generateContent` (`contents[].parts[]`)**, `/bloodycontext/consolidate`, and `GOOGLE_GEMINI_BASE_URL` in `bloodycontext wrap`.
+- **66-Workload Arena (`W61`–`W66`), 32-Layer Ablations & Wave-9 Research Report** (`pkg/bench/workloads.blood`, `pkg/bench/runner.blood`, `research/09_frontier_v10_memory_folding_codegraph_2026.md`).
+
+### Benchmarks (`BloodyContext v10` vs `v9` / Baselines on 66 Workloads, 1,089 Turns, Native `--release`)
+- **Strict Pareto Winner Across All 20 Strategies:** **`93.1`** Goldi (**`92.5`** `Goldi$`), and the **ONLY strategy out of 20 achieving `100.0%` Recall, `100.0%` Inv%, lowest Cost (`$1.6356`), lowest MeanTok (`1,583`), lowest Rot (`0.02`), `0.0%` Fault%, and `0` Crashes** (`-56.5%` vs `HeadroomCrush`, `-62.3%` vs `KeepAll`, `-65.5%` vs `ObsMask`).
+- **Paired Exact McNemar (1,089 turns):** vs `B3:ObsMask(M=10)` → **`wins=122, losses=0, p=0.000000`**; vs `B6:HeadroomCrush` → **`wins=72, losses=0, p=0.000000`**.
+
+---
+
 ## [v0.0.8] - 2026-12-31
 
 Frontier Wave-8 release (**`BloodyContext v9`**, now `EngineConfig.default()`), upgrading the Unified ContextGraph with five 2025–2026 graph-retrieval and bi-temporal memory algorithms — **MAGMA** (ACL 2026 4-view query-intent routing), **PathRAG** (AAAI 2025/2026 excess-degree hub-dampened flow propagation), **G-Retriever** (NeurIPS 2024/2025 Node-Weighted Prize-Collecting Steiner Tree bridge preservation), **G-Memory** (Leiden hierarchical community synthesis), and **Graphiti** (non-destructive bi-temporal fact supersession & surgical clause redaction) — natively in pure `caps: []` Blood `0.0.24` (`35/35` release tests passing, `0` lint warnings, **55 MCP tools**, **60-workload / 1,010-turn** arena).

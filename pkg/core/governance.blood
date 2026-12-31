@@ -2034,4 +2034,247 @@ test "governance: DOX QWEN.md + quote-aware shell guard, 2D IFC + UTF-8 secret s
     dox2.mark_dox_updated("pkg/auth/AGENTS.md", 6)
     let dr2 = dox2.check_drift()
     assert dr2.dirty_scopes.is_empty() && dr2.unverified_checks.is_empty()
+
+    // 6. Cross-Session Episodic MemoryBank + Zero-LLM Sleep Consolidation & Paraphrase Recall (v10)
+    let mb = MemoryBank.new()
+    let (e1, m1) = mb.record_episode("s1", "fix_recipe", "src/auth.rs", "E0499_BORROW_ALIAS", "Split mutable borrow before calling verify_token on auth expiry", ["verify_token", "E0499_BORROW_ALIAS"], "artifact://abc", 1, 0.78)
+    assert e1 == 1 && !m1
+    let (e2, m2) = mb.record_episode("s2", "fix_recipe", "src/auth.rs", "E0499_BORROW_ALIAS", "Split mutable borrow before calling verify_token on auth expiry", ["verify_token"], "artifact://def", 2, 0.78)
+    assert e2 == 1 && m2
+    let (_, _) = mb.record_episode("s1", "gotcha", "src/ui.rs", "CSS_SHADOW", "Keep shadow blur under 4px", [], "", 1, 0.26)
+    let arch = mb.sleep_decay_and_prune(3)
+    assert arch == 1
+    let rec = mb.recall("login session ttl check", ["src/auth.rs"], 3, 4)
+    assert rec.len() == 1 && rec[0].episode_id == 1 && rec[0].support_count == 2
+}
+
+// ============================================================================
+// 8. Cross-Session Episodic & Procedural MemoryBank + Zero-LLM Sleep Consolidation (v10)
+//    Inspired by Letta Sleep-time Compute, ACE Evolving Playbooks & SWE-ContextBench
+// ============================================================================
+
+@derive(Show, std.Json)
+pub struct ConsolidationReport {
+    pub session_id: str
+    pub added: u64
+    pub merged: u64
+    pub archived_stale: u64
+    pub total_active: u64
+    pub consolidation_runs: u64
+}
+
+@derive(Show, std.Json)
+pub struct MemoryBank {
+    pub items: Vec<bloodycontext.EpisodicMemoryItem>
+    pub next_id: u64
+    pub consolidation_runs: u64
+}
+
+pub fn MemoryBank.new() -> MemoryBank {
+    MemoryBank { items: [], next_id: 1, consolidation_runs: 0 }
+}
+
+priv fn episode_token_set(text: str) -> Set<str> {
+    let s: Set<str> = Set.new()
+    for t in bloodycontext.info.tokenize_info_terms(text) {
+        if t.len() >= 3 { let _ = s.insert(t.clone()) }
+    }
+    s
+}
+
+priv fn token_set_jaccard(a: Set<str>, b: Set<str>) -> f64 {
+    if a.is_empty() && b.is_empty() { return 1.0 }
+    if a.is_empty() || b.is_empty() { return 0.0 }
+    let inter: u64 = 0
+    for k in a.items_view() {
+        if b.contains(k) { inter += 1 }
+    }
+    let uni = a.len() + b.len() - inter
+    if uni == 0 { 0.0 } else { inter.to_f64() / uni.to_f64() }
+}
+
+/// Inserts or merges a cross-session episodic/procedural memory item (deduplicating via normalized
+/// `(scope, kind, title)` or Jaccard >= 0.65 and promoting recurring patterns!).
+pub fn MemoryBank.record_episode(
+    mut mb: MemoryBank,
+    session_id: str,
+    kind: str,
+    scope: str,
+    title: str,
+    body: str,
+    entities: Vec<str>,
+    merkle_ref: str,
+    epoch: u64,
+    base_utility: f64,
+) -> (u64, bool) {
+    let norm_scope = normalize_scope_dir(scope)
+    let norm_kind = std.text.ascii_lower_str(kind.trim())
+    let norm_title = std.text.ascii_lower_str(title.trim())
+    let clean_body = body.trim()
+    if norm_title.is_empty() && clean_body.is_empty() { return (0, false) }
+    let new_toks = episode_token_set("$norm_title $clean_body")
+
+    for i in 0..mb.items.len() {
+        let cur = mb.items[i]
+        if cur.archived { continue }
+        if cur.kind == norm_kind && cur.scope == norm_scope {
+            let same_title = !norm_title.is_empty() && std.text.ascii_lower_str(cur.title.trim()) == norm_title
+            let jac = if same_title { 1.0 } else { token_set_jaccard(new_toks, episode_token_set("${cur.title} ${cur.body}")) }
+            if same_title || jac >= 0.65 {
+                mb.items[i].support_count += 1
+                mb.items[i].utility_score = std.f64.min(mb.items[i].utility_score + 0.14, 1.0)
+                mb.items[i].last_recalled_epoch = std.num.max(mb.items[i].last_recalled_epoch, epoch)
+                if clean_body.len() > mb.items[i].body.len() && clean_body.len() <= 320 {
+                    mb.items[i].body = clean_body.clone()
+                }
+                for ent in entities {
+                    if !ent.is_empty() && !mb.items[i].entities.contains(ent) && mb.items[i].entities.len() < 12 {
+                        mb.items[i].entities.push(ent.clone())
+                    }
+                }
+                if !merkle_ref.is_empty() && mb.items[i].merkle_ref.is_empty() {
+                    mb.items[i].merkle_ref = merkle_ref.clone()
+                }
+                return (mb.items[i].episode_id, true)
+            }
+        }
+    }
+
+    let id = mb.next_id
+    mb.next_id += 1
+    let cap_end = clean_body.floor_char_boundary(std.num.min(clean_body.len(), 320))
+    mb.items.push(bloodycontext.EpisodicMemoryItem {
+        episode_id: id
+        session_id: session_id.clone()
+        kind: move norm_kind
+        scope: move norm_scope
+        title: title.trim()
+        body: clean_body[0..cap_end].clone()
+        entities: entities.clone()
+        merkle_ref: merkle_ref.clone()
+        support_count: 1
+        utility_score: std.f64.clamp(base_utility, 0.20, 1.0)
+        created_epoch: epoch
+        last_recalled_epoch: epoch
+        archived: false
+    })
+    (id, false)
+}
+
+/// Hydrates externally persisted cross-session items into `MemoryBank` (merging duplicates cleanly).
+pub fn MemoryBank.load_items(mut mb: MemoryBank, incoming: [bloodycontext.EpisodicMemoryItem]) -> u64 {
+    let loaded: u64 = 0
+    for it in incoming {
+        if it.archived { continue }
+        let (eid, merged) = mb.record_episode(
+            it.session_id, it.kind, it.scope, it.title, it.body, it.entities, it.merkle_ref, it.created_epoch, it.utility_score
+        )
+        if eid > 0 {
+            if !merged && it.support_count > 1 {
+                for i in 0..mb.items.len() {
+                    if mb.items[i].episode_id == eid {
+                        mb.items[i].support_count = it.support_count
+                        mb.items[i].utility_score = std.f64.clamp(it.utility_score, 0.20, 1.0)
+                        break
+                    }
+                }
+            }
+            loaded += 1
+        }
+    }
+    loaded
+}
+
+/// Zero-LLM Sleep-Time Consolidation decay pass: attenuates un-recalled single-support memories
+/// and archives low-utility noise (`< 0.25`), keeping the cross-session bank compact and rot-free!
+pub fn MemoryBank.sleep_decay_and_prune(mut mb: MemoryBank, current_epoch: u64) -> u64 {
+    mb.consolidation_runs += 1
+    let archived_now: u64 = 0
+    for i in 0..mb.items.len() {
+        if mb.items[i].archived { continue }
+        let age = current_epoch.saturating_sub(mb.items[i].last_recalled_epoch)
+        if mb.items[i].support_count <= 1 && age >= 1 {
+            mb.items[i].utility_score *= 0.90
+            if mb.items[i].utility_score < 0.25 {
+                mb.items[i].archived = true
+                archived_now += 1
+            }
+        }
+    }
+    archived_now
+}
+
+/// Recalls top-K cross-session episodic memories matching `query` + `active_paths` (with SE concept expansion!).
+pub fn MemoryBank.recall(
+    mut mb: MemoryBank,
+    query: str,
+    active_paths: [str],
+    top_k: u64,
+    current_epoch: u64,
+) -> Vec<bloodycontext.EpisodicMemoryItem> {
+    if mb.items.is_empty() || top_k == 0 { return [] }
+    let q_toks = bloodycontext.info.tokenize_info_terms(query)
+    let con_terms = bloodycontext.info.expand_se_concept_terms(q_toks)
+    let norm_paths: Vec<str> = []
+    for p in active_paths { norm_paths.push(std.text.ascii_lower_str(p.replace("\\", "/"))) }
+
+    let scored: Vec<(u64, f64)> = []
+    for i in 0..mb.items.len() {
+        let it = mb.items[i]
+        if it.archived { continue }
+        let hay = std.text.ascii_lower_str("${it.scope} ${it.title} ${it.body} ${std.text.join(it.entities, " ")}")
+        let sc: f64 = 0.0
+        for qt in q_toks {
+            if qt.len() >= 3 && hay.contains(qt) { sc += 1.0 }
+        }
+        for (ct, cw) in con_terms {
+            if ct.len() >= 3 && hay.contains(ct) { sc += cw * 0.65 }
+        }
+        let sc_low = std.text.ascii_lower_str(it.scope)
+        if !sc_low.is_empty() && sc_low != "." {
+            for np in norm_paths {
+                if np.contains(sc_low) || sc_low.contains(np) { sc += 1.40; break }
+            }
+        }
+        if sc <= 0.40 { continue }
+        let sup_boost = 1.0 + 0.12 * std.f64.ln(1.0 + it.support_count.to_f64())
+        let total = sc * std.f64.max(it.utility_score, 0.25) * sup_boost
+        scored.push((i, total))
+    }
+    scored.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+    let lim = std.num.min(top_k, scored.len())
+    let out: Vec<bloodycontext.EpisodicMemoryItem> = []
+    for j in 0..lim {
+        let idx = scored[j].0
+        mb.items[idx].last_recalled_epoch = std.num.max(mb.items[idx].last_recalled_epoch, current_epoch)
+        out.push(mb.items[idx].clone())
+    }
+    out
+}
+
+pub fn MemoryBank.active_count(mb: MemoryBank) -> u64 {
+    let c: u64 = 0
+    for it in mb.items {
+        if !it.archived { c += 1 }
+    }
+    c
+}
+
+pub fn MemoryBank.redact_matching(mut mb: MemoryBank, needle_lower: str) -> u64 {
+    if needle_lower.is_empty() { return 0 }
+    let removed: u64 = 0
+    let kept: Vec<bloodycontext.EpisodicMemoryItem> = []
+    for it in move std.mem.take(mut mb.items) {
+        let hay = std.text.ascii_lower_str("${it.scope} ${it.title} ${it.body}")
+        if hay.contains(needle_lower) {
+            removed += 1
+        } else {
+            kept.push(move it)
+        }
+    }
+    mb.items = move kept
+    removed
 }

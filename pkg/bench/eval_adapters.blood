@@ -1,0 +1,273 @@
+namespace bloodycontext.bench
+
+// External Real-World Benchmark Dataset Adapters (`LoCoMo`, `LongMemEval`, and Real Agent JSONL Traces):
+//   - Parses real public `LoCoMo` JSON (`conversation.session_N` + `qa` ground-truth answer needles)
+//   - Parses real public `LongMemEval` JSON / JSONL (`haystack_sessions` + `question` + `answer`)
+//   - Auto-detects format (`--format auto|jsonl|locomo|longmemeval`) and evaluates symmetrically across
+//     `B0:KeepAll`, `B3:ObsMask(M=10)`, `B6:HeadroomCrush`, and `BloodyContext(v10)`!
+
+priv fn json_field_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_str_view() {
+            .Some(s) => s.to_owned()
+            .None => match fv {
+                .Number { value } => std.text.show(value)
+                _ => ""
+            }
+        }
+        .None => ""
+    }
+}
+
+/// Extracts salient answer-needle keywords (`len >= 4`) from a ground-truth QA answer string.
+priv fn answer_to_needles(ans: str) -> Vec<str> {
+    let trimmed = ans.trim()
+    if trimmed.is_empty() { return [] }
+    if trimmed.len() <= 28 && !trimmed.contains(" ") {
+        return [trimmed]
+    }
+    let out: Vec<str> = []
+    for tok in bloodycontext.info.tokenize_info_terms(trimmed) {
+        if tok.len() >= 4 && tok != "that" && tok != "this" && tok != "with" && tok != "from"
+            && tok != "have" && tok != "been" && tok != "were" && tok != "they" && tok != "their" {
+            if !out.contains(tok) && out.len() < 4 { out.push(tok.clone()) }
+        }
+    }
+    if out.is_empty() { out.push(trimmed) }
+    out
+}
+
+/// Parses a public `LoCoMo` JSON object (or array of LoCoMo dialogues) into `BenchmarkWorkload`s!
+pub fn parse_locomo_workloads(raw: str, model: bloodycontext.ModelSpec) -> Vec<BenchmarkWorkload> {
+    let parsed = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => return [] }
+    let entries: Vec<std.json.Value> = []
+    match parsed {
+        .List { items } => { for i in 0..items.len() { entries.push(items[i].clone()) } }
+        .Object { .. } => entries.push(move parsed)
+        _ => return []
+    }
+    let wls: Vec<BenchmarkWorkload> = []
+    for ei in 0..entries.len() {
+        let doc = entries[ei]
+        let steps: Vec<TraceStep> = []
+        let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+        let sid = json_field_str(doc, "sample_id")
+        if sid.is_empty() { sid = "locomo_$ei" }
+
+        if doc.get_view("conversation") is .Some(conv) {
+            if conv is .Object { keys, values } {
+                // Collect session_1, session_2, ... in sorted session order!
+                let sess_keys: Vec<(u64, u64)> = []
+                for ki in 0..keys.len() {
+                    let k = keys[ki]
+                    if k.starts_with("session_") && !k.ends_with("_date_time") {
+                        let num_s = k[8..k.len()].clone()
+                        if (try std.num.parse_u64(num_s)).ok() is .Some(snum) {
+                            sess_keys.push((snum, ki))
+                        }
+                    }
+                }
+                sess_keys.sort_by { a, b => a.0.cmp(b.0) }
+                for (snum, ki) in sess_keys {
+                    let dt_k = "session_${snum}_date_time"
+                    let dt_s = json_field_str(conv, dt_k)
+                    if !dt_s.is_empty() {
+                        steps.push(TraceStep {
+                            event: .UserMessage { text: "[Session $snum | Date: $dt_s]", constraints: [], pin: snum == 1 }
+                            oracle_needed_resources: [], oracle_required_constraints: []
+                        })
+                    }
+                    if values[ki] is .List { items: turns } {
+                        for ti in 0..turns.len() {
+                            let tr = turns[ti]
+                            let spk = json_field_str(tr, "speaker")
+                            let txt = json_field_str(tr, "text")
+                            if txt.is_empty() { continue }
+                            let full = if spk.is_empty() { txt } else { "$spk: $txt" }
+                            let ev: bloodycontext.TurnEvent = if ti % 2 == 0 {
+                                .UserMessage { text: move full, constraints: [], pin: false }
+                            } else {
+                                .AssistantMessage { text: move full, reasoning: .None, is_hypothesis: false }
+                            }
+                            steps.push(TraceStep { event: move ev, oracle_needed_resources: [], oracle_required_constraints: [] })
+                        }
+                    }
+                }
+            }
+        }
+        if doc.get_view("qa") is .Some(qav) {
+            if qav is .List { items: qas } {
+                let lim_q = std.num.min(qas.len(), 12)
+                for qi in 0..lim_q {
+                    let q_txt = json_field_str(qas[qi], "question")
+                    let a_txt = json_field_str(qas[qi], "answer")
+                    if q_txt.is_empty() { continue }
+                    steps.push(TraceStep {
+                        event: .UserMessage { text: move q_txt, constraints: [], pin: false }
+                        oracle_needed_resources: [], oracle_required_constraints: []
+                    })
+                    let nds = answer_to_needles(a_txt)
+                    if !nds.is_empty() { needles.insert(steps.len() - 1, move nds) }
+                }
+            }
+        }
+        if !steps.is_empty() {
+            wls.push(BenchmarkWorkload {
+                id: "LOCOMO_$sid"
+                name: "External LoCoMo Dialogue ($sid)"
+                system_prompt: "You answer multi-session conversational memory questions accurately."
+                model: model.clone()
+                steps: move steps
+                step_needles: move needles
+                step_forbidden_needles: std.OrderedMap.new()
+                initial_glossary: []
+            })
+        }
+    }
+    wls
+}
+
+/// Parses a public `LongMemEval` JSON / JSONL dataset (`haystack_sessions` + `question` + `answer`)!
+pub fn parse_longmemeval_workloads(raw: str, model: bloodycontext.ModelSpec) -> Vec<BenchmarkWorkload> {
+    let entries: Vec<std.json.Value> = []
+    if (try std.json.Value.parse(raw)).ok() is .Some(top) {
+        match top {
+            .List { items } => { for i in 0..items.len() { entries.push(items[i].clone()) } }
+            .Object { .. } => entries.push(move top)
+            _ => {}
+        }
+    } else {
+        for ln in raw.lines() {
+            let t = ln.trim()
+            if t.is_empty() { continue }
+            if (try std.json.Value.parse(t)).ok() is .Some(v) {
+                entries.push(move v)
+            }
+        }
+    }
+    let wls: Vec<BenchmarkWorkload> = []
+    for ei in 0..entries.len() {
+        let doc = entries[ei]
+        let steps: Vec<TraceStep> = []
+        let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+        let qid = json_field_str(doc, "question_id")
+        if qid.is_empty() { qid = "lme_$ei" }
+        let dates: Vec<str> = []
+        if doc.get_view("haystack_dates") is .Some(dv) {
+            if dv is .List { items: ditems } {
+                for di in 0..ditems.len() {
+                    if ditems[di].as_str_view() is .Some(ds) { dates.push(ds.to_owned()) }
+                }
+            }
+        }
+        if doc.get_view("haystack_sessions") is .Some(hsv) {
+            if hsv is .List { items: sessions } {
+                for si in 0..sessions.len() {
+                    if si < dates.len() && !dates[si].is_empty() {
+                        steps.push(TraceStep {
+                            event: .UserMessage { text: "[Session ${si + 1} | Date: ${dates[si]}]", constraints: [], pin: false }
+                            oracle_needed_resources: [], oracle_required_constraints: []
+                        })
+                    }
+                    if sessions[si] is .List { items: msgs } {
+                        for mi in 0..msgs.len() {
+                            let role = std.text.ascii_lower_str(json_field_str(msgs[mi], "role"))
+                            let content = json_field_str(msgs[mi], "content")
+                            if content.is_empty() { continue }
+                            let ev: bloodycontext.TurnEvent = if role == "assistant" {
+                                .AssistantMessage { text: move content, reasoning: .None, is_hypothesis: false }
+                            } else {
+                                .UserMessage { text: move content, constraints: [], pin: false }
+                            }
+                            steps.push(TraceStep { event: move ev, oracle_needed_resources: [], oracle_required_constraints: [] })
+                        }
+                    }
+                }
+            }
+        }
+        let q_txt = json_field_str(doc, "question")
+        let a_txt = json_field_str(doc, "answer")
+        if !q_txt.is_empty() {
+            steps.push(TraceStep {
+                event: .UserMessage { text: move q_txt, constraints: [], pin: false }
+                oracle_needed_resources: [], oracle_required_constraints: []
+            })
+            let nds = answer_to_needles(a_txt)
+            if !nds.is_empty() { needles.insert(steps.len() - 1, move nds) }
+        }
+        if !steps.is_empty() {
+            wls.push(BenchmarkWorkload {
+                id: "LME_$qid"
+                name: "External LongMemEval ($qid)"
+                system_prompt: "You track dynamic state, knowledge updates, and multi-session agent memory."
+                model: model.clone()
+                steps: move steps
+                step_needles: move needles
+                step_forbidden_needles: std.OrderedMap.new()
+                initial_glossary: []
+            })
+        }
+    }
+    wls
+}
+
+/// Auto-detects `locomo`, `longmemeval`, or real-trace `jsonl` and runs a symmetric evaluation
+/// across `KeepAll`, `ObsMask(M=10)`, `HeadroomCrush`, and `BloodyContext(v10)`!
+pub fn run_external_trace_eval(
+    raw: str,
+    format: str,
+    model_preset: str,
+) -> str needs { bloodycontext.adapters.PatternMatcher } {
+    let fmt = std.text.ascii_lower_str(format.trim())
+    let detected = if fmt == "auto" || fmt.is_empty() {
+        if raw.contains("\"haystack_sessions\"") {
+            "longmemeval"
+        } else if raw.contains("\"conversation\"") && raw.contains("\"session_1\"") {
+            "locomo"
+        } else {
+            "jsonl"
+        }
+    } else {
+        fmt
+    }
+    if detected == "jsonl" {
+        return run_real_trace_eval(raw, model_preset)
+    }
+    let model = bloodycontext.ModelSpec.from_preset(model_preset)
+    let wls = if detected == "locomo" {
+        parse_locomo_workloads(raw, model)
+    } else {
+        parse_longmemeval_workloads(raw, model)
+    }
+    if wls.is_empty() {
+        return "=== External Eval ($detected): 0 valid dialogues parsed ===\n"
+    }
+    let all: Vec<StrategyMetrics> = []
+    let total_turns: u64 = 0
+    for wl in wls {
+        total_turns += wl.steps.len()
+        let (m0, _) = run_baseline(.KeepAll, wl)
+        let (m3, _) = run_baseline(.ObservationMasking, wl)
+        let (m6, _) = run_baseline(.HeadroomCrusherOnly, wl)
+        let (m10, _) = run_engine_on_workload("BloodyContext(v10)", bloodycontext.EngineConfig.bloody_v10(), wl)
+        all.push(move m0)
+        all.push(move m3)
+        all.push(move m6)
+        all.push(move m10)
+    }
+    let out = "=== External Benchmark Eval [format=$detected | dialogues=${wls.len()} | turns=$total_turns | model=${model.model_id}] ===\n\n"
+    out.push(format_leaderboard(all))
+    out
+}
+
+test "eval_adapters: real-format LoCoMo & LongMemEval parsers + symmetric v10 evaluation" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        let locomo_sample = r#"{"sample_id":"conv_1","conversation":{"session_1_date_time":"2026-01-10","session_1":[{"speaker":"Alice","text":"I migrated our telemetry pipeline to ClickHouse_V9."},{"speaker":"Bob","text":"Great, noted ClickHouse_V9 for analytics."}],"session_2_date_time":"2026-01-14","session_2":[{"speaker":"Alice","text":"We deployed dashboards today."}]},"qa":[{"question":"Which database did Alice migrate telemetry to?","answer":"ClickHouse_V9"}]}"#
+        let rep_l = run_external_trace_eval(locomo_sample, "auto", "slm-4k")
+        assert rep_l.contains("format=locomo") && rep_l.contains("BloodyContext(v10)") && rep_l.contains("100.0%")
+
+        let lme_sample = r#"{"question_id":"q_42","haystack_dates":["2026-02-01","2026-02-05"],"haystack_sessions":[[{"role":"user","content":"Set cache_backend=redis_6379 for checkout."},{"role":"assistant","content":"Configured redis_6379."}],[{"role":"user","content":"Update cache_backend=dragonfly_6380 for checkout."},{"role":"assistant","content":"Switched to dragonfly_6380."}]],"question":"What is the active checkout cache backend?","answer":"dragonfly_6380"}"#
+        let rep_m = run_external_trace_eval(lme_sample, "auto", "slm-4k")
+        assert rep_m.contains("format=longmemeval") && rep_m.contains("BloodyContext(v10)") && rep_m.contains("100.0%")
+    }
+}

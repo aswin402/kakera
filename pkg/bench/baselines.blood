@@ -188,6 +188,29 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 })
                 next_id += 1
             }
+            .BeginSubtask { subtask_id, goal } => {
+                let txt = "[SUBTASK_BEGIN $subtask_id] $goal"
+                items.push(BaselineItem {
+                    id: next_id, is_tool: false, masked: false,
+                    tokens: est_b_tokens(txt),
+                    content_hash: bloodycontext.ledger.hash_str(txt).hex,
+                    rendered_text: move txt,
+                    resources: [], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
+                })
+                next_id += 1
+            }
+            .FinishSubtask { subtask_id, outcome, .. } => {
+                let txt = "[SUBTASK_OBSERVATION $subtask_id] $outcome"
+                items.push(BaselineItem {
+                    id: next_id, is_tool: false, masked: false,
+                    tokens: est_b_tokens(txt),
+                    content_hash: bloodycontext.ledger.hash_str(txt).hex,
+                    rendered_text: move txt,
+                    resources: [], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
+                })
+                next_id += 1
+            }
+            .LoadMemoryBank { .. } => {}
             .ToolExecution { tool_name, args_json, raw_output, effects, .. } => {
                 if raw_output.is_empty() && (kind == .KeepAll || kind == .Fixed80Compaction) {
                     crashes += 1

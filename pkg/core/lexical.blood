@@ -35,9 +35,152 @@ pub struct TermTf {
     pub tf: u32
 }
 
+/// Lightweight deterministic English/code morphological stemmer (zero external deps, O(len)).
+pub fn stem_info_term(term: str) -> str {
+    let t = std.text.ascii_lower_str(term.trim())
+    let n = t.len()
+    if n < 5 { return t }
+    if t.ends_with("ations") && n >= 9 { return t[0..(n - 5)].clone() }
+    if t.ends_with("ation") && n >= 8 { return t[0..(n - 4)].clone() }
+    if t.ends_with("izing") && n >= 8 { return t[0..(n - 3)].clone() }
+    if t.ends_with("ating") && n >= 8 { return t[0..(n - 3)].clone() }
+    if t.ends_with("ments") && n >= 8 { return t[0..(n - 5)].clone() }
+    if t.ends_with("ment") && n >= 7 { return t[0..(n - 4)].clone() }
+    if t.ends_with("ities") && n >= 8 { return t[0..(n - 5)].clone() }
+    if t.ends_with("ing") && n >= 6 { return t[0..(n - 3)].clone() }
+    if t.ends_with("ies") && n >= 6 { return "${t[0..(n - 3)]}y" }
+    if t.ends_with("ied") && n >= 6 { return "${t[0..(n - 3)]}y" }
+    if t.ends_with("ers") && n >= 6 { return t[0..(n - 3)].clone() }
+    if t.ends_with("ed") && n >= 5 { return t[0..(n - 2)].clone() }
+    if t.ends_with("es") && n >= 5 { return t[0..(n - 2)].clone() }
+    if t.ends_with("s") && !t.ends_with("ss") && n >= 5 { return t[0..(n - 1)].clone() }
+    t
+}
+
+/// Zero-LLM Software-Engineering Concept Equivalence Lattice (high-precision domain clusters bridging
+/// paraphrased technical vocabulary like `"login session TTL"` <-> `"authentication tokens expire"`
+/// and `"db sql socket"` <-> `"postgresql connection pool"` with O(1) lookup and zero neural latency!).
+pub fn expand_se_concept_terms(raw_terms: [str]) -> Vec<(str, f64)> {
+    let groups: [[str]] = [
+        ["auth", "authentication", "authenticate", "login", "signin", "session", "token", "tokens", "jwt", "oauth", "paseto", "credential", "credentials", "bearer"],
+        ["ttl", "expire", "expires", "expiry", "expiration", "timeout", "timeouts", "deadline", "lifetime", "duration"],
+        ["db", "database", "postgres", "postgresql", "sql", "sqlite", "migration", "schema", "wal", "ledger"],
+        ["oom", "heap", "leak", "alloc", "allocation", "ram"],
+        ["latency", "p95", "p99", "bottleneck", "throughput", "benchmark"],
+        ["deadlock", "race", "mutex", "lock", "locking"],
+        ["encrypt", "encryption", "cipher", "aead", "gcm", "aes", "ed25519", "signature", "signing", "crypto", "cryptographic"],
+        ["secret", "secrets", "apikey", "password", "redact", "sanitize", "injection", "symlink", "traversal"],
+        ["socket", "pool", "connection", "connections", "tcp", "http", "tls", "proxy", "sse"],
+        ["k8s", "kubernetes", "docker", "container", "pod", "helm", "rollback", "canary"],
+        ["billing", "charge", "payment", "invoice", "settlement", "idempotency", "nonce", "refund"],
+        ["retry", "retries", "backoff", "jitter", "circuit", "breaker", "throttle", "ratelimit"],
+    ]
+    let out: Vec<(str, f64)> = []
+    let seen: Set<str> = Set.new()
+    for t in raw_terms {
+        let low = std.text.ascii_lower_str(t)
+        let _ = seen.insert(low.clone())
+    }
+    for t in raw_terms {
+        let low = std.text.ascii_lower_str(t)
+        let st = stem_info_term(low)
+        for grp in groups {
+            let matched = for w in grp {
+                if w == low || (st.len() >= 4 && stem_info_term(w) == st) { break true }
+            } else { false }
+            if matched {
+                for w in grp {
+                    if seen.insert(w.clone()) {
+                        out.push((w.clone(), 0.56))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Zero-clone 6-channel RRF helper (borrows all 6 `OrderedMap`s in place without moving or cloning!).
+pub fn reciprocal_rank_fusion_6(
+    c0: std.OrderedMap<u64, f64>,
+    c1: std.OrderedMap<u64, f64>,
+    c2: std.OrderedMap<u64, f64>,
+    c3: std.OrderedMap<u64, f64>,
+    c4: std.OrderedMap<u64, f64>,
+    c5: std.OrderedMap<u64, f64>,
+    rrf_k: f64,
+) -> std.OrderedMap<u64, f64> {
+    let k = std.f64.max(rrf_k, 1.0)
+    let fused: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    add_rrf_channel(mut fused, c0, k)
+    add_rrf_channel(mut fused, c1, k)
+    add_rrf_channel(mut fused, c2, k)
+    add_rrf_channel(mut fused, c3, k)
+    add_rrf_channel(mut fused, c4, k)
+    add_rrf_channel(mut fused, c5, k)
+    let max_v: f64 = 0.0
+    for id in fused.keys() {
+        let v = fused.get_cloned(id) ?? 0.0
+        if v > max_v { max_v = v }
+    }
+    if max_v > 1e-12 {
+        for id in fused.keys() {
+            if fused.get_cloned(id) is .Some(v) {
+                fused.insert(id, std.f64.clamp(v / max_v, 0.0, 1.0))
+            }
+        }
+    }
+    fused
+}
+
+priv fn add_rrf_channel(mut fused: std.OrderedMap<u64, f64>, ch: std.OrderedMap<u64, f64>, k: f64) {
+    if ch.is_empty() { return }
+    let ranked: Vec<(u64, f64)> = []
+    for id in ch.keys() {
+        let sc = ch.get_cloned(id) ?? 0.0
+        if sc > 1e-6 { ranked.push((id, sc)) }
+    }
+    if ranked.is_empty() { return }
+    ranked.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        if c != .Equal { c } else { a.0.cmp(b.0) }
+    }
+    let lim = std.num.min(ranked.len(), 24)
+    for r in 0..lim {
+        let id = ranked[r].0
+        let contrib = 1.0 / (k + (r + 1).to_f64())
+        fused.insert(id, (fused.get_cloned(id) ?? 0.0) + contrib)
+    }
+}
+
+/// Scale-Invariant Reciprocal Rank Fusion (`RRF`, Cormack et al.): merges arbitrary heterogeneous
+/// retrieval channels (`BM25+Concept`, `MAGMA PPR`, `PathRAG`, `HyperMem`, `Engram`, `WardTree`)
+/// without score-scale distortion, returning normalized `[0, 1]` consensus scores!
+pub fn reciprocal_rank_fusion(channels: [std.OrderedMap<u64, f64>], rrf_k: f64) -> std.OrderedMap<u64, f64> {
+    let k = std.f64.max(rrf_k, 1.0)
+    let fused: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    for ch in channels {
+        add_rrf_channel(mut fused, ch, k)
+    }
+    let max_v: f64 = 0.0
+    for id in fused.keys() {
+        let v = fused.get_cloned(id) ?? 0.0
+        if v > max_v { max_v = v }
+    }
+    if max_v > 1e-12 {
+        for id in fused.keys() {
+            if fused.get_cloned(id) is .Some(v) {
+                fused.insert(id, std.f64.clamp(v / max_v, 0.0, 1.0))
+            }
+        }
+    }
+    fused
+}
+
 /// Compact L1 `u32`-indexed corpus BM25 scorer with exact DF maintenance on document removal.
 pub struct CorpusBm25 {
     priv term_to_id: Map<str, u32>
+    priv stem_to_tids: Map<str, Vec<u32>>
     priv df: Vec<u32>
     priv doc_terms: std.OrderedMap<u64, Vec<TermTf>>
     priv doc_len: Map<u64, u32>
@@ -50,6 +193,7 @@ pub struct CorpusBm25 {
 pub fn CorpusBm25.new() -> CorpusBm25 {
     CorpusBm25 {
         term_to_id: Map.new()
+        stem_to_tids: Map.new()
         df: []
         doc_terms: std.OrderedMap.new()
         doc_len: Map.new()
@@ -60,6 +204,13 @@ pub fn CorpusBm25.new() -> CorpusBm25 {
     }
 }
 
+priv fn add_stem_mapping(mut idx: CorpusBm25, key: str, tid: u32) {
+    if key.len() < 3 { return }
+    let svec = idx.stem_to_tids.remove(key) ?? []
+    if !svec.contains(tid) { svec.push(tid) }
+    idx.stem_to_tids.insert(key.clone(), move svec)
+}
+
 priv fn intern_term_u32(mut idx: CorpusBm25, term: str) -> u32 {
     match idx.term_to_id.lookup(term) {
         .Some(tid) => tid
@@ -67,6 +218,19 @@ priv fn intern_term_u32(mut idx: CorpusBm25, term: str) -> u32 {
             let tid = idx.df.len().to_u32()
             idx.df.push(0)
             idx.term_to_id.insert(term.clone(), tid)
+            let st = stem_info_term(term)
+            add_stem_mapping(mut idx, st, tid)
+            // Split snake_case identifiers (`enforce_authentication_token_expiration`) so natural-language
+            // queries and SE concept equivalences match code function/type names in O(1)!
+            if term.contains("_") {
+                for part in term.split("_") {
+                    if part.len() >= 3 {
+                        add_stem_mapping(mut idx, part, tid)
+                        let pst = stem_info_term(part)
+                        if pst != part { add_stem_mapping(mut idx, pst, tid) }
+                    }
+                }
+            }
             tid
         }
     }
@@ -185,6 +349,99 @@ pub fn CorpusBm25.score_all(
         for did in out.keys() {
             if out.get_cloned(did) is .Some(v) {
                 out.insert(did, std.f64.clamp(v / max_s, 0.0, 1.0))
+            }
+        }
+    }
+    out
+}
+
+/// Scores all indexed documents with Glossary + Zero-LLM SE Concept Equivalence & Morphological Stemming (`v10`).
+pub fn CorpusBm25.score_all_with_concepts(
+    idx: CorpusBm25,
+    query_text: str,
+    glossary: bloodycontext.compiler.GlossaryGraph,
+) -> std.OrderedMap<u64, f64> {
+    let raw_terms = tokenize_info_terms(query_text)
+    if raw_terms.is_empty() { return std.OrderedMap.new() }
+    let direct_weighted: Vec<(str, f64)> = []
+    let seen: Set<str> = Set.new()
+    for t in raw_terms {
+        if seen.insert(t.clone()) {
+            direct_weighted.push((t.clone(), 1.0))
+        }
+    }
+    let expanded = glossary.expand_query_terms(raw_terms, 4)
+    let concept_terms = expand_se_concept_terms(raw_terms)
+
+    // Pre-resolve high-specificity SE domain concept term IDs (including snake_case sub-parts) in O(1),
+    // skipping ubiquitous corpus terms (`df * 3 > total_docs` when `total_docs >= 6`) to guarantee zero hub noise!
+    let stem_tids: Vec<(u32, f64)> = []
+    let seen_tid: Set<u32> = Set.new()
+    for (ct, cw) in concept_terms {
+        if idx.term_to_id.lookup(ct) is .Some(tid) {
+            let ti = tid.to_u64()
+            let ub = idx.total_docs >= 6 && ti < idx.df.len() && idx.df[ti].to_u64() * 3 > idx.total_docs
+            if !ub && seen_tid.insert(tid) { stem_tids.push((tid, cw)) }
+        }
+        let st = stem_info_term(ct)
+        if idx.stem_to_tids.get_view(st) is .Some(tids) {
+            for tid in tids {
+                let ti = tid.to_u64()
+                let ub = idx.total_docs >= 6 && ti < idx.df.len() && idx.df[ti].to_u64() * 3 > idx.total_docs
+                if !ub && seen_tid.insert(tid) { stem_tids.push((tid, cw * 0.85)) }
+            }
+        }
+    }
+
+    let avgdl = std.f64.max(idx.total_len.to_f64() / std.num.max(idx.total_docs, 1).to_f64(), 1.0)
+    let dir_map: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    let con_map: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    let max_dir: f64 = 0.0
+    let max_con: f64 = 0.0
+    for did in idx.doc_terms.keys() {
+        let s_direct = idx.score_doc_weighted(did, direct_weighted)
+        let s_exp = idx.score_doc_weighted(did, expanded)
+        let sd = std.f64.max(s_direct, 0.92 * s_exp)
+        if sd > 0.0 {
+            if sd > max_dir { max_dir = sd }
+            dir_map.insert(did, sd)
+        } else if !stem_tids.is_empty() {
+            // Zero-overlap vocabulary-mismatch rescue: require >= 2 distinct rare concept matches
+            // so stray single-word overlaps never trigger false-positive stub unfolds!
+            if idx.doc_terms.get_view(did) is .Some(entries) {
+                let dlen = (idx.doc_len.lookup(did) ?? 1).to_f64()
+                let norm = idx.k1 * (1.0 - idx.b + idx.b * (dlen / avgdl))
+                let s_con: f64 = 0.0
+                let hits: u64 = 0
+                for (tid, w) in stem_tids {
+                    let tf = lookup_tf_sorted(entries.view_of(), tid).to_f64()
+                    if tf > 0.0 {
+                        hits += 1
+                        let idf = idx.idf(tid)
+                        s_con += w * idf * (tf * (idx.k1 + 1.0)) / (tf + norm)
+                    }
+                }
+                if hits >= 2 && s_con > 0.0 {
+                    if s_con > max_con { max_con = s_con }
+                    con_map.insert(did, s_con)
+                }
+            }
+        }
+    }
+    let out: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    if max_dir > 1e-12 {
+        for did in dir_map.keys() {
+            if dir_map.get_cloned(did) is .Some(v) {
+                out.insert(did, std.f64.clamp(v / max_dir, 0.0, 1.0))
+            }
+        }
+    }
+    // Normalize concept rescue scores independently of the query's own self-matching UserMessage (`max_dir`),
+    // scaling cleanly to `[0, 0.82]` so genuine multi-concept matches unfold offloaded stubs reliably!
+    if max_con > 1e-12 {
+        for did in con_map.keys() {
+            if con_map.get_cloned(did) is .Some(vc) {
+                out.insert(did, std.f64.clamp(0.82 * (vc / max_con), 0.0, 0.82))
             }
         }
     }
@@ -697,4 +954,18 @@ test "lexical: CorpusBm25, Char3 Dice, PPMI bridges, Lanczos BOCPD & Conformal E
     let shifted = pbd.observe_text("kubernetes terraform helm ingress pvc deployment")
     let shifted2 = pbd.observe_text("docker container pod namespace cluster yaml")
     assert pbd.last_jsd > 0.4 || shifted || shifted2
+
+    // v10 Zero-LLM Concept Equivalence + Stemming + Reciprocal Rank Fusion (zero word overlap!)
+    let bm2 = CorpusBm25.new()
+    bm2.index_doc(10, "Ensure authentication tokens expire after 900s strictly")
+    bm2.index_doc(20, "Render dashboard css border radius spacing")
+    let sc_raw = bm2.score_all("check login session ttl", gl)
+    assert (sc_raw.get_cloned(10) ?? 0.0) == 0.0
+    let sc_con = bm2.score_all_with_concepts("check login session ttl", gl)
+    assert (sc_con.get_cloned(10) ?? 0.0) > 0.5
+    let ch_b: std.OrderedMap<u64, f64> = std.OrderedMap.new()
+    ch_b.insert(10, 0.85)
+    ch_b.insert(20, 0.20)
+    let rrf = reciprocal_rank_fusion([sc_con, ch_b], 12.0)
+    assert (rrf.get_cloned(10) ?? 0.0) > (rrf.get_cloned(20) ?? 0.0)
 }

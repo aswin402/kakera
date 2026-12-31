@@ -594,6 +594,164 @@ pub fn HttpProxy.transform_llm_request(
         }
     }
 
+    // OpenAI Responses API (`input` list) & Gemini `generateContent` (`contents[].parts[].text`) support (`v10`):
+    let new_input: Vec<std.json.Value> = []
+    if new_msgs.is_empty() {
+        if parsed.get_view("input") is .Some(iv) {
+            if iv is .List { items: in_items } {
+                let turn_ask_r = ""
+                for i in 0..in_items.len() {
+                    let it = in_items[i].clone()
+                    let role = json_get_str(it, "role", json_get_str(it, "type", "user"))
+                    let content = json_get_str(it, "content", json_get_str(it, "output", ""))
+                    if role == "user" {
+                        let (ua, _) = bloodycontext.control.strip_harness_tags(content)
+                        if !ua.is_empty() { turn_ask_r = move ua }
+                    }
+                    let raw_t = state.engine.sched.ingress.estimate_tokens(content)
+                    state.raw_input_tokens += raw_t
+                    if i >= state.ingested_msg_count && !content.is_empty() {
+                        ingested_now += 1
+                        if role == "user" {
+                            let _ = state.engine.ingest(.UserMessage { text: content.clone(), constraints: [], pin: i == 0 })
+                        } else if role == "assistant" {
+                            let _ = state.engine.ingest(.AssistantMessage { text: content.clone(), reasoning: .None, is_hypothesis: false })
+                        } else {
+                            let _ = state.engine.ingest(.ToolExecution {
+                                call_id: "resp_$i", tool_name: role.clone(), args_json: "{}",
+                                raw_output: content.clone(), effects: [], is_error: false, error_signature: .None, reasoning: .None
+                            })
+                        }
+                    }
+                    let out_item = if content.len() > 600 && role != "user" && role != "system" {
+                        let h = state.engine.ledger_c.merkle.put(content)
+                        let cr_ctx = bloodycontext.transform.CrushContext {
+                            hash: h.clone(), tool_name: role.clone(), query_terms: Set.new(),
+                            active_symbols: Set.new(), forward_ref_keys: Map.new(),
+                            bytes_per_token: state.engine.sched.controller.bytes_per_token_ema,
+                            target_tokens: 256, fidelity_multiplier: 1.0,
+                            is_direct_resource_read: false, density_rho: .None,
+                            query_text: turn_ask_r.clone(),
+                            enable_query_safety_abstain: true,
+                            enable_severity_aware_log_fp: true,
+                            enable_contrast_and_coref: true
+                        }
+                        if bloodycontext.transform.route_and_crush(content, cr_ctx) is .Some(cr) {
+                            let c_t = state.engine.sched.ingress.estimate_tokens(cr.body)
+                            saved_now += raw_t.saturating_sub(c_t)
+                            state.compressed_input_tokens += c_t
+                            let w_it = std.json.Writer.new()
+                            w_it.object { mut wi =>
+                                if it is .Object { keys: iks, values: ivs } {
+                                    for j in 0..iks.len() {
+                                        if iks[j] == "content" || iks[j] == "output" {
+                                            wi.key(iks[j]); wi.str(cr.body)
+                                        } else {
+                                            wi.key(iks[j])
+                                            let _ = try { wi.raw(ivs[j].encode())? } catch { std.json.Bad { .. } => wi.null() }
+                                        }
+                                    }
+                                }
+                            }
+                            try { std.json.Value.parse(std.json.Writer.finish(move w_it))? } catch { std.json.Bad { .. } => it }
+                        } else {
+                            state.compressed_input_tokens += raw_t
+                            move it
+                        }
+                    } else {
+                        state.compressed_input_tokens += raw_t
+                        move it
+                    }
+                    new_input.push(move out_item)
+                }
+                state.ingested_msg_count = in_items.len()
+            }
+        }
+    }
+    let new_contents: Vec<std.json.Value> = []
+    if new_msgs.is_empty() && new_input.is_empty() {
+        if parsed.get_view("contents") is .Some(cv) {
+            if cv is .List { items: g_items } {
+                let turn_ask_g = ""
+                for i in 0..g_items.len() {
+                    let g_msg = g_items[i].clone()
+                    let g_role = json_get_str(g_msg, "role", "user")
+                    let parts_out: Vec<std.json.Value> = []
+                    let modified_p = false
+                    if g_msg.get_view("parts") is .Some(pv) {
+                        if pv is .List { items: p_items } {
+                            for pi in 0..p_items.len() {
+                                let part = p_items[pi].clone()
+                                let ptxt = json_get_str(part, "text", "")
+                                if g_role == "user" && !ptxt.is_empty() {
+                                    let (ua, _) = bloodycontext.control.strip_harness_tags(ptxt)
+                                    if !ua.is_empty() { turn_ask_g = move ua }
+                                }
+                                let raw_t = state.engine.sched.ingress.estimate_tokens(ptxt)
+                                state.raw_input_tokens += raw_t
+                                if i >= state.ingested_msg_count && !ptxt.is_empty() {
+                                    ingested_now += 1
+                                    if g_role == "model" {
+                                        let _ = state.engine.ingest(.AssistantMessage { text: ptxt.clone(), reasoning: .None, is_hypothesis: false })
+                                    } else {
+                                        let _ = state.engine.ingest(.UserMessage { text: ptxt.clone(), constraints: [], pin: i == 0 && pi == 0 })
+                                    }
+                                }
+                                if ptxt.len() > 600 && g_role != "user" {
+                                    let h = state.engine.ledger_c.merkle.put(ptxt)
+                                    let cr_ctx = bloodycontext.transform.CrushContext {
+                                        hash: h.clone(), tool_name: "gemini_part", query_terms: Set.new(),
+                                        active_symbols: Set.new(), forward_ref_keys: Map.new(),
+                                        bytes_per_token: state.engine.sched.controller.bytes_per_token_ema,
+                                        target_tokens: 256, fidelity_multiplier: 1.0,
+                                        is_direct_resource_read: false, density_rho: .None,
+                                        query_text: turn_ask_g.clone(),
+                                        enable_query_safety_abstain: true,
+                                        enable_severity_aware_log_fp: true,
+                                        enable_contrast_and_coref: true
+                                    }
+                                    if bloodycontext.transform.route_and_crush(ptxt, cr_ctx) is .Some(cr) {
+                                        let c_t = state.engine.sched.ingress.estimate_tokens(cr.body)
+                                        saved_now += raw_t.saturating_sub(c_t)
+                                        state.compressed_input_tokens += c_t
+                                        let wp = std.json.Writer.new()
+                                        wp.object { mut wpo => wpo.key("text"); wpo.str(cr.body) }
+                                        let np = try { std.json.Value.parse(std.json.Writer.finish(move wp))? } catch { std.json.Bad { .. } => part }
+                                        parts_out.push(move np)
+                                        modified_p = true
+                                    } else {
+                                        state.compressed_input_tokens += raw_t
+                                        parts_out.push(move part)
+                                    }
+                                } else {
+                                    state.compressed_input_tokens += raw_t
+                                    parts_out.push(move part)
+                                }
+                            }
+                        }
+                    }
+                    if modified_p {
+                        let wg = std.json.Writer.new()
+                        wg.object { mut wgo =>
+                            wgo.key("role"); wgo.str(g_role)
+                            wgo.key("parts")
+                            wgo.array { mut wpa =>
+                                for po in parts_out {
+                                    let _ = try { wpa.raw(po.encode())? } catch { std.json.Bad { .. } => wpa.null() }
+                                }
+                            }
+                        }
+                        let ng = try { std.json.Value.parse(std.json.Writer.finish(move wg))? } catch { std.json.Bad { .. } => g_msg }
+                        new_contents.push(move ng)
+                    } else {
+                        new_contents.push(move g_msg)
+                    }
+                }
+                state.ingested_msg_count = g_items.len()
+            }
+        }
+    }
+
     if saved_now > 0 {
         state.tokens_saved += saved_now
         state.estimated_usd_saved += (saved_now.to_f64() / 1_000_000.0) * state.engine.model.pricing.prefill_per_mtok
@@ -618,6 +776,20 @@ pub fn HttpProxy.transform_llm_request(
                     wo.array { mut wa =>
                         for nm in new_msgs {
                             let _ = try { wa.raw(nm.encode())? } catch { std.json.Bad { .. } => wa.null() }
+                        }
+                    }
+                } else if k == "input" && !new_input.is_empty() {
+                    wo.key("input")
+                    wo.array { mut wa =>
+                        for ni in new_input {
+                            let _ = try { wa.raw(ni.encode())? } catch { std.json.Bad { .. } => wa.null() }
+                        }
+                    }
+                } else if k == "contents" && !new_contents.is_empty() {
+                    wo.key("contents")
+                    wo.array { mut wa =>
+                        for nc in new_contents {
+                            let _ = try { wa.raw(nc.encode())? } catch { std.json.Bad { .. } => wa.null() }
                         }
                     }
                 } else if k == "tools" && should_inject_tool {
@@ -719,6 +891,9 @@ pub fn HttpProxy.handle_control_route(
         HttpResponse.json(200, out.payload_json)
     } else if sub == "learn" {
         let out = state.engine.execute_tool(.LearnFromSession { scope_filter: .None, max_rules: 16 })
+        HttpResponse.json(200, out.payload_json)
+    } else if sub == "consolidate" {
+        let out = state.engine.execute_tool(.ConsolidateMemory { session_id: ns.clone() })
         HttpResponse.json(200, out.payload_json)
     } else if sub == "retrieve" {
         let parsed = try { std.json.Value.parse(req.body)? } catch { std.json.Bad { .. } => std.json.Value.Null }
@@ -968,5 +1143,17 @@ test "proxy: prefix-diff DAG ingestion, SSE usage parsing, GLM-5.4 guard, admin 
         let .Some(p_se) = parse_http_request(raw_sess) else { assert false; return }
         let r_se = px_c.handle_control_route(p_se)
         assert r_se is .Some(rse) && rse.status == 200 && rse.body.contains("\"ccr_bypass_hits\":1")
+
+        // 7. v10 OpenAI Responses API (`input`), Gemini `generateContent` (`contents`), & `/bloodycontext/consolidate`!
+        let req_resp = "{\"model\":\"gpt-5\",\"input\":[{\"role\":\"user\",\"content\":\"Inspect worker logs\"},{\"type\":\"function_call_output\",\"output\":\"$big_log\"}]}"
+        let tr_resp = px_c.transform_llm_request("t_resp", req_resp)
+        assert tr_resp.messages_ingested == 2 && tr_resp.tokens_saved > 0
+        let req_gem = "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Check worker status\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"$big_log\"}]}]}"
+        let tr_gem = px_c.transform_llm_request("t_gem", req_gem)
+        assert tr_gem.messages_ingested == 2 && tr_gem.tokens_saved > 0
+        let raw_cons = "POST /ns/t_resp/bloodycontext/consolidate HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer tok_c\r\n\r\n"
+        let .Some(p_co) = parse_http_request(raw_cons) else { assert false; return }
+        let r_co = px_c.handle_control_route(p_co)
+        assert r_co is .Some(rco) && rco.status == 200 && rco.body.contains("\"consolidation_runs\"")
     }
 }

@@ -1,13 +1,14 @@
 namespace bloodycontext.cli
 
 // Thin Native Blood CLI Binary (`bloodycontext`) exposing:
-//   - `bench`      : Run full 60-workload x 19-strategy arena (4K SLM -> 1M LLM) + paired McNemar significance
-//   - `ablate`     : Run 29-layer controlled ablation matrix across all 60 workloads
-//   - `stress`     : Run adversarial, UTF-8, erasure, SLM, ContextGraph v9 & Frontier 2026 stress verification
-//   - `demo-tools` : Interactive demonstration of core SDK + ContextGraph v9 tools
-//   - `mcp`        : Start 55-tool MCP JSON-RPC 2.0 stdio server (`--tool-prefix`, `--model`, `--max-namespaces`)
-//   - `proxy`      : Start native streaming HTTP/1.1 reverse proxy (`--port`, `--upstream`, `--model`, `--admin-token`)
-//   - `eval`       : Symmetric real-trace JSONL replay (`--trace FILE`, `--model PRESET`)
+//   - `bench`       : Run full 66-workload x 20-strategy arena (4K SLM -> 1M LLM) + paired McNemar significance
+//   - `ablate`      : Run 32-layer controlled ablation matrix across all 66 workloads
+//   - `stress`      : Run adversarial, UTF-8, erasure, SLM, v10 MemoryBank/Folding/RRF & Frontier 2026 stress checks
+//   - `demo-tools`  : Interactive demonstration of core SDK + ContextGraph v10 tools
+//   - `mcp`         : Start 62-tool MCP JSON-RPC 2.0 stdio server (`--tool-prefix`, `--model`, `--max-namespaces`)
+//   - `proxy`       : Start native streaming HTTP/1.1 reverse proxy (Anthropic, OpenAI Chat/Responses, Gemini)
+//   - `consolidate` : Zero-LLM sleep consolidation from WAL dir into cross-session `memory_bank.json`
+//   - `eval`        : Symmetric real-trace eval (`--format auto|jsonl|locomo|longmemeval`, `--model PRESET`)
 
 priv fn find_flag_value(args: [str], flag: str, fallback: str) -> str {
     let i: u64 = 0
@@ -27,13 +28,13 @@ priv fn has_flag(args: [str], flag: str) -> bool {
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
-bloodycontext 0.0.8 — Native Blood 0.0.24 Unified ContextGraph v9 Compiler (4K SLM -> 1M LLM)
+bloodycontext 0.0.9 — Native Blood 0.0.24 Unified ContextGraph v10 Compiler (4K SLM -> 1M LLM)
 
 USAGE:
-  bloodycontext bench                                      Run 60-workload arena + paired McNemar
-  bloodycontext ablate                                     Run 29-layer controlled ablations
-  bloodycontext stress                                     Run adversarial / ContextGraph v9 / ANSI / DOX / SLM stress checks
-  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph v9 + Learn + Spec tools
+  bloodycontext bench                                      Run 66-workload arena + paired McNemar
+  bloodycontext ablate                                     Run 32-layer controlled ablations
+  bloodycontext stress                                     Run adversarial / v10 MemoryBank / Folding / Concept RRF / SLM stress checks
+  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph v10 + Learn + Spec tools
   bloodycontext mcp [--tool-prefix P] [--model M] [--workspace-root DIR] [--read-only] [--max-namespaces N]
   bloodycontext mcp-proxy [--model M] -- SERVER_CMD [ARGS...]
   bloodycontext squeeze [--save-dir DIR] [--min-chars N]   Native stdin -> stdout shell output squeezer
@@ -45,8 +46,9 @@ USAGE:
   bloodycontext doctor [--bin PATH]                        Inspect detected agents + live MCP handshake probe
   bloodycontext proxy [--host IP] [--port P] [--upstream HOST:PORT] [--model M] [--mode auto|cache|token] [--budget USD] [--admin-token T]
   bloodycontext learn --dir WAL_DIR [--scope S] [--max-rules N]
+  bloodycontext consolidate --dir WAL_DIR [--bank FILE] [--session ID]
   bloodycontext wrap [--host IP] [--port P] -- CMD [ARGS...]
-  bloodycontext eval --trace PATH [--model M]              Replay JSONL agent trace symmetrically
+  bloodycontext eval --trace PATH [--format auto|jsonl|locomo|longmemeval] [--model M]
 """
     std.sys.Stdio.write_out("$msg\n")?
 }
@@ -86,17 +88,17 @@ pub fn main() -> u8 {
                 }
                 "stress" => {
                     let wls = bloodycontext.bench.generate_all_workloads()
-                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59]
+                    let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]
                     let results: Vec<bloodycontext.bench.StrategyMetrics> = []
                     for idx in stress_idxs {
                         if idx < wls.len() {
                             let (m, _) = bloodycontext.bench.run_engine_on_workload(
-                                "BloodyContext(v9)", bloodycontext.EngineConfig.default(), wls[idx]
+                                "BloodyContext(v10)", bloodycontext.EngineConfig.default(), wls[idx]
                             )
                             results.push(move m)
                         }
                     }
-                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, ContextGraph v9, Safety-Abstain, Contrast, Coref, ANSI, DOX & SLM Workloads) ===\n\n"
+                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, v10 MemoryBank/Folding/RRF, ContextGraph v9, ANSI, DOX & SLM Workloads) ===\n\n"
                     txt.push(bloodycontext.bench.format_leaderboard(results))
                     std.sys.Stdio.write_out(txt)?
                 }
@@ -228,6 +230,27 @@ pub fn main() -> u8 {
                         std.sys.Stdio.write_out(md)?
                     }
                 }
+                "consolidate" => {
+                    let dir = find_flag_value(args, "--dir", ".")
+                    let home = std.sys.Env.var("HOME") ?? "."
+                    let def_bank = std.path.join(home, ".bloodycontext/memory_bank.json")
+                    let bank_path = find_flag_value(args, "--bank", def_bank)
+                    let sid = find_flag_value(args, "--session", dir)
+                    let rep = try {
+                        bloodycontext.store.consolidate_wal_into_memory_bank(dir, bank_path, sid)?
+                    } catch {
+                        std.sys.IoError { .. } => {
+                            std.sys.Stdio.eprintln("bloodycontext consolidate: I/O error on $dir -> $bank_path")
+                            return 1
+                        }
+                        e => {
+                            std.sys.Stdio.eprintln("bloodycontext consolidate: ${std.text.show(e)}")
+                            return 1
+                        }
+                    }
+                    let out = std.json.encode(rep)
+                    std.sys.Stdio.write_out("$out\n")?
+                }
                 "wrap" => {
                     // Find command after `--` (or first non-flag arg after `wrap`) and launch with proxy base URLs set!
                     let host = find_flag_value(args, "--host", "127.0.0.1")
@@ -244,6 +267,7 @@ pub fn main() -> u8 {
                     let c = std.sys.command("env")
                     c.args.push("ANTHROPIC_BASE_URL=$base_url")
                     c.args.push("OPENAI_BASE_URL=$base_url/v1")
+                    c.args.push("GOOGLE_GEMINI_BASE_URL=$base_url")
                     c.args.push("BLOODYCONTEXT_PROXY_URL=$base_url")
                     c.args.push(args[cmd_idx].clone())
                     for j in (cmd_idx + 1)..args.len() {
@@ -268,9 +292,10 @@ pub fn main() -> u8 {
                         std.sys.Stdio.eprintln("error: eval requires --trace PATH")
                         return 2
                     }
+                    let fmt = find_flag_value(args, "--format", "auto")
                     let model = find_flag_value(args, "--model", "anthropic-200k")
                     let content = std.sys.Fs.read_text(path)?
-                    let rep = bloodycontext.bench.run_real_trace_eval(content, model)
+                    let rep = bloodycontext.bench.run_external_trace_eval(content, fmt, model)
                     std.sys.Stdio.write_out(rep)?
                 }
                 _ => {

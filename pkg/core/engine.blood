@@ -31,6 +31,7 @@ pub struct GovernanceCoordinator {
     pub dox: bloodycontext.governance.ContractLattice
     pub trust: bloodycontext.governance.TrustLattice
     pub decisions: bloodycontext.governance.DecisionLedger
+    pub memory_bank: bloodycontext.governance.MemoryBank
     pub ttsr: bloodycontext.adapters.TtsrEngine
     pub subagents: bloodycontext.adapters.SubagentCoordinator
     pub profile: bloodycontext.adapters.DualTimescaleProfile
@@ -121,6 +122,15 @@ pub struct EngineStats {
 // Engine Struct & Constructors
 // ============================================================================
 
+@derive(Show, std.Json)
+pub struct SubtaskFrame {
+    pub subtask_id: str
+    pub goal: str
+    pub start_node_id: u64
+    pub start_turn: u64
+    pub start_epoch: u64
+}
+
 pub struct Engine {
     pub model: bloodycontext.ModelSpec
     pub config: bloodycontext.EngineConfig
@@ -148,6 +158,7 @@ pub struct Engine {
     pub active_skill_nodes: std.OrderedMap<str, bloodycontext.NodeId>
     pub active_spec_nodes: std.OrderedMap<str, bloodycontext.NodeId>
     pub shared_context: std.OrderedMap<str, bloodycontext.governance.SharedContextEntry>
+    pub subtask_stack: Vec<SubtaskFrame>
     priv skill_unloaded_epoch: Map<u64, u64>
     priv spec_shipped_epoch: Map<u64, u64>
     priv last_node_by_resource: Map<str, u64>
@@ -186,6 +197,7 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
             dox: bloodycontext.governance.ContractLattice.new()
             trust: bloodycontext.governance.TrustLattice.new()
             decisions: bloodycontext.governance.DecisionLedger.new()
+            memory_bank: bloodycontext.governance.MemoryBank.new()
             ttsr: bloodycontext.adapters.TtsrEngine.new()
             subagents: bloodycontext.adapters.SubagentCoordinator.new()
             profile: bloodycontext.adapters.DualTimescaleProfile.new()
@@ -227,6 +239,7 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
         active_skill_nodes: std.OrderedMap.new()
         active_spec_nodes: std.OrderedMap.new()
         shared_context: std.OrderedMap.new()
+        subtask_stack: []
         skill_unloaded_epoch: Map.new()
         spec_shipped_epoch: Map.new()
         last_node_by_resource: Map.new()
@@ -894,6 +907,212 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             return IngestResult {
                 node_id: nid, turn_index: turn, token_count: toks,
                 was_crushed: collapse_done, was_spilled: collapse_done, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .BeginSubtask { subtask_id, goal } => {
+            let sid = bloodycontext.sanitize_utf8(subtask_id.trim())
+            let gtxt = bloodycontext.sanitize_utf8(goal.trim())
+            let txt = "[SUBTASK_BEGIN id=$sid] $gtxt"
+            let toks = std.num.max(e.sched.ingress.estimate_tokens(txt), 8)
+            let node = bloodycontext.DagNode {
+                id: bloodycontext.NodeId.new(0)
+                parent_id: e.ledger_c.ledger.head()
+                branch_id: e.ledger_c.ledger.active_branch()
+                turn_index: turn
+                user_turn_epoch: e.user_turn_epoch
+                kind: .Assistant { text: txt.clone(), reasoning: .None, is_hypothesis: false }
+                token_count: toks
+                raw_bytes: txt.len()
+                density_rho: fast_density(mut e, txt)
+                causal_parents: []
+                pinned_override: false
+                stability_zone: .Zone2Volatile
+                extracted_symbols: bloodycontext.transform.extract_code_identifiers(gtxt)
+                referenced_resources: []
+                marked_dead: false
+                category: .Observation
+                badges: [.SubtaskFrame]
+                resolution: .L3Full
+            }
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let _ = e.live_set.insert(nid.raw)
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) { index_dag_node(mut e, stored) }
+            e.subtask_stack.push(SubtaskFrame {
+                subtask_id: move sid
+                goal: move gtxt
+                start_node_id: nid.raw
+                start_turn: turn
+                start_epoch: e.user_turn_epoch
+            })
+            return IngestResult {
+                node_id: nid, turn_index: turn, token_count: toks,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .FinishSubtask { subtask_id, outcome, keep_resources } => {
+            let sid = bloodycontext.sanitize_utf8(subtask_id.trim())
+            let clean_out = bloodycontext.sanitize_utf8(outcome.trim())
+            let frame_opt: Option<SubtaskFrame> = .None
+            if !e.subtask_stack.is_empty() {
+                let match_idx = e.subtask_stack.len()
+                if !sid.is_empty() {
+                    let ri = e.subtask_stack.len()
+                    while ri > 0 {
+                        ri -= 1
+                        if e.subtask_stack[ri].subtask_id == sid { match_idx = ri; break }
+                    }
+                }
+                if match_idx < e.subtask_stack.len() {
+                    frame_opt = .Some(e.subtask_stack[match_idx].clone())
+                    let rest: Vec<SubtaskFrame> = []
+                    for i in 0..e.subtask_stack.len() {
+                        if i != match_idx { rest.push(e.subtask_stack[i].clone()) }
+                    }
+                    e.subtask_stack = move rest
+                } else {
+                    frame_opt = (try e.subtask_stack.pop()).ok()
+                }
+            }
+            let bpt = e.sched.controller.bytes_per_token_ema
+            if e.config.flags.graph.scoped_context_folding {
+                if frame_opt is .Some(fr) {
+                    let keep_low: Vec<str> = []
+                    for kr in keep_resources {
+                        let kl = std.text.ascii_lower_str(kr.trim().replace("\\", "/"))
+                        if !kl.is_empty() { keep_low.push(move kl) }
+                    }
+                    let fold_ids: Vec<bloodycontext.NodeId> = []
+                    let kept_nids: Vec<u64> = []
+                    for n in e.ledger_c.ledger.active_nodes() {
+                        if n.id.raw < fr.start_node_id || n.marked_dead { continue }
+                        if n.pinned_override || n.stability_zone == .Zone0Immutable || n.stability_zone == .Zone1Stable {
+                            continue
+                        }
+                        if n.has_badge(.ActiveError) { continue }
+                        let is_kept_res = !keep_low.is_empty() && {
+                            for rk in n.referenced_resources {
+                                let d = std.text.ascii_lower_str(rk.display())
+                                let hit = for kl in keep_low {
+                                    if d.contains(kl) || kl.contains(d) { break true }
+                                } else { false }
+                                if hit { break true }
+                            } else { false }
+                        }
+                        if is_kept_res {
+                            kept_nids.push(n.id.raw)
+                        } else {
+                            fold_ids.push(n.id)
+                        }
+                    }
+                    let sum_line = "[SUBTASK_OBSERVATION id=${fr.subtask_id} goal=${fr.goal}] Outcome: $clean_out"
+                    if !fold_ids.is_empty() {
+                        let (fid_opt, _) = bloodycontext.rewrite.apply_deep_fold(
+                            mut e.ledger_c.ledger, mut e.ledger_c.merkle, fold_ids.clone(),
+                            fr.start_turn, turn, e.user_turn_epoch, sum_line.clone(), [], bpt
+                        )
+                        if fid_opt is .Some(fid) {
+                            for old_id in fold_ids {
+                                if e.ledger_c.ledger.get_cloned(old_id) is .Some(mut_old) {
+                                    mut_old.marked_dead = true
+                                    mut_old.add_badge(.Distilled)
+                                    let _ = e.ledger_c.ledger.update_node(move mut_old)
+                                }
+                                let _ = e.live_set.remove(old_id.raw)
+                                e.sched.tito.invalidate(old_id.raw)
+                            }
+                            if e.ledger_c.ledger.get_cloned(fid) is .Some(fnod) {
+                                fnod.category = .Observation
+                                fnod.add_badge(.Verified)
+                                fnod.add_badge(.Distilled)
+                                if fnod.kind is .Fold(inner_f) {
+                                    let uf = inner_f.clone()
+                                    for kr in keep_resources {
+                                        if !kr.is_empty() && !uf.resolved_targets.contains(kr) {
+                                            uf.resolved_targets.push(kr.clone())
+                                        }
+                                    }
+                                    fnod.kind = .Fold(move uf)
+                                }
+                                let syms_o = bloodycontext.transform.extract_code_identifiers(sum_line)
+                                fnod.extracted_symbols = syms_o.clone()
+                                let _ = e.ledger_c.ledger.update_node(move fnod)
+                                if e.ledger_c.ledger.get_cloned(fid) is .Some(stored) {
+                                    index_dag_node(mut e, stored)
+                                    wire_v9_typed_edges(mut e, fid, turn, sum_line, syms_o, [], false, true)
+                                }
+                            }
+                            let _ = e.live_set.insert(fid.raw)
+                            if e.config.flags.graph.unified_typed_context_graph {
+                                if e.active_goal_node is .Some(gid) && gid.raw != fid.raw {
+                                    e.index.graph.add_typed_edge(gid.raw, fid.raw, .DecidedBecause, 1.35, turn)
+                                }
+                                for kn in kept_nids {
+                                    e.index.graph.add_typed_edge(fid.raw, kn, .DecidedBecause, 1.30, turn)
+                                }
+                                e.graph_dirty = true
+                            }
+                            if e.config.flags.governance.episodic_memory_bank {
+                                let sc = if !keep_resources.is_empty() { keep_resources[0].clone() } else { "." }
+                                let ents = bloodycontext.transform.extract_code_identifiers("$clean_out ${fr.goal}")
+                                let _ = e.gov.memory_bank.record_episode(
+                                    e.namespace_id, "observation", sc, fr.goal, clean_out, ents, "", e.user_turn_epoch, 0.80
+                                )
+                            }
+                            let ftoks = match e.ledger_c.ledger.get_view(fid) {
+                                .Some(fnv) => fnv.active_token_count()
+                                .None => 24
+                            }
+                            return IngestResult {
+                                node_id: fid, turn_index: turn, token_count: ftoks,
+                                was_crushed: true, was_spilled: true, quarantined: false, phase_shifted: false,
+                                fault_detected: false, ssa_kills: fold_ids.len(), loop_verdict: .Healthy
+                            }
+                        }
+                    }
+                }
+            }
+            // Fallback when scoped_context_folding is disabled or stack empty: append normal assistant observation.
+            let fb_txt = "[SUBTASK_OBSERVATION id=$sid] Outcome: $clean_out"
+            let toks = std.num.max(e.sched.ingress.estimate_tokens(fb_txt), 8)
+            let node = bloodycontext.DagNode {
+                id: bloodycontext.NodeId.new(0)
+                parent_id: e.ledger_c.ledger.head()
+                branch_id: e.ledger_c.ledger.active_branch()
+                turn_index: turn
+                user_turn_epoch: e.user_turn_epoch
+                kind: .Assistant { text: fb_txt.clone(), reasoning: .None, is_hypothesis: false }
+                token_count: toks
+                raw_bytes: fb_txt.len()
+                density_rho: fast_density(mut e, fb_txt)
+                causal_parents: []
+                pinned_override: false
+                stability_zone: .Zone2Volatile
+                extracted_symbols: bloodycontext.transform.extract_code_identifiers(fb_txt)
+                referenced_resources: []
+                marked_dead: false
+                category: .Observation
+                badges: [.Verified]
+                resolution: .L3Full
+            }
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let _ = e.live_set.insert(nid.raw)
+            if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) { index_dag_node(mut e, stored) }
+            return IngestResult {
+                node_id: nid, turn_index: turn, token_count: toks,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
+                fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
+            }
+        }
+        .LoadMemoryBank { items } => {
+            if e.config.flags.governance.episodic_memory_bank {
+                let _ = e.gov.memory_bank.load_items(items)
+            }
+            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            return IngestResult {
+                node_id: head, turn_index: turn, token_count: 0,
+                was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
                 fault_detected: false, ssa_kills: 0, loop_verdict: .Healthy
             }
         }
@@ -1758,7 +1977,13 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     } else {
         bloodycontext.graph.QueryIntent.Balanced
     }
-    let bm25_s: std.OrderedMap<u64, f64> = if !zero_pressure { e.index.bm25.score_all(q_bm25, e.analysis.glossary) } else { std.OrderedMap.new() }
+    let bm25_s: std.OrderedMap<u64, f64> = if !zero_pressure {
+        if e.config.flags.info.rrf_concept_fusion {
+            e.index.bm25.score_all_with_concepts(q_bm25, e.analysis.glossary)
+        } else {
+            e.index.bm25.score_all(q_bm25, e.analysis.glossary)
+        }
+    } else { std.OrderedMap.new() }
     let engram_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.info.engram_phrase_memory && n_count > 2 {
         e.index.engram.query_scores(q)
     } else { std.OrderedMap.new() }
@@ -1868,6 +2093,10 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         for fp in bloodycontext.transform.extract_file_paths(q) { q_toks.push(fp.clone()) }
         for ct in cross_depth_terms { q_toks.push(ct.clone()) }
         e.index.hypermem.query_scores(hseeds, q_toks)
+    } else { std.OrderedMap.new() }
+    // v10 Scale-Invariant Reciprocal Rank Fusion (RRF k=12) across all active retrieval channels:
+    let rrf_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.info.rrf_concept_fusion && n_count > 3 {
+        bloodycontext.info.reciprocal_rank_fusion_6(bm25_s, ppr_s, pathrag_s, hyper_s, engram_s, ward_s, 12.0)
     } else { std.OrderedMap.new() }
     // v3 Upgrade (HorizonKV + CacheScout): staggered 1-step-ahead reuse-hazard prefetch map!
     let prefetch_map: Map<str, f64> = Map.new()
@@ -2220,6 +2449,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 || (!n.referenced_resources.is_empty() && (s_bm >= 0.35 || hard_budget <= 8_192))
         } else { false }
         let stale_damp = if is_superseded_stale { 0.10 } else { 1.0 }
+        let s_rrf = rrf_s.get_cloned(n.id.raw) ?? 0.0
+        let rrf_lift = if e.config.flags.info.rrf_concept_fusion && s_bm > 0.0 && s_bm < 0.50 { 0.04 * s_rrf } else { 0.0 }
         cands.push(bloodycontext.optimizer.CandidateItem {
             node_id: n.id.raw
             turn: n.turn_index
@@ -2231,7 +2462,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             is_kv_cached: e.live_set.contains(n.id.raw)
             raw_text: if zero_pressure { "" } else { bounded_prefix_str(n.searchable_text(), 1_536) }
             signals: [
-                std.f64.min(s_bm + rec_boost + step_coh, 1.0) * stale_damp,
+                std.f64.min(s_bm + rec_boost + step_coh + rrf_lift, 1.0) * stale_damp,
                 s_ppr * stale_damp,
                 s_cache * stale_damp,
                 s_eng * stale_damp,
@@ -2608,6 +2839,30 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
         }
     }
+    if e.config.flags.governance.episodic_memory_bank && !e.gov.memory_bank.items.is_empty() && !q.is_empty() {
+        let recalled_eps = e.gov.memory_bank.recall(q, e.active_paths, 3, e.user_turn_epoch)
+        let mb_blk = ""
+        for ep in recalled_eps {
+            // Strict Zero-Duplication Backstop: skip if the exact episode title/body is already in wire_msgs!
+            let already_present = for wm in wire_msgs {
+                if !ep.body.is_empty() && wm.content.contains(ep.body) { break true }
+            } else { false }
+            if !already_present {
+                mb_blk.push("[MEMORY_BANK kind=${ep.kind} scope=${ep.scope} support=${ep.support_count}] ${ep.title}: ${ep.body}\n")
+            }
+        }
+        if !mb_blk.is_empty() {
+            z3.push(mb_blk)
+            wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                role: "system"
+                content: move mb_blk
+                node_id: 0
+                cache_breakpoint: false
+                skip_kv_save: false
+                in_ssd_tier: false
+            })
+        }
+    }
     let bs_txt = e.gov.guard.render_backstops_dedup(live_included, z3_cap)
     if !bs_txt.is_empty() { z3.push(bs_txt); z3.push("\n") }
     let prof_txt = e.gov.profile.render_zone3()
@@ -2862,7 +3117,7 @@ pub fn Engine.forget_semantic(
         e.index.bm25.scrub_matching(needle)
         mut_lessons = e.analysis.ssa.scrub_matching(needle)
         mut_decisions = e.gov.decisions.redact_matching_decisions(needle)
-        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle)
+        mut_facts = e.analysis.bitemporal.scrub_matching(needle) + e.analysis.tms.scrub_matching(needle) + e.analysis.glossary.scrub_matching(needle) + e.index.graph.purge_matching_facts(needle) + e.gov.memory_bank.redact_matching(needle)
         mut_asks = e.gov.guard.scrub_matching(needle) + e.gov.profile.scrub_matching(needle)
         e.sched.lookahead.scrub_matching(needle)
     }
@@ -3483,6 +3738,111 @@ pub fn Engine.execute_tool(
                 std.json.encode(facts), facts.len()
             )
         }
+        .ConsolidateMemory { session_id } => {
+            let sid = if session_id.trim().is_empty() { e.namespace_id.clone() } else { session_id.trim() }
+            let rep = e.consolidate_session_memory(sid)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "consolidate_memory",
+                "added=${rep.added} merged=${rep.merged} archived=${rep.archived_stale} active=${rep.total_active}",
+                std.json.encode(rep), rep.total_active
+            )
+        }
+        .RecallMemoryBank { query, top_k } => {
+            let eps = e.gov.memory_bank.recall(query, e.active_paths, std.num.max(top_k, 1), e.user_turn_epoch)
+            bloodycontext.tools.ToolOutput.ok_json(
+                "recall_memory_bank",
+                "recalled=${eps.len()}",
+                std.json.encode(eps), eps.len()
+            )
+        }
+        .BeginSubtask { subtask_id, goal } => {
+            let r = e.ingest(.BeginSubtask { subtask_id: subtask_id.clone(), goal: goal.clone() })
+            bloodycontext.tools.ToolOutput.ok_json(
+                "begin_subtask",
+                "subtask started at n${r.node_id.raw}",
+                std.json.encode(r), r.token_count
+            )
+        }
+        .FinishSubtask { subtask_id, outcome, keep_resources } => {
+            let r = e.ingest(.FinishSubtask {
+                subtask_id: subtask_id.clone()
+                outcome: outcome.clone()
+                keep_resources: keep_resources.clone()
+            })
+            bloodycontext.tools.ToolOutput.ok_json(
+                "finish_subtask",
+                "subtask folded at n${r.node_id.raw} folded_nodes=${r.ssa_kills}",
+                std.json.encode(r), r.token_count
+            )
+        }
+    }
+}
+
+/// Zero-LLM Sleep-Time Consolidation (`Letta Sleep-time Compute` + `ACE` + `SWE-ContextBench`):
+/// Extracts resolved `FixedBy` recipes, high-trust decisions, active Graphiti facts, and subtask observations
+/// from the current session into `e.gov.memory_bank`, merges duplicates, and decays stale singletons!
+pub fn Engine.consolidate_session_memory(
+    mut e: Engine,
+    session_id: str,
+) -> bloodycontext.governance.ConsolidationReport {
+    let added: u64 = 0
+    let merged: u64 = 0
+    let ep = std.num.max(e.user_turn_epoch, 1)
+
+    // 1. Resolved FixedBy recipes & DOX conflicts from `learn_from_session`.
+    let rules = e.learn_from_session(.None, 16)
+    for r in rules {
+        let ents = bloodycontext.transform.extract_code_identifiers("${r.scope_dir} ${r.rule_text}")
+        let (id, was_m) = e.gov.memory_bank.record_episode(
+            session_id, "fix_recipe", r.scope_dir, std.text.show(r.kind), r.rule_text, ents, "", ep, r.confidence
+        )
+        if id > 0 { if was_m { merged += 1 } else { added += 1 } }
+    }
+
+    // 2. Active high-confidence Wilson-UCB decisions.
+    for did in e.gov.decisions.records.keys() {
+        if e.gov.decisions.records.get_view(did) is .Some(rec) {
+            if rec.archived || rec.superseded_by is .Some(_) { continue }
+            if rec.negative_outcomes > rec.positive_outcomes { continue }
+            let body = "Choice=${rec.choice}; Rationale=${rec.rationale}"
+            let ents = bloodycontext.transform.extract_code_identifiers("${rec.topic} ${rec.choice}")
+            let (id, was_m) = e.gov.memory_bank.record_episode(
+                session_id, "decision", ".", rec.topic, body, ents, "", ep, 0.82
+            )
+            if id > 0 { if was_m { merged += 1 } else { added += 1 } }
+        }
+    }
+
+    // 3. Active (non-invalidated) Graphiti bi-temporal declarative facts.
+    for f in e.index.graph.facts {
+        if f.invalid_at_turn is .Some(_) { continue }
+        let (id, was_m) = e.gov.memory_bank.record_episode(
+            session_id, "fact", ".", f.fact_key, "${f.fact_key}=${f.fact_value}", [f.fact_key.clone(), f.fact_value.clone()], "", ep, 0.85
+        )
+        if id > 0 { if was_m { merged += 1 } else { added += 1 } }
+    }
+
+    // 4. Verified subtask observation folds.
+    for n in e.ledger_c.ledger.active_nodes() {
+        if n.marked_dead || n.category != .Observation { continue }
+        if n.kind is .Fold(fnod) {
+            let sc = if !fnod.resolved_targets.is_empty() { fnod.resolved_targets[0].clone() } else { "." }
+            let mref = if !fnod.merkle_refs.is_empty() { fnod.merkle_refs[0].uri() } else { "" }
+            let (id, was_m) = e.gov.memory_bank.record_episode(
+                session_id, "observation", sc, "subtask_fold_${fnod.region_id}", fnod.summary_line, n.extracted_symbols.clone(), mref, ep, 0.80
+            )
+            if id > 0 { if was_m { merged += 1 } else { added += 1 } }
+        }
+    }
+
+    let archived = e.gov.memory_bank.sleep_decay_and_prune(ep)
+    bloodycontext.governance.ConsolidationReport {
+        session_id: session_id.clone()
+        added
+        merged
+        archived_stale: archived
+        total_active: e.gov.memory_bank.active_count()
+        consolidation_runs: e.gov.memory_bank.consolidation_runs
     }
 }
 
@@ -4050,5 +4410,63 @@ test "engine: BloodyContext v9 (MAGMA, PathRAG, PCST, G-Memory insights, Graphit
         let tl_all = eng.execute_tool(.QueryTemporalTimeline { fact_key: .None, include_invalidated: true, limit: 10 })
         assert tl_act.ok && tl_act.payload_json.contains("dragonfly_6380") && !tl_act.payload_json.contains("redis_6379")
         assert tl_all.ok && tl_all.payload_json.contains("redis_6379") && tl_all.payload_json.contains("dragonfly_6380")
+    }
+}
+
+test "engine: BloodyContext v10 (Cross-Session MemoryBank, Scoped Context-Folding, Concept RRF)" {
+    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        // Session 1: resolve a subtle bug inside a scoped subtask, fold noisy scratchpad, and sleep-consolidate!
+        let s1 = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v10())
+        s1.set_system_prompt("BloodyContext v10 Session 1")
+        let _ = s1.ingest(.UserMessage {
+            text: "Turn 1: Fix authentication tokens expire policy in src/auth_ttl.rs"
+            constraints: ["RULE_V10_AUTH_900S: authentication tokens expire after 900s"]
+            pin: true
+        })
+        let _ = s1.ingest(.BeginSubtask { subtask_id: "dbg_ttl", goal: "Diagnose token expiry skew" })
+        for i in 0..4 {
+            let body = "// noisy probe $i\npub fn probe_$i(x: u64) -> u64 { x + $i }\n"
+            let h = bloodycontext.ledger.hash_str(body)
+            let _ = s1.ingest(.ToolExecution {
+                call_id: "p_$i", tool_name: "read_file", args_json: "{\"path\":\"src/probe_$i.rs\"}",
+                raw_output: body, effects: [.Read { key: bloodycontext.ResourceKey.file("src/probe_$i.rs"), content_hash: h }],
+                is_error: false, error_signature: .None, reasoning: .None
+            })
+        }
+        let fix_body = "// AUTH_TTL_FIX_V10\npub fn verify_expiry(ttl: u64) -> bool { ttl <= 900 }\n"
+        let h_fix = bloodycontext.ledger.hash_str(fix_body)
+        let _ = s1.ingest(.ToolExecution {
+            call_id: "fix_1", tool_name: "edit_file", args_json: "{\"path\":\"src/auth_ttl.rs\"}",
+            raw_output: fix_body, effects: [.Write { key: bloodycontext.ResourceKey.file("src/auth_ttl.rs"), content_hash: h_fix }],
+            is_error: false, error_signature: .None, reasoning: .None
+        })
+        let fin = s1.ingest(.FinishSubtask {
+            subtask_id: "dbg_ttl",
+            outcome: "Clamped token expiry to 900s via CLOCK_SKEW_GUARD_V10 in src/auth_ttl.rs",
+            keep_resources: ["src/auth_ttl.rs"]
+        })
+        assert fin.was_crushed && fin.ssa_kills >= 4
+        let cons = s1.consolidate_session_memory("session_1")
+        assert cons.total_active >= 1
+
+        // Session 2: brand new 4K SLM engine hydrates MemoryBank and queries with ZERO word overlap ("login session ttl")!
+        let s2 = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v10())
+        s2.set_system_prompt("BloodyContext v10 Session 2")
+        let _ = s2.ingest(.LoadMemoryBank { items: s1.gov.memory_bank.items.clone() })
+        let _ = s2.ingest(.UserMessage {
+            text: "Check login session ttl behavior in src/auth_ttl.rs"
+            constraints: []
+            pin: false
+        })
+        let mat2 = s2.materialize_prompt("")
+        let wire2 = ""
+        for m in mat2.wire.messages { wire2.push(m.content); wire2.push("\n") }
+        assert wire2.contains("CLOCK_SKEW_GUARD_V10") && wire2.contains("MEMORY_BANK")
+
+        // Verify all 4 new v10 pure SDK tools!
+        let rec_out = s2.execute_tool(.RecallMemoryBank { query: "login session ttl", top_k: 4 })
+        assert rec_out.ok && rec_out.payload_json.contains("CLOCK_SKEW_GUARD_V10")
+        let cm_out = s2.execute_tool(.ConsolidateMemory { session_id: "session_2" })
+        assert cm_out.ok && cm_out.payload_json.contains("\"consolidation_runs\"")
     }
 }

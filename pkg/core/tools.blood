@@ -102,4 +102,8 @@ pub enum ToolCall {
     ExtractSteinerSubgraph { query: str, max_terminals: u64 }
     InspectCommunityInsights { query: Option<str>, max_communities: u64 }
     QueryTemporalTimeline { fact_key: Option<str>, include_invalidated: bool, limit: u64 }
+    ConsolidateMemory { session_id: str }
+    RecallMemoryBank { query: str, top_k: u64 }
+    BeginSubtask { subtask_id: str, goal: str }
+    FinishSubtask { subtask_id: str, outcome: str, keep_resources: Vec<str> }
 }

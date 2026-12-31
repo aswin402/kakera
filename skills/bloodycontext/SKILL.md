@@ -1,30 +1,29 @@
 ---
 name: bloodycontext
-description: Use BloodyContext (native Blood zero-LLM context compiler & Unified ContextGraph v9) for O(diff)/O(match) precision workspace editing, Context Diet discipline, MAGMA/PathRAG/PCST/Leiden/Graphiti graph queries, Skill & Spec lifecycle management, DOX drift checks, and lossless artifact:// retrieval across 4K SLMs through 1M LLMs.
+description: Use BloodyContext (native Blood zero-LLM context compiler & Unified ContextGraph v10) for O(diff)/O(match) precision workspace editing, static call/import ripple analysis (impact_ripple, map_code_to_tests, trace_to_code), scoped subtask Context-Folding, cross-session MemoryBank consolidation, MAGMA/PathRAG/PCST/Leiden/Graphiti graph queries, Skill & Spec lifecycle management, DOX drift checks, and lossless artifact:// retrieval across 4K SLMs through 1M LLMs.
 ---
 
-# BloodyContext — Context Diet & Unified ContextGraph v9 Playbook
+# BloodyContext — Context Diet & Unified ContextGraph v10 Playbook
 
-Treat context like a compiler budget, not a chat log. Every bloated file dump, raw ANSI test log, stale config fact, or shipped spec you pull into the window gets re-billed on every turn and crowds out Turn-1 invariants.
+Treat context like a compiler budget, not a chat log. Every bloated file dump, raw ANSI test log, messy debug detour, stale config fact, or shipped spec you pull into the window gets re-billed on every turn and crowds out Turn-1 invariants.
 
-## 1. Context Diet (`O(match)` Reads & `O(diff)` Edits)
-- **Never dump a whole file when a slice or symbol suffices:** Use `bloodycontext_grep_workspace` to locate exact lines, then `bloodycontext_read_slice(path, start_line, end_line, symbol_name)` to inspect only what you need.
-- **Edit with diffs, not rewrites:** Prefer `bloodycontext_patch_apply(path, unified_diff)` so edits scale as `O(diff)` atomically, update SSA liveness, and track DOX drift automatically.
-- **Retrieve compressed artifacts only on demand:** When you see `[artifact://<sha256> ...]` or `[SHARED_CTX ...]` handles, read the summary/outliers first; call `bloodycontext_fetch_artifact` or `bloodycontext_search_artifact` only if exact lines are required.
+## 1. Context Diet & Static Codebase Graph (`O(match)`, `O(diff)`, `O(graph)`)
+- **Analyze ripple impact before editing:** Call `bloodycontext_impact_ripple(path, symbol_name, max_hops)` (`edit2ripple`) to find exact callers, callsites, and affected tests across the repo without reading unrelated files.
+- **Find exact covering tests:** Call `bloodycontext_map_code_to_tests(path, max_results)` (`code2test`) instead of grepping the entire test suite.
+- **Slice panics & stack traces directly:** Call `bloodycontext_trace_to_code(stacktrace, context_lines)` (`trace2code`) to extract only the exact fault lines and enclosing symbol names.
+- **Never dump a whole file when a slice or symbol suffices:** Use `bloodycontext_grep_workspace` to locate exact lines, then `bloodycontext_read_slice(path, start_line, end_line, symbol_name)` to inspect only what you need, and edit via atomic `bloodycontext_patch_apply(path, unified_diff)`.
 
-## 2. Frontier ContextGraph v9 Queries (55 MCP Tools)
-- **Multi-Hop Causal & Relational Paths (MAGMA + PathRAG):** Call `bloodycontext_query_context_paths(query, max_paths, max_hops)` to classify query intent (`CausalDebug`, `TemporalEvolution`, `SkillSpec`, `GlobalSynthesis`, `Balanced`) and retrieve hub-dampened multi-hop reasoning chains without star-hub distraction.
-- **Connected Reasoning Subgraphs (G-Retriever PCST):** Call `bloodycontext_extract_steiner_subgraph(query, max_terminals)` to extract the minimum-cost connected Prize-Collecting Steiner Tree preserving essential intermediate bridge decisions between active terminals.
-- **Cross-Subsystem Overview (G-Memory Leiden):** Call `bloodycontext_inspect_community_insights(query, max_communities)` before synthesizing global architecture summaries across multiple subsystems so compacted decisions from every Leiden community are surfaced cleanly.
-- **Bi-Temporal Fact Timeline (Graphiti):** Call `bloodycontext_query_temporal_timeline(fact_key, include_invalidated, limit)` to audit active configuration facts or trace non-destructive historical supersession (`valid_from_turn`, `invalid_at_turn`, `superseded_by_node`).
+## 2. Scoped Subtask Context-Folding & Cross-Session MemoryBank (62 MCP Tools)
+- **Isolate messy debugging inside scoped subtasks:** Call `bloodycontext_begin_subtask(subtask_id, goal)` before multi-file exploration or failing test loops, then call `bloodycontext_finish_subtask(subtask_id, outcome, keep_resources)` to fold all noisy scratchpad nodes into one dense Observation block while keeping modified files live and preserving the outer KV prefix.
+- **Consolidate & recall across sessions:** Call `bloodycontext_consolidate_memory(session_id)` (or run `bloodycontext consolidate --dir <wal>`) at session end to run zero-LLM sleep consolidation into `memory_bank.json`, and `bloodycontext_recall_memory_bank(query, top_k)` to retrieve prior-session fix recipes, gotchas, and decisions with SE concept expansion.
 
-## 3. Lifecycle Discipline (Skills, Specs & ContextGraph)
-- **Skills:** Load domain skills via `bloodycontext_manage_skill(action="load", ...)` and unload them (`action="unload"`) when switching subtasks — BloodyContext collapses them to ~18-token `L1` badges and auto-reloads them across `SkillGuides` edges when you return to guided files.
-- **Specs:** Track features with `bloodycontext_manage_spec(action="create"|"update"|"ship"|"archive", ...)`. Shipping a spec automatically shrinks it to an `L1` badge backed losslessly in `MerkleStore`.
-- **Inspect & Trace:** Use `bloodycontext_inspect_context_graph`, `bloodycontext_query_by_badge`, and `bloodycontext_trace_node_lineage` before guessing forgotten Turn-1 goals or prior decisions.
+## 3. Frontier ContextGraph Queries (MAGMA, PathRAG, PCST, G-Memory, Graphiti)
+- **Multi-Hop Causal & Relational Paths:** Call `bloodycontext_query_context_paths(query, max_paths, max_hops)` for intent classification and hub-dampened relational chains.
+- **Connected Reasoning Subgraphs:** Call `bloodycontext_extract_steiner_subgraph(query, max_terminals)` for minimum-cost Prize-Collecting Steiner Tree bridge preservation.
+- **Cross-Subsystem Overview:** Call `bloodycontext_inspect_community_insights(query, max_communities)` for Leiden hierarchical community summaries.
+- **Bi-Temporal Fact Timeline:** Call `bloodycontext_query_temporal_timeline(fact_key, include_invalidated, limit)` to audit active configuration facts or full supersession lineage.
 
-## 4. DOX Contracts, Zero-LLM Learn & Auto-Clarity
-- **Mandatory DOX Pass:** Before finishing meaningful edits, call `bloodycontext_check_dox_drift` to confirm zero dirty scopes, zero unverified `Verification` commands, and zero parent-weakening conflicts.
-- **Learn from failures:** Call `bloodycontext_learn_from_session` (or run `bloodycontext learn --dir <wal>`) to compile resolved `FixedBy` chains and decision outcomes into permanent `AGENTS.md` guidance.
-- **Auto-Clarity Override:** Never abbreviate or elide security warnings, destructive migrations (`DROP TABLE`, `rm -rf`), authentication boundaries, or irreversible instructions.
-- **Pre-Model Shell Squeezing & Setup:** Run `bloodycontext doctor` to verify all 55 MCP tools + harness health, `bloodycontext setup` to wire installed agents surgically, and pipe noisy build/test commands through `bloodycontext squeeze` (or enable the `PreToolUse` Bash hook) so repetitive stdout collapses before entering the context window.
+## 4. Lifecycle, DOX Contracts, External Eval & Setup
+- **Skills & Specs:** Use `bloodycontext_manage_skill` (`load`/`unload`/`list`) and `bloodycontext_manage_spec` (`create`/`update`/`ship`/`archive`/`list`) so inactive skills and shipped specs stay collapsed as ~18-token `L1` badges backed losslessly in `MerkleStore`.
+- **Mandatory DOX Pass & Learn:** Call `bloodycontext_check_dox_drift` before finishing edits and `bloodycontext_learn_from_session` to mine resolved `FixedBy` rules for `AGENTS.md`.
+- **External Benchmarks & Diagnostics:** Run `bloodycontext eval --trace FILE --format auto|jsonl|locomo|longmemeval`, `bloodycontext doctor` (verifies all 62 MCP tools), `bloodycontext setup` (wires 9 coding agents), and pipe noisy shell runs through `bloodycontext squeeze`.

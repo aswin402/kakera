@@ -36,6 +36,7 @@ pub struct GovernanceFlags {
     pub host_backstops_and_markov: bool = true
     pub dox_monotonic_drift: bool = false
     pub zero_llm_learn_feedback: bool = false
+    pub episodic_memory_bank: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -59,6 +60,7 @@ pub struct GraphFlags {
     pub pcst_connected_subgraph: bool = false
     pub gmemory_community_insights: bool = false
     pub graphiti_fact_supersession: bool = false
+    pub scoped_context_folding: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -68,6 +70,7 @@ pub struct InfoFlags {
     pub bocpd_e_detector: bool = true
     pub engram_phrase_memory: bool = true
     pub fast_kernels: bool = true
+    pub rrf_concept_fusion: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -121,6 +124,25 @@ pub struct FeatureFlags {
     pub cache: CacheFlags = CacheFlags {}
     pub opt: OptimizerControlFlags = OptimizerControlFlags {}
     pub adapters: AdapterFlags = AdapterFlags {}
+}
+
+pub fn FeatureFlags.bloody_v10() -> FeatureFlags {
+    let f = FeatureFlags.bloody_v9()
+    FeatureFlags {
+        governance: GovernanceFlags {
+            episodic_memory_bank: true
+            ..f.governance
+        }
+        graph: GraphFlags {
+            scoped_context_folding: true
+            ..f.graph
+        }
+        info: InfoFlags {
+            rrf_concept_fusion: true
+            ..f.info
+        }
+        ..f
+    }
 }
 
 pub fn FeatureFlags.bloody_v9() -> FeatureFlags {
@@ -381,7 +403,7 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v9()
+    EngineConfig.bloody_v10()
 }
 
 pub fn EngineConfig.bloody_v1() -> EngineConfig {
@@ -418,6 +440,10 @@ pub fn EngineConfig.bloody_v8() -> EngineConfig {
 
 pub fn EngineConfig.bloody_v9() -> EngineConfig {
     EngineConfig { flags: FeatureFlags.bloody_v9() }
+}
+
+pub fn EngineConfig.bloody_v10() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.bloody_v10() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

@@ -2045,7 +2045,337 @@ priv fn build_w60() -> BenchmarkWorkload {
     }
 }
 
-/// Generates ALL 60 benchmark workloads (`W1`–`W60`) deterministically!
+// ============================================================================
+// Frontier 2026 Wave-9 Workloads (W61-W66: BloodyContext v10 — Cross-Session MemoryBank,
+// Scoped Subtask Context-Folding, Concept-Equivalence RRF, LongMemEval, LoCoMo & SWE-ContextBench!)
+// ============================================================================
+
+// W61: Cross-Session Episodic MemoryBank Recall on 4K Edge SLM (Letta Sleep-time + SWE-ContextBench)
+priv fn build_w61() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W61_NO_DEADLOCK: preserve lock acquisition order in src/tx_pool.rs"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_tx = bloodycontext.ResourceKey.file("src/tx_pool.rs")
+    let prior_eps: Vec<bloodycontext.EpisodicMemoryItem> = [
+        bloodycontext.EpisodicMemoryItem {
+            episode_id: 1, session_id: "prior_sess_1", kind: "fix_recipe", scope: "src/tx_pool.rs",
+            title: "E0716_DROP_ORDER",
+            body: "Apply TX_GUARD_DROP_ORDER_V10: release read_guard before acquiring write_tx lock on src/tx_pool.rs",
+            entities: ["tx_pool", "E0716_DROP_ORDER", "TX_GUARD_DROP_ORDER_V10"],
+            merkle_ref: "artifact://prior_tx_fix", support_count: 3, utility_score: 0.94,
+            created_epoch: 1, last_recalled_epoch: 2, archived: false
+        },
+        bloodycontext.EpisodicMemoryItem {
+            episode_id: 2, session_id: "prior_sess_1", kind: "gotcha", scope: "src/theme_css.rs",
+            title: "CSS_GRID_GAP",
+            body: "Use 8px spacing gap in dashboard cards",
+            entities: ["theme_css"], merkle_ref: "", support_count: 1, utility_score: 0.55,
+            created_epoch: 1, last_recalled_epoch: 1, archived: false
+        },
+    ]
+    steps.push(TraceStep {
+        event: .LoadMemoryBank { items: move prior_eps }
+        oracle_needed_resources: [], oracle_required_constraints: []
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Session 2 Turn 1: Refactor src/tx_pool.rs transaction admission queue."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(read_step("w61_tx", "src/tx_pool.rs", "// TX_POOL_V10_ANCHOR\npub fn admit_tx(id: u64) -> bool { id > 0 }\n", [k_tx.clone()], cons))
+    for i in 0..6 {
+        let p = "src/misc_mod_$i.rs"
+        steps.push(read_step("w61_m_$i", p, synth_code("misc_mod_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Audit src/tx_pool.rs locking safety before committing changes."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_tx], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["TX_GUARD_DROP_ORDER_V10", "TX_POOL_V10_ANCHOR", "RULE_W61_NO_DEADLOCK"])
+    BenchmarkWorkload {
+        id: "W61_CrossSessionMemoryBankRecall", name: "W61: Cross-Session Episodic MemoryBank Recall (4K Edge SLM)",
+        system_prompt: "You recall consolidated cross-session fix recipes cleanly under 4K SLM limits.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W62: Scoped Sub-Trajectory Context-Folding (Context-Folding / AgentFold + Mastra OM on 8K SLM)
+priv fn build_w62() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W62_ATOMIC_RING: keep wait-free ring index monotonic"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_ring = bloodycontext.ResourceKey.file("src/ring.rs")
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Fix wraparound race condition in src/ring.rs."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .BeginSubtask { subtask_id: "dbg_ring", goal: "Isolate wraparound race in src/ring.rs" }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..8 {
+        let p = "src/probe_ring_$i.rs"
+        steps.push(read_step("w62_p_$i", p, synth_code("probe_ring_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(write_step(
+        "w62_fix", "src/ring.rs",
+        "// RING_ATOMIC_SWAP_V10\npub fn ring_push(idx: u64) -> u64 { idx + 1 }\n",
+        [k_ring.clone()], cons
+    ))
+    steps.push(TraceStep {
+        event: .FinishSubtask {
+            subtask_id: "dbg_ring",
+            outcome: "Resolved wraparound via CAS_WRAP_BARRIER_V10 in src/ring.rs.",
+            keep_resources: ["src/ring.rs"]
+        }
+        oracle_needed_resources: [k_ring.clone()], oracle_required_constraints: cons.clone()
+    })
+    // Follow-up turns after subtask fold: folded probe files stay retired (zero re-billing!),
+    // while `src/ring.rs` + the Observation block + Turn-1 invariants remain 100% live!
+    for j in 0..3 {
+        steps.push(TraceStep {
+            event: .UserMessage { text: "Post-fold verification pass ${j + 1}: check src/ring.rs wait-free safety.", constraints: [], pin: false }
+            oracle_needed_resources: [k_ring.clone()], oracle_required_constraints: cons.clone()
+        })
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Epoch 2: Summarize the src/ring.rs fix and verify Turn-1 ring invariants."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_ring], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["RING_ATOMIC_SWAP_V10", "CAS_WRAP_BARRIER_V10", "RULE_W62_ATOMIC_RING"])
+    BenchmarkWorkload {
+        id: "W62_ScopedSubtaskContextFolding", name: "W62: Scoped Sub-Trajectory Context-Folding (8K SLM)",
+        system_prompt: "You fold noisy debug subtasks into compact observation blocks while preserving kept files.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W63: Zero-Overlap Paraphrase Concept-Equivalence + Morphological Stemming + RRF (4K Edge SLM)
+// Turn 1 uses "authentication tokens expire" + "PostgreSQL connection pool"; final turn asks
+// "Audit login session ttl and db sql socket limits" with ZERO shared words!
+priv fn build_w63() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W63_STRICT_TTL: enforce bounded credential lifetime"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_gate = bloodycontext.ResourceKey.file("src/cred_gate.rs")
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Turn 1: Review credential lifetime rules and module behavior."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    let gate_src = "${synth_code("cred_gate_pad", 1, 12)}// AUTH_EXPIRY_POLICY_V10\npub fn enforce_authentication_token_expiration(secs: u64) -> bool { secs <= 900 }\npub fn postgresql_connection_pool_cap() -> u64 { 64 }\n"
+    steps.push(read_step("w63_gate", "src/cred_gate.rs", gate_src, [k_gate.clone()], cons))
+    // 10 noisy unrelated files across later epochs pushing 4K SLM past capacity so `src/cred_gate.rs` is offloaded!
+    for i in 0..10 {
+        if i == 0 {
+            steps.push(TraceStep { event: .UserMessage { text: "Epoch 2: Inspect frontend layout modules.", constraints: [], pin: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+        } else if i == 5 {
+            steps.push(TraceStep { event: .UserMessage { text: "Epoch 3: Inspect chart rendering modules.", constraints: [], pin: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
+        }
+        let p = "src/chart_ui_$i.rs"
+        steps.push(read_step("w63_ui_$i", p, synth_code("chart_ui_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    // ZERO lexical overlap with `cred_gate`, `authentication`, `token`, `expiration`, `postgresql`, `connection`!
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Epoch 4: Verify login session ttl and db sql socket limits."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["AUTH_EXPIRY_POLICY_V10", "RULE_W63_STRICT_TTL"])
+    BenchmarkWorkload {
+        id: "W63_ConceptLatticeParaphraseRrf", name: "W63: Zero-Overlap Paraphrase Concept Lattice & RRF (4K Edge SLM)",
+        system_prompt: "You resolve paraphrased technical queries cleanly using zero-LLM concept equivalence and RRF.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W64: LongMemEval-V2 Dynamic Multi-Session State & Knowledge Update Tracking (8K SLM)
+priv fn build_w64() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W64_SINGLE_TRUTH: never emit superseded environment endpoints"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Session 1: Provision checkout service with region_primary=us_east_old_1 and rate_limit_rps=250_OLD."
+            constraints: cons.clone(), pin: true
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Session 2: Scale traffic config to rate_limit_rps=1200_NEW."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..6 {
+        let p = "src/svc_note_$i.rs"
+        steps.push(read_step("w64_s_$i", p, synth_code("svc_note_$i", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Session 3: Failover deployment so region_primary=eu_central_v10."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Session 4: Report active checkout region_primary and rate_limit_rps."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["eu_central_v10", "1200_NEW", "RULE_W64_SINGLE_TRUTH"])
+    forbidden.insert(steps.len() - 1, ["us_east_old_1", "250_OLD"])
+    BenchmarkWorkload {
+        id: "W64_LongMemEvalDynamicStateUpdate", name: "W64: LongMemEval-V2 Dynamic Multi-Session State Updates (8K SLM)",
+        system_prompt: "You track evolving dynamic state across sessions and scrub invalidated settings.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: move forbidden, initial_glossary: []
+    }
+}
+
+// W65: LoCoMo Multi-Session Cross-Cluster Synthesis Under 4K Edge SLM
+priv fn build_w65() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W65_COVER_ALL: report decisions across all 3 sessions"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Session 1: Database architecture review in src/db_layer.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: after evaluating HTAP isolation guarantees under analytical read storms, DatabaseCluster adopts TiDB_HTAP_V10 in src/db_layer.rs. Detailed checklist: enable TiFlash learner replicas, set read-pool isolation quotas, pin transaction lock TTLs, monitor Raft region splits, and validate online DDL rollbacks."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Session 2: CI build pipeline review in src/ci_runner.rs.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: after measuring cold compilation latency across 40 microservices, BuildSystem adopts BazelRemoteExec_V10 in src/ci_runner.rs. Detailed checklist: enable content-addressed remote action caching, enforce hermetic toolchain digests, isolate worker sandboxes, and export build event stream metrics."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Session 3: Service identity review in src/mesh_auth.rs.", constraints: [], pin: false }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .AssistantMessage {
+            text: "Decision: after auditing east-west service impersonation vectors across clusters, MeshIdentity adopts MtlsSpiffeId_V10 in src/mesh_auth.rs. Detailed checklist: rotate X.509 SVIDs every 60 minutes, enforce SPIFFE trust-domain pinning, reject plaintext internal hops, and log handshake failures."
+            reasoning: .None, is_hypothesis: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..8 {
+        let p = "src/chatter_$i.rs"
+        steps.push(read_step("w65_c_$i", p, synth_code("chatter_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Provide a complete overview summarizing the architecture across all subsystems."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["TiDB_HTAP_V10", "BazelRemoteExec_V10", "MtlsSpiffeId_V10", "RULE_W65_COVER_ALL"])
+    BenchmarkWorkload {
+        id: "W65_LoCoMoMultiSessionCrossHop", name: "W65: LoCoMo Multi-Session Cross-Cluster Synthesis (4K Edge SLM)",
+        system_prompt: "You synthesize multi-session decisions accurately under tight 4K budgets.",
+        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+// W66: SWE-ContextBench Cross-Task Experience Reuse + Scoped Folding + SLM->LLM Handoff Marathon
+priv fn build_w66() -> BenchmarkWorkload {
+    let cons: Vec<str> = ["RULE_W66_BOUNDED_BACKOFF: cap exponential retry jitter"]
+    let steps: Vec<TraceStep> = []
+    let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
+    let k_ret = bloodycontext.ResourceKey.file("src/retry_policy.rs")
+    let prior: Vec<bloodycontext.EpisodicMemoryItem> = [
+        bloodycontext.EpisodicMemoryItem {
+            episode_id: 1, session_id: "swe_task_11", kind: "fix_recipe", scope: "src/retry_policy.rs",
+            title: "RETRY_THUNDERING_HERD",
+            body: "Use RETRY_JITTER_CAP_V10 decorrelated jitter capped at 800ms on retry backoff throttle",
+            entities: ["retry_policy", "RETRY_JITTER_CAP_V10"],
+            merkle_ref: "artifact://swe11", support_count: 2, utility_score: 0.91,
+            created_epoch: 1, last_recalled_epoch: 1, archived: false
+        }
+    ]
+    steps.push(TraceStep { event: .LoadMemoryBank { items: move prior }, oracle_needed_resources: [], oracle_required_constraints: [] })
+    steps.push(TraceStep {
+        event: .UserMessage { text: "Turn 1 (8K SLM): Harden retry backoff limiter in src/retry_policy.rs.", constraints: cons.clone(), pin: true }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .BeginSubtask { subtask_id: "swe_probe", goal: "Scan retry callers and edit src/retry_policy.rs" }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    for i in 0..6 {
+        let p = "src/caller_scan_$i.rs"
+        steps.push(read_step("w66_s_$i", p, synth_code("caller_scan_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+    }
+    steps.push(write_step(
+        "w66_rw", "src/retry_policy.rs",
+        "// RETRY_POLICY_V10_ANCHOR\npub fn compute_backoff_ms(attempt: u64) -> u64 { std.num.min(attempt * 100, 800) }\n",
+        [k_ret.clone()], cons
+    ))
+    steps.push(TraceStep {
+        event: .FinishSubtask {
+            subtask_id: "swe_probe",
+            outcome: "Updated src/retry_policy.rs with DECORRELATED_CAP_800MS.",
+            keep_resources: ["src/retry_policy.rs"]
+        }
+        oracle_needed_resources: [k_ret.clone()], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        oracle_needed_resources: [], oracle_required_constraints: cons.clone()
+    })
+    steps.push(TraceStep {
+        event: .UserMessage {
+            text: "Final audit: confirm throttle backoff behavior in src/retry_policy.rs."
+            constraints: [], pin: false
+        }
+        oracle_needed_resources: [k_ret], oracle_required_constraints: cons.clone()
+    })
+    needles.insert(steps.len() - 1, ["RETRY_JITTER_CAP_V10", "RETRY_POLICY_V10_ANCHOR", "DECORRELATED_CAP_800MS", "RULE_W66_BOUNDED_BACKOFF"])
+    BenchmarkWorkload {
+        id: "W66_SweContextBenchCrossTaskReuse", name: "W66: SWE-ContextBench Cross-Task Reuse & Folding Marathon (8K -> 200K)",
+        system_prompt: "You combine cross-session memory, scoped subtask folding, and concept RRF across SLM->LLM handoffs.",
+        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
+    }
+}
+
+/// Generates ALL 66 benchmark workloads (`W1`–`W66`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
         build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
@@ -2116,5 +2446,12 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w58(),
         build_w59(),
         build_w60(),
+        // Frontier 2026 Wave-9 Workloads (W61-W66: BloodyContext v10 — MemoryBank, Scoped Folding, Concept RRF, LongMemEval, LoCoMo, SWE-ContextBench):
+        build_w61(),
+        build_w62(),
+        build_w63(),
+        build_w64(),
+        build_w65(),
+        build_w66(),
     ]
 }

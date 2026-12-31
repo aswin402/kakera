@@ -1,0 +1,549 @@
+namespace bloodycontext.store
+
+// Workspace-Wide Static Codebase Call/Import Graph & Ripple-Impact Retrieval (`Agent Retrieval Bench 2026`):
+//   - `impact_ripple(path, symbol, max_hops)` (`edit2ripple`): multi-hop reverse caller/importer impact map
+//   - `map_code_to_tests(path, max_results)` (`code2test`): exact covering test files & inline test detection
+//   - `trace_to_code(stacktrace, context_lines)` (`trace2code`): multi-language panic/traceback frame slicer
+// 100% confined to `WorkspaceJail` (`lstat` symlink blocking, zero external deps, zero LLM calls!).
+
+@derive(Show, std.Json)
+pub struct CallerSite {
+    pub rel_path: str
+    pub line_no: u64
+    pub symbol: str
+    pub preview: str
+}
+
+@derive(Show, std.Json)
+pub struct ImpactedFile {
+    pub rel_path: str
+    pub hop: u64
+    pub impact_score: f64
+    pub matched_symbols: Vec<str>
+    pub is_test: bool
+}
+
+@derive(Show, std.Json)
+pub struct ImpactRippleReport {
+    pub target_path: str
+    pub target_symbol: Option<str>
+    pub files_indexed: u64
+    pub impacted_files: Vec<ImpactedFile>
+    pub caller_sites: Vec<CallerSite>
+    pub affected_tests: Vec<str>
+}
+
+@derive(Show, std.Json)
+pub struct TestMatch {
+    pub rel_path: str
+    pub confidence: f64
+    pub reason: str
+}
+
+@derive(Show, std.Json)
+pub struct CodeToTestsReport {
+    pub target_path: str
+    pub files_indexed: u64
+    pub has_inline_tests: bool
+    pub tests: Vec<TestMatch>
+}
+
+@derive(Show, std.Json)
+pub struct TraceFrameSlice {
+    pub rel_path: str
+    pub line_no: u64
+    pub enclosing_symbol: Option<str>
+    pub snippet: str
+}
+
+@derive(Show, std.Json)
+pub struct TraceToCodeReport {
+    pub frames_parsed: u64
+    pub frames_resolved: u64
+    pub slices: Vec<TraceFrameSlice>
+}
+
+priv struct IndexedSourceFile {
+    pub rel_path: str
+    pub stem: str
+    pub is_test: bool
+    pub has_inline_tests: bool
+    pub defined_symbols: Vec<str>
+    pub referenced_idents: Set<str>
+    pub import_hints: Vec<str>
+    pub content: str
+}
+
+priv fn is_source_filename(name: str) -> bool {
+    let l = std.text.ascii_lower_str(name)
+    l.ends_with(".blood") || l.ends_with(".rs") || l.ends_with(".py")
+        || l.ends_with(".ts") || l.ends_with(".tsx") || l.ends_with(".js") || l.ends_with(".jsx")
+        || l.ends_with(".go") || l.ends_with(".c") || l.ends_with(".h")
+        || l.ends_with(".cpp") || l.ends_with(".hpp") || l.ends_with(".java") || l.ends_with(".rb")
+}
+
+priv fn path_stem_lower(rel_path: str) -> str {
+    let norm = rel_path.replace("\\", "/")
+    let parts = norm.split("/")
+    let base = if parts.is_empty() { norm } else { parts[parts.len() - 1].clone() }
+    let low = std.text.ascii_lower_str(base)
+    if (try low.find(".")).ok() is .Some(dot) {
+        low[0..dot].clone()
+    } else {
+        low
+    }
+}
+
+priv fn is_test_path(rel_path: str) -> bool {
+    let low = std.text.ascii_lower_str(rel_path.replace("\\", "/"))
+    low.starts_with("tests/") || low.starts_with("test/")
+        || low.contains("/tests/") || low.contains("/test/") || low.contains("/__tests__/")
+        || low.contains("_test.") || low.contains("_tests.") || low.contains(".test.") || low.contains(".spec.")
+        || low.starts_with("test_") || low.contains("/test_")
+}
+
+priv fn detect_inline_tests(text: str) -> bool {
+    text.contains("\ntest \"") || text.starts_with("test \"")
+        || text.contains("#[test]") || text.contains("#[cfg(test)]")
+        || text.contains("def test_") || text.contains("func Test")
+        || text.contains("describe(\"") || text.contains("describe('")
+}
+
+priv fn extract_import_hints(text: str) -> Vec<str> {
+    let hints: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for raw_ln in text.lines() {
+        let t = raw_ln.trim()
+        if t.starts_with("use ") || t.starts_with("import ") || t.starts_with("from ")
+            || t.starts_with("mod ") || t.contains("require(") || t.starts_with("#include ") {
+            let low = std.text.ascii_lower_str(t)
+            for tok in bloodycontext.info.tokenize_info_terms(low) {
+                if tok.len() >= 3 && tok != "use" && tok != "import" && tok != "from" && tok != "pub"
+                    && tok != "crate" && tok != "std" && tok != "super" && tok != "self"
+                    && tok != "require" && tok != "include" && tok != "mod" {
+                    if seen.insert(tok.clone()) && hints.len() < 48 {
+                        hints.push(tok.clone())
+                    }
+                }
+            }
+        }
+    }
+    hints
+}
+
+priv fn collect_workspace_sources(jail: WorkspaceJail, max_files: u64) -> Vec<IndexedSourceFile> needs { std.sys.Fs } {
+    let lim = std.num.clamp(max_files, 1, 512)
+    let out: Vec<IndexedSourceFile> = []
+    let queue: std.VecDeque<(str, u64)> = std.VecDeque.new()
+    queue.push_back(("", 0))
+    while queue.pop_front() is .Some((rel_dir, depth)) {
+        if out.len() >= lim || depth > 8 { break }
+        let entries = try {
+            if rel_dir.is_empty() {
+                std.sys.Fs.list(jail.root_dir)?
+            } else {
+                std.sys.Fs.list(std.path.join(jail.root_dir, rel_dir))?
+            }
+        } catch { std.sys.IoError { .. } => continue }
+        for de in entries {
+            if out.len() >= lim { break }
+            if de.name.starts_with(".") || de.name == "target" || de.name == "node_modules"
+                || de.name == "dist" || de.name == "build" || de.name == "vendor" {
+                continue
+            }
+            let child_rel = if rel_dir.is_empty() { de.name.clone() } else { "$rel_dir/${de.name}" }
+            let child_full = std.path.join(jail.root_dir, child_rel)
+            let st = try { std.sys.Fs.lstat(child_full)? } catch { std.sys.IoError { .. } => continue }
+            if st.kind == .Symlink { continue }
+            if st.kind == .Dir {
+                queue.push_back((move child_rel, depth + 1))
+            } else if st.kind == .File && is_source_filename(de.name) {
+                let raw_b = try { std.sys.Fs.read_regular_bounded_nofollow(child_full, 262_144)? } catch { std.sys.IoError { .. } => continue }
+                let text = try { raw_b.to_str()? } catch { std.Malformed { .. } => continue }
+                let spans = bloodycontext.transform.extract_symbol_spans(text)
+                let defs: Vec<str> = []
+                let def_seen: Set<str> = Set.new()
+                for sp in spans {
+                    let sname = sp.name.trim()
+                    if sname.len() >= 3 && def_seen.insert(sname.clone()) {
+                        defs.push(move sname)
+                    }
+                }
+                let idents = bloodycontext.transform.extract_code_identifiers(text)
+                let ref_set: Set<str> = Set.new()
+                for id in idents {
+                    if id.len() >= 3 { let _ = ref_set.insert(id.clone()) }
+                }
+                let has_inl = detect_inline_tests(text)
+                let is_t = is_test_path(child_rel) || (has_inl && child_rel.contains("test"))
+                let stem = path_stem_lower(child_rel)
+                let imps = extract_import_hints(text)
+                out.push(IndexedSourceFile {
+                    rel_path: move child_rel
+                    stem: move stem
+                    is_test: is_t
+                    has_inline_tests: has_inl
+                    defined_symbols: move defs
+                    referenced_idents: move ref_set
+                    import_hints: move imps
+                    content: move text
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn norm_rel_input(p: str) -> str {
+    let clean = p.trim().replace("\\", "/")
+    while clean.starts_with("./") { clean = clean[2..clean.len()].clone() }
+    clean
+}
+
+/// `edit2ripple`: Walks the confined workspace static dependency graph in reverse (`callee -> callers/importers`)
+/// up to `max_hops`, returning impacted files, exact `path:line` caller sites, and affected test files!
+pub fn WorkspaceJail.impact_ripple(
+    jail: WorkspaceJail,
+    rel_path: str,
+    symbol_opt: Option<str>,
+    max_hops: u64,
+) -> ImpactRippleReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+    let (target_rel, _) = validate_and_resolve_confined(jail, rel_path, false)?
+    let files = collect_workspace_sources(jail, 384)
+    let n = files.len()
+    let target_idx: Option<u64> = .None
+    for i in 0..n {
+        if files[i].rel_path == target_rel { target_idx = .Some(i); break }
+    }
+    let .Some(t_idx) = target_idx else {
+        return ImpactRippleReport {
+            target_path: move target_rel
+            target_symbol: symbol_opt.clone()
+            files_indexed: n
+            impacted_files: []
+            caller_sites: []
+            affected_tests: []
+        }
+    }
+
+    let filter_sym: Option<str> = match symbol_opt {
+        .Some(s) if !s.trim().is_empty() => .Some(s.trim())
+        _ => .None
+    }
+
+    // Build reverse adjacency (`def_file_idx -> [(caller_file_idx, matched_syms)]`).
+    let rev_adj: Vec<Vec<(u64, Vec<str>)>> = Vec.with_capacity(n)
+    for _ in 0..n { rev_adj.push([]) }
+
+    for u in 0..n {
+        let def_syms = files[u].defined_symbols
+        let u_stem = files[u].stem
+        for v in 0..n {
+            if u == v { continue }
+            let matched: Vec<str> = []
+            for sym in def_syms {
+                if u == t_idx {
+                    if filter_sym is .Some(fs) {
+                        if sym != fs && !sym.ends_with(".$fs") && !sym.ends_with("::$fs") { continue }
+                    }
+                }
+                if files[v].referenced_idents.contains(sym) {
+                    if !matched.contains(sym) && matched.len() < 8 { matched.push(sym.clone()) }
+                }
+            }
+            // Also check explicit import/module match on stem when no symbol filter or filter matches!
+            if matched.is_empty() && u_stem.len() >= 3 && filter_sym is .None {
+                if files[v].import_hints.contains(u_stem) {
+                    matched.push("import:$u_stem")
+                }
+            }
+            if !matched.is_empty() {
+                rev_adj[u].push((v, move matched))
+            }
+        }
+    }
+
+    // BFS up to `max_hops` (1..=3) computing hop distance & structural impact score.
+    let hops_lim = std.num.clamp(max_hops, 1, 3)
+    let visited: Set<u64> = Set.new()
+    let _ = visited.insert(t_idx)
+    let frontier: Vec<(u64, u64)> = [(t_idx, 0)]
+    let impacted: Vec<ImpactedFile> = []
+    let caller_sites: Vec<CallerSite> = []
+    let affected_tests: Vec<str> = []
+
+    let fi: u64 = 0
+    while fi < frontier.len() {
+        let (cur, hop) = frontier[fi]
+        fi += 1
+        if hop >= hops_lim { continue }
+        for (caller_idx, msyms) in rev_adj[cur] {
+            if !visited.insert(caller_idx) { continue }
+            let next_hop = hop + 1
+            let fan_boost = 1.0 + 0.15 * std.num.min(rev_adj[caller_idx].len(), 8).to_f64()
+            let sc = (msyms.len().to_f64() / next_hop.to_f64()) * fan_boost
+            let cf = files[caller_idx]
+            let is_t = cf.is_test || cf.has_inline_tests
+            impacted.push(ImpactedFile {
+                rel_path: cf.rel_path.clone()
+                hop: next_hop
+                impact_score: sc
+                matched_symbols: msyms.clone()
+                is_test: is_t
+            })
+            if is_t && !affected_tests.contains(cf.rel_path) {
+                affected_tests.push(cf.rel_path.clone())
+            }
+            // Collect exact `path:line` callsites for direct 1-hop callers!
+            if next_hop == 1 && caller_sites.len() < 32 {
+                let lines = cf.content.lines()
+                for li in 0..lines.len() {
+                    if caller_sites.len() >= 32 { break }
+                    let ln = lines[li]
+                    for ms in msyms {
+                        if ms.starts_with("import:") { continue }
+                        if ln.contains(ms) {
+                            let cend = ln.floor_char_boundary(std.num.min(ln.len(), 140))
+                            caller_sites.push(CallerSite {
+                                rel_path: cf.rel_path.clone()
+                                line_no: li + 1
+                                symbol: ms.clone()
+                                preview: ln[0..cend].trim()
+                            })
+                            break
+                        }
+                    }
+                }
+            }
+            frontier.push((caller_idx, next_hop))
+        }
+    }
+
+    impacted.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.impact_score, b.impact_score)
+        if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
+    }
+    ImpactRippleReport {
+        target_path: move target_rel
+        target_symbol: move filter_sym
+        files_indexed: n
+        impacted_files: move impacted
+        caller_sites: move caller_sites
+        affected_tests: move affected_tests
+    }
+}
+
+/// `code2test`: Maps any workspace source file to its covering test files (inline, direct callers, & stem matches).
+pub fn WorkspaceJail.map_code_to_tests(
+    jail: WorkspaceJail,
+    rel_path: str,
+    max_results: u64,
+) -> CodeToTestsReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+    let (target_rel, _) = validate_and_resolve_confined(jail, rel_path, false)?
+    let files = collect_workspace_sources(jail, 384)
+    let n = files.len()
+    let target_stem = path_stem_lower(target_rel)
+    let has_inline = false
+    let target_syms: Vec<str> = []
+    for f in files {
+        if f.rel_path == target_rel {
+            has_inline = f.has_inline_tests
+            target_syms = f.defined_symbols.clone()
+            break
+        }
+    }
+
+    let matches: Vec<TestMatch> = []
+    if has_inline {
+        matches.push(TestMatch {
+            rel_path: target_rel.clone()
+            confidence: 0.98
+            reason: "inline_test_blocks"
+        })
+    }
+    for f in files {
+        if f.rel_path == target_rel { continue }
+        if !(f.is_test || f.has_inline_tests) { continue }
+        let sym_hits: u64 = 0
+        for s in target_syms {
+            if f.referenced_idents.contains(s) { sym_hits += 1 }
+        }
+        let stem_hit = target_stem.len() >= 3 && (
+            f.stem == "${target_stem}_test" || f.stem == "${target_stem}_tests"
+            || f.stem == "test_$target_stem" || f.stem.contains(target_stem)
+        )
+        let imp_hit = target_stem.len() >= 3 && f.import_hints.contains(target_stem)
+        if sym_hits > 0 || stem_hit || imp_hit {
+            let conf = std.f64.clamp(
+                (if stem_hit { 0.55 } else { 0.0 })
+                + (if imp_hit { 0.25 } else { 0.0 })
+                + std.f64.min(sym_hits.to_f64() * 0.15, 0.45),
+                0.20,
+                0.96,
+            )
+            let reason = if stem_hit && sym_hits > 0 {
+                "stem_and_${sym_hits}_symbol_refs"
+            } else if sym_hits > 0 {
+                "${sym_hits}_direct_symbol_refs"
+            } else if stem_hit {
+                "filename_stem_match"
+            } else {
+                "direct_module_import"
+            }
+            matches.push(TestMatch { rel_path: f.rel_path.clone(), confidence: conf, reason: move reason })
+        }
+    }
+    matches.sort_by { a, b =>
+        let c = bloodycontext.cmp_f64_desc(a.confidence, b.confidence)
+        if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
+    }
+    let lim = std.num.clamp(max_results, 1, 32)
+    if matches.len() > lim { matches = matches.slice(0, lim) }
+    CodeToTestsReport {
+        target_path: move target_rel
+        files_indexed: n
+        has_inline_tests: has_inline
+        tests: move matches
+    }
+}
+
+priv fn extract_trace_frames(stacktrace: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let seen: Set<str> = Set.new()
+    for raw_ln in stacktrace.lines() {
+        let t = raw_ln.trim()
+        if t.is_empty() { continue }
+        // Pattern 1: Python `File "path/to/file.py", line 42`
+        if (try t.find("File \"")).ok() is .Some(fi) {
+            let after_f = t[(fi + 6)..t.len()].clone()
+            if (try after_f.find("\"")).ok() is .Some(qend) {
+                let fp = norm_rel_input(after_f[0..qend])
+                if (try after_f.find("line ")).ok() is .Some(li) {
+                    let num_s = after_f[(li + 5)..after_f.len()].clone()
+                    let nb: [u8] = num_s
+                    let j: u64 = 0
+                    while j < nb.len() && bloodycontext.is_ascii_digit(nb[j]) { j += 1 }
+                    if j > 0 {
+                        if (try std.num.parse_u64(num_s[0..j])).ok() is .Some(lno) {
+                            let k = "$fp:$lno"
+                            if seen.insert(move k) { out.push((move fp, lno)) }
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+        // Pattern 2: Generic `path/file.ext:123` (Blood, Rust, Go, Node/TS, GCC/Clang)
+        let bytes: [u8] = t
+        let n = bytes.len()
+        let i: u64 = 0
+        while i < n {
+            if bytes[i] == ':' && i + 1 < n && bloodycontext.is_ascii_digit(bytes[i + 1]) {
+                // Scan backwards for path token
+                let ps = i
+                while ps > 0 {
+                    let c = bytes[ps - 1]
+                    let ok_p = bloodycontext.is_ascii_alnum(c) || c == '/' || c == '\\' || c == '.' || c == '_' || c == '-'
+                    if !ok_p { break }
+                    ps -= 1
+                }
+                let pe = i
+                let ns = i + 1
+                let ne = ns
+                while ne < n && bloodycontext.is_ascii_digit(bytes[ne]) { ne += 1 }
+                if pe > ps + 2 && ne > ns {
+                    let cand_p = norm_rel_input(t[ps..pe])
+                    if cand_p.contains(".") && !cand_p.starts_with("http") {
+                        if (try std.num.parse_u64(t[ns..ne])).ok() is .Some(lno) {
+                            if lno > 0 {
+                                let k = "$cand_p:$lno"
+                                if seen.insert(move k) { out.push((move cand_p, lno)) }
+                            }
+                        }
+                    }
+                }
+                i = ne
+            } else {
+                i += 1
+            }
+        }
+    }
+    out
+}
+
+/// `trace2code`: Parses multi-language stack traces/diagnostics and extracts ONLY the exact
+/// confined fault lines + enclosing symbol names from `WorkspaceJail` (O(frames), zero full dumps!).
+pub fn WorkspaceJail.trace_to_code(
+    jail: WorkspaceJail,
+    stacktrace: str,
+    context_lines: u64,
+) -> TraceToCodeReport needs { std.sys.Fs } {
+    let frames = extract_trace_frames(stacktrace)
+    let ctx = std.num.clamp(context_lines, 1, 16)
+    let slices: Vec<TraceFrameSlice> = []
+    for (rel_p, lno) in frames {
+        if slices.len() >= 12 { break }
+        let resolved: Option<(str, str)> = try { validate_and_resolve_confined(jail, rel_p, false)? }
+        let .Some((norm_rel, full_p)) = move resolved else { continue }
+        let raw_b = try { std.sys.Fs.read_regular_bounded_nofollow(full_p, jail.max_file_bytes)? } catch {
+            std.sys.IoError { .. } => continue
+        }
+        let text = try { raw_b.to_str()? } catch { std.Malformed { .. } => continue }
+        let lines = text.lines()
+        if lines.is_empty() || lno == 0 || lno > lines.len() { continue }
+        let enc_sym: Option<str> = .None
+        for sp in bloodycontext.transform.extract_symbol_spans(text) {
+            if lno >= sp.start_line && lno <= sp.end_line {
+                enc_sym = .Some(sp.name.clone())
+                break
+            }
+        }
+        let s_ln = if lno > ctx { lno - ctx } else { 1 }
+        let e_ln = std.num.min(lno + ctx, lines.len())
+        let snip = ""
+        for idx in (s_ln - 1)..e_ln {
+            let mark = if idx + 1 == lno { ">>" } else { "  " }
+            snip.push("$mark L${idx + 1}: ${lines[idx]}\n")
+        }
+        slices.push(TraceFrameSlice {
+            rel_path: move norm_rel
+            line_no: lno
+            enclosing_symbol: move enc_sym
+            snippet: move snip
+        })
+    }
+    TraceToCodeReport {
+        frames_parsed: frames.len()
+        frames_resolved: slices.len()
+        slices: move slices
+    }
+}
+
+test "codegraph: confined impact_ripple (edit2ripple), map_code_to_tests (code2test) & trace_to_code (trace2code)" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/src")?
+        std.sys.Fs.make_dir_all("/repo/tests")?
+        std.sys.write_text("/repo/src/auth.rs", "pub fn VerifyJwtToken(tok: u64) -> bool {\n    tok > 0\n}\n")?
+        std.sys.write_text("/repo/src/gateway.rs", "use crate::auth::VerifyJwtToken;\npub fn HandleRequest(t: u64) -> bool {\n    VerifyJwtToken(t)\n}\n")?
+        std.sys.write_text("/repo/tests/gateway_test.rs", "use crate::gateway::HandleRequest;\n#[test]\nfn test_gateway_auth() {\n    assert!(HandleRequest(42));\n}\n")?
+
+        let jail = WorkspaceJail.new("/repo", true)
+        // 1. Multi-hop edit2ripple: editing src/auth.rs::VerifyJwtToken ripples to gateway.rs (hop 1) and gateway_test.rs (hop 2)!
+        let rip = jail.impact_ripple("src/auth.rs", .Some("VerifyJwtToken"), 3)?
+        assert rip.files_indexed == 3
+        assert rip.impacted_files.len() == 2
+        assert rip.caller_sites.len() == 2 && rip.caller_sites[1].rel_path == "src/gateway.rs" && rip.caller_sites[1].line_no == 3
+        assert rip.affected_tests.contains("tests/gateway_test.rs")
+
+        // 2. code2test maps gateway.rs -> tests/gateway_test.rs!
+        let c2t = jail.map_code_to_tests("src/gateway.rs", 8)?
+        assert c2t.tests.len() == 1 && c2t.tests[0].rel_path == "tests/gateway_test.rs"
+
+        // 3. trace2code slices exact fault frame + enclosing symbol while rejecting `../etc/passwd`!
+        let tr = "thread panicked at src/gateway.rs:3:5\n  File \"../../etc/passwd\", line 1\n"
+        let t2c = jail.trace_to_code(tr, 1)
+        assert t2c.frames_resolved == 1
+        assert t2c.slices[0].rel_path == "src/gateway.rs" && t2c.slices[0].enclosing_symbol == .Some("HandleRequest")
+        assert t2c.slices[0].snippet.contains(">> L3:     VerifyJwtToken(t)")
+    }
+}

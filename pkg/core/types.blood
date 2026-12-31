@@ -417,6 +417,7 @@ pub enum ContextCategory {
     TestOutcome
     Milestone
     Spec
+    Observation
 }
 
 pub fn ContextCategory.tag(c: ContextCategory) -> str {
@@ -433,6 +434,7 @@ pub fn ContextCategory.tag(c: ContextCategory) -> str {
         .TestOutcome => "TEST"
         .Milestone => "MILESTONE"
         .Spec => "SPEC"
+        .Observation => "OBSERVATION"
     }
 }
 
@@ -452,6 +454,8 @@ pub enum ContextBadge {
     Superseded
     ActiveSpec
     ShippedSpec
+    SubtaskFrame
+    CrossSessionMemory
 }
 
 pub fn ContextBadge.tag(b: ContextBadge) -> str {
@@ -469,6 +473,8 @@ pub fn ContextBadge.tag(b: ContextBadge) -> str {
         .Superseded => "SUPERSEDED"
         .ActiveSpec => "ACTIVE_SPEC"
         .ShippedSpec => "SHIPPED_SPEC"
+        .SubtaskFrame => "SUBTASK_FRAME"
+        .CrossSessionMemory => "CROSS_SESSION"
     }
 }
 
@@ -1445,6 +1451,24 @@ pub struct ApiUsageReport {
     pub output_tokens: u64 = 0
 }
 
+/// Cross-session episodic & procedural memory record (`Letta Sleep-time Compute` + `ACE` + `SWE-ContextBench`).
+@derive(Show, std.Json)
+pub struct EpisodicMemoryItem {
+    pub episode_id: u64
+    pub session_id: str
+    pub kind: str
+    pub scope: str
+    pub title: str
+    pub body: str
+    pub entities: Vec<str>
+    pub merkle_ref: str
+    pub support_count: u64
+    pub utility_score: f64
+    pub created_epoch: u64
+    pub last_recalled_epoch: u64
+    pub archived: bool
+}
+
 /// Input event stream fed by any host agent harness into `Engine`.
 @derive(Show, std.Json)
 pub enum TurnEvent {
@@ -1523,6 +1547,18 @@ pub enum TurnEvent {
         body: str
         status: SpecStatus
         acceptance_criteria: Vec<str>
+    }
+    BeginSubtask {
+        subtask_id: str
+        goal: str
+    }
+    FinishSubtask {
+        subtask_id: str
+        outcome: str
+        keep_resources: Vec<str>
+    }
+    LoadMemoryBank {
+        items: Vec<EpisodicMemoryItem>
     }
 }
 
