@@ -1,4 +1,4 @@
-namespace bloodycontext.adapters
+namespace kakera.adapters
 
 // Layer 7: Provider Wire Adapters, Real TITO Freeze, UTF-8-Safe PrefixCacheAligner,
 //   Dual-Timescale Profile, 3-Level ToolSkillRouter, Effect-Parameterized TTSR & SubagentCoordinator.
@@ -108,7 +108,7 @@ pub fn TtsrEngine.evaluate(mut e: TtsrEngine, stream_text: str) -> Vec<str> need
 // ============================================================================
 
 priv struct FrozenWireEntry {
-    pub content_hash: bloodycontext.ArtifactHash
+    pub content_hash: kakera.ArtifactHash
     pub wire_text: str
 }
 
@@ -131,7 +131,7 @@ pub fn TitoWireCache.new() -> TitoWireCache {
 pub fn TitoWireCache.get_or_freeze(
     mut tc: TitoWireCache,
     node_id: u64,
-    content_hash: bloodycontext.ArtifactHash,
+    content_hash: kakera.ArtifactHash,
     rendered: str,
 ) -> str {
     if tc.entries.get_view(node_id) is .Some(e) {
@@ -200,7 +200,7 @@ pub fn PrefixCacheAligner.new() -> PrefixCacheAligner {
 
 /// Pure-Blood RFC 2104 HMAC-SHA256 tenant cache salt (`hex` prefix, CVE-2025-46570 mitigation).
 pub fn compute_tenant_cache_salt(secret: str, tenant_namespace: str) -> str {
-    let key = if secret.is_empty() { "bloodycontext-ephemeral-salt" } else { secret }
+    let key = if secret.is_empty() { "kakera-ephemeral-salt" } else { secret }
     let mac = std.crypto.hmac_sha256(key, "ns:$tenant_namespace")
     let hex = std.enc.hex_32(mac)
     hex[0..16].clone()
@@ -218,9 +218,9 @@ priv fn is_volatile_prefix_line(line: str) -> bool {
     let n = b.len()
     let i: u64 = 0
     while i + 15 < n {
-        if bloodycontext.is_ascii_digit(b[i]) && bloodycontext.is_ascii_digit(b[i + 1])
-            && bloodycontext.is_ascii_digit(b[i + 2]) && bloodycontext.is_ascii_digit(b[i + 3])
-            && b[i + 4] == '-' && bloodycontext.is_ascii_digit(b[i + 5]) && bloodycontext.is_ascii_digit(b[i + 6])
+        if kakera.is_ascii_digit(b[i]) && kakera.is_ascii_digit(b[i + 1])
+            && kakera.is_ascii_digit(b[i + 2]) && kakera.is_ascii_digit(b[i + 3])
+            && b[i + 4] == '-' && kakera.is_ascii_digit(b[i + 5]) && kakera.is_ascii_digit(b[i + 6])
             && b[i + 7] == '-' && (b[i + 10] == 't' || b[i + 10] == ' ') && b[i + 13] == ':' {
             return true
         }
@@ -238,7 +238,7 @@ pub fn PrefixCacheAligner.align(
     dynamic_tail: str,
     tenant_ns: str,
     salt_secret: str,
-    pricing: bloodycontext.ProviderPricing,
+    pricing: kakera.ProviderPricing,
     bpt: f64,
     enable_hoisting: bool,
 ) -> AlignedPrompt {
@@ -405,7 +405,7 @@ pub struct KeyValuePair {
 
 @derive(Show, std.Json)
 pub struct ProviderWirePayload {
-    pub provider: bloodycontext.ProviderKind
+    pub provider: kakera.ProviderKind
     pub model_id: str
     pub system_prompt: str
     pub messages: Vec<RenderedWireMessage>
@@ -418,7 +418,7 @@ pub struct ProviderWirePayload {
 
 /// Renders the provider-specific wire payload across all 14 `ProviderKind`s with frontier hygiene!
 pub fn render_provider_wire(
-    spec: bloodycontext.ModelSpec,
+    spec: kakera.ModelSpec,
     aligned: AlignedPrompt,
     messages: Vec<RenderedWireMessage>,
     has_quarantined_content: bool,
@@ -478,7 +478,7 @@ pub fn render_provider_wire(
         .Generic => {}
     }
     if has_quarantined_content && spec.provider != .LmCachePrefix && spec.provider != .LmCacheBlend {
-        headers.push(KeyValuePair { key: "x-bloodycontext-quarantine", value: "true" })
+        headers.push(KeyValuePair { key: "x-kakera-quarantine", value: "true" })
     }
     ProviderWirePayload {
         provider: spec.provider
@@ -591,9 +591,9 @@ pub enum SubagentRole {
 pub struct SubagentLease {
     pub agent_id: str
     pub role: SubagentRole
-    pub allowed_caps: bloodycontext.ToolCapabilities
+    pub allowed_caps: kakera.ToolCapabilities
     pub locked_paths: Vec<str>
-    pub inherited_zone0_hash: bloodycontext.ArtifactHash
+    pub inherited_zone0_hash: kakera.ArtifactHash
 }
 
 pub struct SubagentCoordinator {
@@ -614,7 +614,7 @@ pub fn SubagentCoordinator.spawn(
     agent_id: str,
     role: SubagentRole,
     write_paths: Vec<str>,
-    zone0_hash: bloodycontext.ArtifactHash,
+    zone0_hash: kakera.ArtifactHash,
 ) -> Result<SubagentLease, str> {
     if role == .ScopedWriter {
         for p in write_paths {
@@ -629,14 +629,14 @@ pub fn SubagentCoordinator.spawn(
         }
     }
     let caps = match role {
-        .ReadOnly => bloodycontext.ToolCapabilities {
+        .ReadOnly => kakera.ToolCapabilities {
             reads_workspace: true
             writes_workspace: false
             exec_shell: false
             network_untrusted: false
             agent_control: false
         }
-        .ScopedWriter => bloodycontext.ToolCapabilities {
+        .ScopedWriter => kakera.ToolCapabilities {
             reads_workspace: true
             writes_workspace: true
             exec_shell: false
@@ -658,7 +658,7 @@ pub fn SubagentCoordinator.spawn(
 /// Checks whether a subagent is authorized to invoke `tool_name` under default-deny capability policy!
 pub fn SubagentCoordinator.authorize_tool(sc: SubagentCoordinator, agent_id: str, tool_name: str) -> bool {
     let .Some(lease) = sc.agents.get_view(agent_id) else { return false }
-    let req = bloodycontext.ToolCapabilities.classify(tool_name, [])
+    let req = kakera.ToolCapabilities.classify(tool_name, [])
     if req.writes_workspace && !lease.allowed_caps.writes_workspace { return false }
     if req.exec_shell && !lease.allowed_caps.exec_shell { return false }
     if req.network_untrusted && !lease.allowed_caps.network_untrusted { return false }
@@ -681,13 +681,13 @@ pub fn SubagentCoordinator.release(mut sc: SubagentCoordinator, agent_id: str) {
 
 test "adapters: TITO verbatim readback, UTF-8 PrefixCacheAligner + HMAC salt, TTSR effect, Subagent default-deny" {
     let tito = TitoWireCache.new()
-    let h = bloodycontext.ledger.hash_str("hello")
+    let h = kakera.ledger.hash_str("hello")
     let w1 = tito.get_or_freeze(1, h, "wire_v1")
     let w2 = tito.get_or_freeze(1, h, "wire_different_should_be_ignored")
     assert w1 == "wire_v1" && w2 == "wire_v1" && tito.freeze_hits == 1
 
     let al = PrefixCacheAligner.new()
-    let spec = bloodycontext.ModelSpec.anthropic_200k()
+    let spec = kakera.ModelSpec.anthropic_200k()
     let sys = "You are a systems architect.\nCurrent_time: 2026-12-30T19:00:00Z\n🔥 Unicode safe line"
     let stable = ""
     for _ in 0..110 { stable.push("Stable cached codebase knowledge block line.\n") }

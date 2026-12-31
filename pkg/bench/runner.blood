@@ -1,15 +1,15 @@
-namespace bloodycontext.bench
+namespace kakera.bench
 
 // Benchmark Runner, Single-Layer Controlled Ablations, Paired Two-Sided McNemar Significance,
 // Symmetric Real-Trace JSONL `eval`, and End-to-End Integration Verification Suite!
 
-/// Runs `bloodycontext.engine.Engine` with `config` on `workload`, returning `(StrategyMetrics, per_turn_pass_flags)`.
+/// Runs `kakera.engine.Engine` with `config` on `workload`, returning `(StrategyMetrics, per_turn_pass_flags)`.
 pub fn run_engine_on_workload(
     label: str,
-    config: bloodycontext.EngineConfig,
+    config: kakera.EngineConfig,
     workload: BenchmarkWorkload,
-) -> (StrategyMetrics, Vec<bool>) needs { bloodycontext.adapters.PatternMatcher } {
-    let eng = bloodycontext.engine.Engine.new(workload.model, config)
+) -> (StrategyMetrics, Vec<bool>) needs { kakera.adapters.PatternMatcher } {
+    let eng = kakera.engine.Engine.new(workload.model, config)
     eng.set_system_prompt(workload.system_prompt)
     for (a, b) in workload.initial_glossary {
         eng.analysis.glossary.add_synonym(a, b)
@@ -54,7 +54,7 @@ pub fn run_engine_on_workload(
         // Feed simulated API usage back into live `bytes_per_token_ema` calibrator!
         let api_in = if model.pricing.supports_prefix_cache { 0 } else { uncached }
         let api_cw = if model.pricing.supports_prefix_cache { uncached } else { 0 }
-        eng.report_api_usage(bloodycontext.ApiUsageReport {
+        eng.report_api_usage(kakera.ApiUsageReport {
             input_tokens: api_in, cache_read_tokens: shared,
             cache_creation_tokens: api_cw, output_tokens: 180
         })
@@ -162,8 +162,8 @@ pub fn run_engine_on_workload(
     (StrategyMetrics.aggregate(label, workload.id, samples, 0.0, crashes, eng.sched.lazy_sweep.total_sweeps), move pass_flags)
 }
 
-/// Runs the full 26-workload benchmark arena comparing BloodyContext v1 vs milestone presets & all 7 baselines!
-pub fn run_full_benchmark_suite() -> (Vec<StrategyMetrics>, str) needs { bloodycontext.adapters.PatternMatcher } {
+/// Runs the full 26-workload benchmark arena comparing Kakera v1 vs milestone presets & all 7 baselines!
+pub fn run_full_benchmark_suite() -> (Vec<StrategyMetrics>, str) needs { kakera.adapters.PatternMatcher } {
     let workloads = generate_all_workloads()
     let all: Vec<StrategyMetrics> = []
     let bc_passes: Vec<bool> = []
@@ -177,45 +177,45 @@ pub fn run_full_benchmark_suite() -> (Vec<StrategyMetrics>, str) needs { bloodyc
             if base == .HeadroomCrusherOnly { for p in pf { b6_passes.push(p) } }
             all.push(move m)
         }
-        let (m_v1, _) = run_engine_on_workload("LATTICE(v0.0.1)", bloodycontext.EngineConfig.with_flags(bloodycontext.FeatureFlags.lattice_v1()), wl)
+        let (m_v1, _) = run_engine_on_workload("LATTICE(v0.0.1)", kakera.EngineConfig.with_flags(kakera.FeatureFlags.lattice_v1()), wl)
         all.push(move m_v1)
-        let (m_v8, _) = run_engine_on_workload("LATTICE(v0.0.8)", bloodycontext.EngineConfig.with_flags(bloodycontext.FeatureFlags.lattice_v8()), wl)
+        let (m_v8, _) = run_engine_on_workload("LATTICE(v0.0.8)", kakera.EngineConfig.with_flags(kakera.FeatureFlags.lattice_v8()), wl)
         all.push(move m_v8)
-        let (m_v10, _) = run_engine_on_workload("LATTICE(v0.0.10)", bloodycontext.EngineConfig.with_flags(bloodycontext.FeatureFlags.lattice_v10()), wl)
+        let (m_v10, _) = run_engine_on_workload("LATTICE(v0.0.10)", kakera.EngineConfig.with_flags(kakera.FeatureFlags.lattice_v10()), wl)
         all.push(move m_v10)
-        let (m_v1, _) = run_engine_on_workload("BloodyContext(v1)", bloodycontext.EngineConfig.bloody_v1(), wl)
+        let (m_v1, _) = run_engine_on_workload("Kakera(v1)", kakera.EngineConfig.kakera_v1(), wl)
         all.push(move m_v1)
-        let (m_v2, _) = run_engine_on_workload("BloodyContext(v2)", bloodycontext.EngineConfig.bloody_v2(), wl)
+        let (m_v2, _) = run_engine_on_workload("Kakera(v2)", kakera.EngineConfig.kakera_v2(), wl)
         all.push(move m_v2)
-        let (m_v3, _) = run_engine_on_workload("BloodyContext(v3)", bloodycontext.EngineConfig.bloody_v3(), wl)
+        let (m_v3, _) = run_engine_on_workload("Kakera(v3)", kakera.EngineConfig.kakera_v3(), wl)
         all.push(move m_v3)
-        let (m_v4, _) = run_engine_on_workload("BloodyContext(v4)", bloodycontext.EngineConfig.bloody_v4(), wl)
+        let (m_v4, _) = run_engine_on_workload("Kakera(v4)", kakera.EngineConfig.kakera_v4(), wl)
         all.push(move m_v4)
-        let (m_v5, _) = run_engine_on_workload("BloodyContext(v5)", bloodycontext.EngineConfig.bloody_v5(), wl)
+        let (m_v5, _) = run_engine_on_workload("Kakera(v5)", kakera.EngineConfig.kakera_v5(), wl)
         all.push(move m_v5)
-        let (m_v6, _) = run_engine_on_workload("BloodyContext(v6)", bloodycontext.EngineConfig.bloody_v6(), wl)
+        let (m_v6, _) = run_engine_on_workload("Kakera(v6)", kakera.EngineConfig.kakera_v6(), wl)
         all.push(move m_v6)
-        let (m_v7, _) = run_engine_on_workload("BloodyContext(v7)", bloodycontext.EngineConfig.bloody_v7(), wl)
+        let (m_v7, _) = run_engine_on_workload("Kakera(v7)", kakera.EngineConfig.kakera_v7(), wl)
         all.push(move m_v7)
-        let (m_v8, _) = run_engine_on_workload("BloodyContext(v8)", bloodycontext.EngineConfig.bloody_v8(), wl)
+        let (m_v8, _) = run_engine_on_workload("Kakera(v8)", kakera.EngineConfig.kakera_v8(), wl)
         all.push(move m_v8)
-        let (m_v9, _) = run_engine_on_workload("BloodyContext(v9)", bloodycontext.EngineConfig.bloody_v9(), wl)
+        let (m_v9, _) = run_engine_on_workload("Kakera(v9)", kakera.EngineConfig.kakera_v9(), wl)
         all.push(move m_v9)
-        let (m_v10, _) = run_engine_on_workload("BloodyContext(v10)", bloodycontext.EngineConfig.bloody_v10(), wl)
+        let (m_v10, _) = run_engine_on_workload("Kakera(v10)", kakera.EngineConfig.kakera_v10(), wl)
         all.push(move m_v10)
-        let (m_v11, _) = run_engine_on_workload("BloodyContext(v11)", bloodycontext.EngineConfig.bloody_v11(), wl)
+        let (m_v11, _) = run_engine_on_workload("Kakera(v11)", kakera.EngineConfig.kakera_v11(), wl)
         all.push(move m_v11)
-        let (m_v12, _) = run_engine_on_workload("BloodyContext(v12)", bloodycontext.EngineConfig.bloody_v12(), wl)
+        let (m_v12, _) = run_engine_on_workload("Kakera(v12)", kakera.EngineConfig.kakera_v12(), wl)
         all.push(move m_v12)
-        let (m_v13, _) = run_engine_on_workload("BloodyContext(v13)", bloodycontext.EngineConfig.bloody_v13(), wl)
+        let (m_v13, _) = run_engine_on_workload("Kakera(v13)", kakera.EngineConfig.kakera_v13(), wl)
         all.push(move m_v13)
-        let (m_v14, _) = run_engine_on_workload("BloodyContext(v14)", bloodycontext.EngineConfig.bloody_v14(), wl)
+        let (m_v14, _) = run_engine_on_workload("Kakera(v14)", kakera.EngineConfig.kakera_v14(), wl)
         all.push(move m_v14)
-        let (m_v15, _) = run_engine_on_workload("BloodyContext(v15)", bloodycontext.EngineConfig.bloody_v15(), wl)
+        let (m_v15, _) = run_engine_on_workload("Kakera(v15)", kakera.EngineConfig.kakera_v15(), wl)
         all.push(move m_v15)
-        let (m_v16, _) = run_engine_on_workload("BloodyContext(v16)", bloodycontext.EngineConfig.bloody_v16(), wl)
+        let (m_v16, _) = run_engine_on_workload("Kakera(v16)", kakera.EngineConfig.kakera_v16(), wl)
         all.push(move m_v16)
-        let (m_bc, pf_bc) = run_engine_on_workload("BloodyContext(v17)", bloodycontext.EngineConfig.bloody_v17(), wl)
+        let (m_bc, pf_bc) = run_engine_on_workload("Kakera(v17)", kakera.EngineConfig.kakera_v17(), wl)
         for p in pf_bc { bc_passes.push(p) }
         all.push(move m_bc)
     }
@@ -237,36 +237,36 @@ pub fn run_full_benchmark_suite() -> (Vec<StrategyMetrics>, str) needs { bloodyc
     }
     let mc6 = mcnemar_exact_p(a6, b6)
 
-    let report = "=== BloodyContext ${workloads.len()}-Workload Benchmark Arena (W1-W26 Parity + W27-W94 Frontier v17 Observational Memory, Git Temporal Coupling & ChangeContract) ===\n\n"
+    let report = "=== Kakera ${workloads.len()}-Workload Benchmark Arena (W1-W26 Parity + W27-W94 Frontier v17 Observational Memory, Git Temporal Coupling & ChangeContract) ===\n\n"
     report.push(format_leaderboard(all))
     report.push("\nPaired Exact Two-Sided McNemar Significance (across ${bc_passes.len()} turns):\n")
-    report.push("- BloodyContext(v17) vs B3:ObsMask(M=10): wins=${mc3.a_wins} losses=${mc3.b_wins} p=${fmt_f64(mc3.exact_p_value, 6)} sig(p<0.05)=${mc3.significant_at_005}\n")
-    report.push("- BloodyContext(v17) vs B6:HeadroomCrush: wins=${mc6.a_wins} losses=${mc6.b_wins} p=${fmt_f64(mc6.exact_p_value, 6)} sig(p<0.05)=${mc6.significant_at_005}\n")
-    // Per-workload diagnostic spotlight (bottom 8 workloads for BloodyContext(v17))
+    report.push("- Kakera(v17) vs B3:ObsMask(M=10): wins=${mc3.a_wins} losses=${mc3.b_wins} p=${fmt_f64(mc3.exact_p_value, 6)} sig(p<0.05)=${mc3.significant_at_005}\n")
+    report.push("- Kakera(v17) vs B6:HeadroomCrush: wins=${mc6.a_wins} losses=${mc6.b_wins} p=${fmt_f64(mc6.exact_p_value, 6)} sig(p<0.05)=${mc6.significant_at_005}\n")
+    // Per-workload diagnostic spotlight (bottom 8 workloads for Kakera(v17))
     let bc_only: Vec<StrategyMetrics> = []
     for m in all {
-        if m.strategy == "BloodyContext(v17)" { bc_only.push(m.clone()) }
+        if m.strategy == "Kakera(v17)" { bc_only.push(m.clone()) }
     }
-    bc_only.sort_by { a, b => bloodycontext.cmp_f64_asc(a.goldilocks_score, b.goldilocks_score) }
-    report.push("\nPer-Workload Bottleneck Spotlight (Lowest 8 for BloodyContext-v17):\n")
+    bc_only.sort_by { a, b => kakera.cmp_f64_asc(a.goldilocks_score, b.goldilocks_score) }
+    report.push("\nPer-Workload Bottleneck Spotlight (Lowest 8 for Kakera-v17):\n")
     for i in 0..std.num.min(8, bc_only.len()) {
         let m = bc_only[i]
         let c_str = fmt_f64(m.total_billed_cost_usd, 4)
         report.push("  ${m.workload_id}: Goldi=${fmt_f64(m.goldilocks_score, 1)} Goldi$=${fmt_f64(m.goldi_cost_score, 1)} KV=${fmt_f64(m.kv_cache_hit_pct, 1)}% Rot=${fmt_f64(m.mean_rot_exposure, 2)} Cost=$$${c_str} Tok=${m.mean_tokens} p95=${fmt_f64(m.p95_latency_ms, 2)}ms\n")
     }
-    bc_only.sort_by { a, b => bloodycontext.cmp_f64_desc(a.p95_latency_ms, b.p95_latency_ms) }
-    report.push("\nPer-Workload Latency Spotlight (Slowest 5 for BloodyContext-v17):\n")
+    bc_only.sort_by { a, b => kakera.cmp_f64_desc(a.p95_latency_ms, b.p95_latency_ms) }
+    report.push("\nPer-Workload Latency Spotlight (Slowest 5 for Kakera-v17):\n")
     for i in 0..std.num.min(5, bc_only.len()) {
         let m = bc_only[i]
         report.push("  ${m.workload_id}: p95=${fmt_f64(m.p95_latency_ms, 2)}ms Goldi=${fmt_f64(m.goldilocks_score, 1)} Tok=${m.mean_tokens}\n")
     }
-    report.push("\nPer-Workload Delta (BloodyContext-v17 vs v16, nonzero diffs + W91..W94):\n")
+    report.push("\nPer-Workload Delta (Kakera-v17 vs v16, nonzero diffs + W91..W94):\n")
     for wl in workloads {
         let m16_opt: Option<StrategyMetrics> = .None
         let m17_opt: Option<StrategyMetrics> = .None
         for m in all {
-            if m.workload_id == wl.id && m.strategy == "BloodyContext(v16)" { m16_opt = .Some(m.clone()) }
-            if m.workload_id == wl.id && m.strategy == "BloodyContext(v17)" { m17_opt = .Some(m.clone()) }
+            if m.workload_id == wl.id && m.strategy == "Kakera(v16)" { m16_opt = .Some(m.clone()) }
+            if m.workload_id == wl.id && m.strategy == "Kakera(v17)" { m17_opt = .Some(m.clone()) }
         }
         if m16_opt is .Some(m16) && m17_opt is .Some(m17) {
             let dc = m17.total_billed_cost_usd - m16.total_billed_cost_usd
@@ -281,61 +281,61 @@ pub fn run_full_benchmark_suite() -> (Vec<StrategyMetrics>, str) needs { bloodyc
 }
 
 /// Runs single-layer controlled ablations disabling one architectural layer at a time!
-pub fn run_ablation_suite() -> str needs { bloodycontext.adapters.PatternMatcher } {
+pub fn run_ablation_suite() -> str needs { kakera.adapters.PatternMatcher } {
     let workloads = generate_all_workloads()
-    let f_full = bloodycontext.FeatureFlags.bloody_v17()
-    let configs: Vec<(str, bloodycontext.FeatureFlags)> = [
-        ("Full(BloodyContext-v17)", f_full),
-        ("-Observational_Temporal", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { observational_and_temporal: false, ..f_full.graph }, ..f_full }),
-        ("-ChangeContract_Flows", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { change_contract_and_flows: false, ..f_full.graph }, ..f_full }),
-        ("-ConceptGraph_Arch", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { concept_graph_and_arch_metrics: false, ..f_full.graph }, ..f_full }),
-        ("-HyperNary_StackScope", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { hypergraph_nary_and_stack_scope: false, ..f_full.graph }, ..f_full }),
-        ("-CodeGraph_ExploreDiff", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { codegraph_explore_and_diff: false, ..f_full.graph }, ..f_full }),
-        ("-BasinKV_DualSphere", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { basinkv_dual_sphere: false, ..f_full.graph }, ..f_full }),
-        ("-GraphRAG_DriftClaims", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { graphrag_drift_claims: false, ..f_full.graph }, ..f_full }),
-        ("-IndexedProjectGraph", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { indexed_project_graph: false, ..f_full.graph }, ..f_full }),
-        ("-EpisodicMemoryBank", bloodycontext.FeatureFlags { governance: bloodycontext.GovernanceFlags { episodic_memory_bank: false, ..f_full.governance }, ..f_full }),
-        ("-ScopedContextFolding", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { scoped_context_folding: false, ..f_full.graph }, ..f_full }),
-        ("-RRF_ConceptFusion", bloodycontext.FeatureFlags { info: bloodycontext.InfoFlags { rrf_concept_fusion: false, ..f_full.info }, ..f_full }),
-        ("-MAGMA_MultiView", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { magma_multiview_routing: false, ..f_full.graph }, ..f_full }),
-        ("-PathRAG_FlowPrune", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { pathrag_hub_dampened_flow: false, ..f_full.graph }, ..f_full }),
-        ("-PCST_SteinerBridge", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { pcst_connected_subgraph: false, ..f_full.graph }, ..f_full }),
-        ("-GMemory_Communities", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { gmemory_community_insights: false, ..f_full.graph }, ..f_full }),
-        ("-Graphiti_FactSuper", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { graphiti_fact_supersession: false, ..f_full.graph }, ..f_full }),
-        ("-QuerySafetyAbstain", bloodycontext.FeatureFlags { storage: bloodycontext.StorageFlags { query_safety_abstain: false, ..f_full.storage }, ..f_full }),
-        ("-SeverityAwareLogFp", bloodycontext.FeatureFlags { storage: bloodycontext.StorageFlags { severity_aware_log_fp: false, ..f_full.storage }, ..f_full }),
-        ("-ContrastAndCoref", bloodycontext.FeatureFlags { storage: bloodycontext.StorageFlags { contrast_and_coref_extract: false, ..f_full.storage }, ..f_full }),
-        ("-TaskTierFidelity", bloodycontext.FeatureFlags { opt: bloodycontext.OptimizerControlFlags { task_tier_adaptive_fidelity: false, ..f_full.opt }, ..f_full }),
-        ("-ANSI_TerminalScrub", bloodycontext.FeatureFlags { storage: bloodycontext.StorageFlags { ansi_terminal_scrub: false, ..f_full.storage }, ..f_full }),
-        ("-AutoClarity_Safety", bloodycontext.FeatureFlags { storage: bloodycontext.StorageFlags { auto_clarity_safety: false, ..f_full.storage }, ..f_full }),
-        ("-SpecLifecycle", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { spec_lifecycle: false, ..f_full.graph }, ..f_full }),
-        ("-DOX_MonotonicDrift", bloodycontext.FeatureFlags { governance: bloodycontext.GovernanceFlags { dox_monotonic_drift: false, ..f_full.governance }, ..f_full }),
-        ("-ZeroLLM_Learn", bloodycontext.FeatureFlags { governance: bloodycontext.GovernanceFlags { zero_llm_learn_feedback: false, ..f_full.governance }, ..f_full }),
-        ("-Unified_ContextGraph", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { unified_typed_context_graph: false, ..f_full.graph }, ..f_full }),
-        ("-Unified_MCKP_Res", bloodycontext.FeatureFlags { opt: bloodycontext.OptimizerControlFlags { unified_mckp_resolution: false, ..f_full.opt }, ..f_full }),
-        ("-LastKV_ChunkDistill", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { lastkv_chunk_distill: false, ..f_full.cache }, ..f_full }),
-        ("-LastKV_SharedRent", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { lastkv_shared_rent: false, ..f_full.cache }, ..f_full }),
-        ("-LastKV_BoundaryBlend", bloodycontext.FeatureFlags { opt: bloodycontext.OptimizerControlFlags { lastkv_boundary_blend: false, ..f_full.opt }, ..f_full }),
-        ("-LastKV_CrossDepth", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { lastkv_cross_depth_feedback: false, ..f_full.graph }, ..f_full }),
-        ("-Contexture_WRAlias", bloodycontext.FeatureFlags { compiler: bloodycontext.CompilerFlags { contexture_write_read_alias: false, ..f_full.compiler }, ..f_full }),
-        ("-BayesianPenelope_Cut", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { bayesian_penelope_cut: false, ..f_full.cache }, ..f_full }),
-        ("-HorizonCacheScout", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { horizon_tiered_prefetch: false, ..f_full.cache }, ..f_full }),
-        ("-HyperMem_Hypergraph", bloodycontext.FeatureFlags { graph: bloodycontext.GraphFlags { hypermem_hypergraph: false, ..f_full.graph }, ..f_full }),
-        ("-CARTA_SuffixCut", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { carta_suffix_only_cut: false, ..f_full.cache }, ..f_full }),
-        ("-METER_FloorGuard", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { meter_prefix_floor_guard: false, ..f_full.cache }, ..f_full }),
-        ("-LiveCrush", bloodycontext.FeatureFlags { storage: bloodycontext.StorageFlags { structural_crushing: false, ..f_full.storage }, ..f_full }),
-        ("-SSA_Kill", bloodycontext.FeatureFlags { compiler: bloodycontext.CompilerFlags { ssa_kill: false, ssa_read_alias: false, contexture_write_read_alias: false, ..f_full.compiler }, ..f_full }),
-        ("-LazySweep", bloodycontext.FeatureFlags { cache: bloodycontext.CacheFlags { lazysweep: false, bayesian_penelope_cut: false, lastkv_shared_rent: false, ..f_full.cache }, ..f_full }),
+    let f_full = kakera.FeatureFlags.kakera_v17()
+    let configs: Vec<(str, kakera.FeatureFlags)> = [
+        ("Full(Kakera-v17)", f_full),
+        ("-Observational_Temporal", kakera.FeatureFlags { graph: kakera.GraphFlags { observational_and_temporal: false, ..f_full.graph }, ..f_full }),
+        ("-ChangeContract_Flows", kakera.FeatureFlags { graph: kakera.GraphFlags { change_contract_and_flows: false, ..f_full.graph }, ..f_full }),
+        ("-ConceptGraph_Arch", kakera.FeatureFlags { graph: kakera.GraphFlags { concept_graph_and_arch_metrics: false, ..f_full.graph }, ..f_full }),
+        ("-HyperNary_StackScope", kakera.FeatureFlags { graph: kakera.GraphFlags { hypergraph_nary_and_stack_scope: false, ..f_full.graph }, ..f_full }),
+        ("-CodeGraph_ExploreDiff", kakera.FeatureFlags { graph: kakera.GraphFlags { codegraph_explore_and_diff: false, ..f_full.graph }, ..f_full }),
+        ("-BasinKV_DualSphere", kakera.FeatureFlags { graph: kakera.GraphFlags { basinkv_dual_sphere: false, ..f_full.graph }, ..f_full }),
+        ("-GraphRAG_DriftClaims", kakera.FeatureFlags { graph: kakera.GraphFlags { graphrag_drift_claims: false, ..f_full.graph }, ..f_full }),
+        ("-IndexedProjectGraph", kakera.FeatureFlags { graph: kakera.GraphFlags { indexed_project_graph: false, ..f_full.graph }, ..f_full }),
+        ("-EpisodicMemoryBank", kakera.FeatureFlags { governance: kakera.GovernanceFlags { episodic_memory_bank: false, ..f_full.governance }, ..f_full }),
+        ("-ScopedContextFolding", kakera.FeatureFlags { graph: kakera.GraphFlags { scoped_context_folding: false, ..f_full.graph }, ..f_full }),
+        ("-RRF_ConceptFusion", kakera.FeatureFlags { info: kakera.InfoFlags { rrf_concept_fusion: false, ..f_full.info }, ..f_full }),
+        ("-MAGMA_MultiView", kakera.FeatureFlags { graph: kakera.GraphFlags { magma_multiview_routing: false, ..f_full.graph }, ..f_full }),
+        ("-PathRAG_FlowPrune", kakera.FeatureFlags { graph: kakera.GraphFlags { pathrag_hub_dampened_flow: false, ..f_full.graph }, ..f_full }),
+        ("-PCST_SteinerBridge", kakera.FeatureFlags { graph: kakera.GraphFlags { pcst_connected_subgraph: false, ..f_full.graph }, ..f_full }),
+        ("-GMemory_Communities", kakera.FeatureFlags { graph: kakera.GraphFlags { gmemory_community_insights: false, ..f_full.graph }, ..f_full }),
+        ("-Graphiti_FactSuper", kakera.FeatureFlags { graph: kakera.GraphFlags { graphiti_fact_supersession: false, ..f_full.graph }, ..f_full }),
+        ("-QuerySafetyAbstain", kakera.FeatureFlags { storage: kakera.StorageFlags { query_safety_abstain: false, ..f_full.storage }, ..f_full }),
+        ("-SeverityAwareLogFp", kakera.FeatureFlags { storage: kakera.StorageFlags { severity_aware_log_fp: false, ..f_full.storage }, ..f_full }),
+        ("-ContrastAndCoref", kakera.FeatureFlags { storage: kakera.StorageFlags { contrast_and_coref_extract: false, ..f_full.storage }, ..f_full }),
+        ("-TaskTierFidelity", kakera.FeatureFlags { opt: kakera.OptimizerControlFlags { task_tier_adaptive_fidelity: false, ..f_full.opt }, ..f_full }),
+        ("-ANSI_TerminalScrub", kakera.FeatureFlags { storage: kakera.StorageFlags { ansi_terminal_scrub: false, ..f_full.storage }, ..f_full }),
+        ("-AutoClarity_Safety", kakera.FeatureFlags { storage: kakera.StorageFlags { auto_clarity_safety: false, ..f_full.storage }, ..f_full }),
+        ("-SpecLifecycle", kakera.FeatureFlags { graph: kakera.GraphFlags { spec_lifecycle: false, ..f_full.graph }, ..f_full }),
+        ("-DOX_MonotonicDrift", kakera.FeatureFlags { governance: kakera.GovernanceFlags { dox_monotonic_drift: false, ..f_full.governance }, ..f_full }),
+        ("-ZeroLLM_Learn", kakera.FeatureFlags { governance: kakera.GovernanceFlags { zero_llm_learn_feedback: false, ..f_full.governance }, ..f_full }),
+        ("-Unified_ContextGraph", kakera.FeatureFlags { graph: kakera.GraphFlags { unified_typed_context_graph: false, ..f_full.graph }, ..f_full }),
+        ("-Unified_MCKP_Res", kakera.FeatureFlags { opt: kakera.OptimizerControlFlags { unified_mckp_resolution: false, ..f_full.opt }, ..f_full }),
+        ("-LastKV_ChunkDistill", kakera.FeatureFlags { cache: kakera.CacheFlags { lastkv_chunk_distill: false, ..f_full.cache }, ..f_full }),
+        ("-LastKV_SharedRent", kakera.FeatureFlags { cache: kakera.CacheFlags { lastkv_shared_rent: false, ..f_full.cache }, ..f_full }),
+        ("-LastKV_BoundaryBlend", kakera.FeatureFlags { opt: kakera.OptimizerControlFlags { lastkv_boundary_blend: false, ..f_full.opt }, ..f_full }),
+        ("-LastKV_CrossDepth", kakera.FeatureFlags { graph: kakera.GraphFlags { lastkv_cross_depth_feedback: false, ..f_full.graph }, ..f_full }),
+        ("-Contexture_WRAlias", kakera.FeatureFlags { compiler: kakera.CompilerFlags { contexture_write_read_alias: false, ..f_full.compiler }, ..f_full }),
+        ("-BayesianPenelope_Cut", kakera.FeatureFlags { cache: kakera.CacheFlags { bayesian_penelope_cut: false, ..f_full.cache }, ..f_full }),
+        ("-HorizonCacheScout", kakera.FeatureFlags { cache: kakera.CacheFlags { horizon_tiered_prefetch: false, ..f_full.cache }, ..f_full }),
+        ("-HyperMem_Hypergraph", kakera.FeatureFlags { graph: kakera.GraphFlags { hypermem_hypergraph: false, ..f_full.graph }, ..f_full }),
+        ("-CARTA_SuffixCut", kakera.FeatureFlags { cache: kakera.CacheFlags { carta_suffix_only_cut: false, ..f_full.cache }, ..f_full }),
+        ("-METER_FloorGuard", kakera.FeatureFlags { cache: kakera.CacheFlags { meter_prefix_floor_guard: false, ..f_full.cache }, ..f_full }),
+        ("-LiveCrush", kakera.FeatureFlags { storage: kakera.StorageFlags { structural_crushing: false, ..f_full.storage }, ..f_full }),
+        ("-SSA_Kill", kakera.FeatureFlags { compiler: kakera.CompilerFlags { ssa_kill: false, ssa_read_alias: false, contexture_write_read_alias: false, ..f_full.compiler }, ..f_full }),
+        ("-LazySweep", kakera.FeatureFlags { cache: kakera.CacheFlags { lazysweep: false, bayesian_penelope_cut: false, lastkv_shared_rent: false, ..f_full.cache }, ..f_full }),
     ]
     let all: Vec<StrategyMetrics> = []
     for (name, flags) in configs {
-        let cfg = bloodycontext.EngineConfig.with_flags(flags)
+        let cfg = kakera.EngineConfig.with_flags(flags)
         for wl in workloads {
             let (m, _) = run_engine_on_workload(name, cfg, wl)
             all.push(move m)
         }
     }
-    let out = "=== BloodyContext Single-Layer Controlled Ablation Matrix (${workloads.len()} Workloads) ===\n\n"
+    let out = "=== Kakera Single-Layer Controlled Ablation Matrix (${workloads.len()} Workloads) ===\n\n"
     out.push(format_leaderboard(all))
     out
 }
@@ -352,12 +352,12 @@ priv fn eval_str_list(v: std.json.Value, key: str) -> Vec<str> {
     out
 }
 
-/// Symmetric Real-Trace JSONL Replay (`bloodycontext eval`) fixing Rust LATTICE's eval KV-accounting asymmetry!
+/// Symmetric Real-Trace JSONL Replay (`kakera eval`) fixing Rust LATTICE's eval KV-accounting asymmetry!
 /// Accepts JSONL rows with `role` (`user|assistant|tool|skill|skill_load|skill_unload`),
 /// `content`/`text`, optional `constraints`, `pin`, `tool_name`, `path`, `write`, `is_error`,
 /// `skill_name`, `summary`, `triggers`, and optional `needles` for live recall scoring!
-pub fn run_real_trace_eval(jsonl: str, model_preset: str) -> str needs { bloodycontext.adapters.PatternMatcher } {
-    let model = bloodycontext.ModelSpec.from_preset(model_preset)
+pub fn run_real_trace_eval(jsonl: str, model_preset: str) -> str needs { kakera.adapters.PatternMatcher } {
+    let model = kakera.ModelSpec.from_preset(model_preset)
     let steps: Vec<TraceStep> = []
     let needles_map: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let idx: u64 = 0
@@ -374,7 +374,7 @@ pub fn run_real_trace_eval(jsonl: str, model_preset: str) -> str needs { bloodyc
         let sname = match v.get_view("skill_name") { .Some(sv) => match sv.as_str_view() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
         if content.is_empty() && sname.is_empty() { continue }
 
-        let ev: bloodycontext.TurnEvent = match role {
+        let ev: kakera.TurnEvent = match role {
             "assistant" => .AssistantMessage { text: content, reasoning: .None, is_hypothesis: false }
             "skill" | "skill_load" => .SkillLoaded {
                 skill_name: if !sname.is_empty() { sname } else { "trace_skill_$idx" }
@@ -387,16 +387,16 @@ pub fn run_real_trace_eval(jsonl: str, model_preset: str) -> str needs { bloodyc
                 reason: "trace_unload"
             }
             "tool" => {
-                let effs: Vec<bloodycontext.ToolEffect> = []
+                let effs: Vec<kakera.ToolEffect> = []
                 let fp = match v.get_view("path") { .Some(pv) => match pv.as_str_view() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
                 let is_wr = match v.get_view("write") { .Some(bv) => bv.as_bool() ?? false, .None => false }
                 let is_err = match v.get_view("is_error") { .Some(bv) => bv.as_bool() ?? false, .None => false }
                 if !fp.is_empty() {
-                    let h = bloodycontext.ledger.hash_str(content)
+                    let h = kakera.ledger.hash_str(content)
                     if is_wr {
-                        effs.push(.Write { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                        effs.push(.Write { key: kakera.ResourceKey.file(fp), content_hash: h })
                     } else {
-                        effs.push(.Read { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                        effs.push(.Read { key: kakera.ResourceKey.file(fp), content_hash: h })
                     }
                 }
                 .ToolExecution {
@@ -429,25 +429,25 @@ pub fn run_real_trace_eval(jsonl: str, model_preset: str) -> str needs { bloodyc
     let (m_raw, _) = run_baseline(.KeepAll, wl)
     let (m_mask, _) = run_baseline(.ObservationMasking, wl)
     let (m_head, _) = run_baseline(.HeadroomCrusherOnly, wl)
-    let (m_bc, _) = run_engine_on_workload("BloodyContext(v17)", bloodycontext.EngineConfig.bloody_v17(), wl)
+    let (m_bc, _) = run_engine_on_workload("Kakera(v17)", kakera.EngineConfig.kakera_v17(), wl)
     let out = "=== Real-Trace JSONL Eval (${wl.steps.len()} turns, model=${wl.model.model_id}, window=${wl.model.nominal_window}) ===\n\n"
     out.push(format_leaderboard([m_raw, m_mask, m_head, m_bc]))
     out
 }
 
-test "bench: 94 workloads generated, BloodyContext(v17) beats B0..B6 across 4K SLM -> 1M LLM with 0 crashes" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+test "bench: 94 workloads generated, Kakera(v17) beats B0..B6 across 4K SLM -> 1M LLM with 0 crashes" {
+    provide { kakera.adapters.PatternMatcher.Literal } {
         let wls = generate_all_workloads()
         assert wls.len() == 94
         let check_ids: Vec<u64> = [0, 1, 5, 10, 24, 26, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93]
         for idx in check_ids {
             let wl = wls[idx]
-            let (m_bc, _) = run_engine_on_workload("BloodyContext(v17)", bloodycontext.EngineConfig.bloody_v17(), wl)
+            let (m_bc, _) = run_engine_on_workload("Kakera(v17)", kakera.EngineConfig.kakera_v17(), wl)
             assert m_bc.crashes == 0
             assert m_bc.goldilocks_score > 80.0
         }
         let sample_jsonl = "{\"role\":\"user\",\"content\":\"Check logs\"}\n{\"role\":\"tool\",\"tool_name\":\"run_test\",\"content\":\"error[E0308]: mismatch\"}\n"
         let eval_out = run_real_trace_eval(sample_jsonl, "anthropic-200k")
-        assert eval_out.contains("BloodyContext(v17)")
+        assert eval_out.contains("Kakera(v17)")
     }
 }

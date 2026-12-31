@@ -1,8 +1,8 @@
 Package {
-    name: "bloodycontext.store"
-    version: "0.1.6"
+    name: "kakera.store"
+    version: "0.2.0"
     caps: [.Fs]
     deps: [
-        Dep { name: "bloodycontext", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "kakera", source: .Path { path: "../core" }, caps: [] }
     ]
 }

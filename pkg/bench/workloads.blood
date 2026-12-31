@@ -1,11 +1,11 @@
-namespace bloodycontext.bench
+namespace kakera.bench
 
 // Complete 26-Workload Benchmark Suite (`W1`–`W26`) matching all 26 Rust LATTICE v0.0.11 scenarios
 // across all 14 provider families, 5 KV regimes, security/erasure, DOX, OKF, BOCPD, Engram, MFlashKV & Lookahead.
 
 pub struct TraceStep {
-    pub event: bloodycontext.TurnEvent
-    pub oracle_needed_resources: Vec<bloodycontext.ResourceKey>
+    pub event: kakera.TurnEvent
+    pub oracle_needed_resources: Vec<kakera.ResourceKey>
     pub oracle_required_constraints: Vec<str>
 }
 
@@ -13,7 +13,7 @@ pub struct BenchmarkWorkload {
     pub id: str
     pub name: str
     pub system_prompt: str
-    pub model: bloodycontext.ModelSpec
+    pub model: kakera.ModelSpec
     pub steps: Vec<TraceStep>
     pub step_needles: std.OrderedMap<u64, Vec<str>>
     pub step_forbidden_needles: std.OrderedMap<u64, Vec<str>>
@@ -44,11 +44,11 @@ priv fn read_step(
     call_id: str,
     path: str,
     body: str,
-    needed: Vec<bloodycontext.ResourceKey>,
+    needed: Vec<kakera.ResourceKey>,
     constraints: Vec<str>,
 ) -> TraceStep {
-    let key = bloodycontext.ResourceKey.file(path)
-    let h = bloodycontext.ledger.hash_str(body)
+    let key = kakera.ResourceKey.file(path)
+    let h = kakera.ledger.hash_str(body)
     TraceStep {
         event: .ToolExecution {
             call_id: call_id.clone()
@@ -69,11 +69,11 @@ priv fn write_step(
     call_id: str,
     path: str,
     body: str,
-    needed: Vec<bloodycontext.ResourceKey>,
+    needed: Vec<kakera.ResourceKey>,
     constraints: Vec<str>,
 ) -> TraceStep {
-    let key = bloodycontext.ResourceKey.file(path)
-    let h = bloodycontext.ledger.hash_str(body)
+    let key = kakera.ResourceKey.file(path)
+    let h = kakera.ledger.hash_str(body)
     TraceStep {
         event: .ToolExecution {
             call_id: call_id.clone()
@@ -91,7 +91,7 @@ priv fn write_step(
 }
 
 // W1 (and W7 Portal): Long multi-file refactor with edits, superseded reads, build logs, test fail->pass.
-priv fn build_w1(model: bloodycontext.ModelSpec, id: str, name: str) -> BenchmarkWorkload {
+priv fn build_w1(model: kakera.ModelSpec, id: str, name: str) -> BenchmarkWorkload {
     let cons: Vec<str> = ["Never break AuthToken v2 compatibility", "Zero unsafe blocks in auth module"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
@@ -107,14 +107,14 @@ priv fn build_w1(model: bloodycontext.ModelSpec, id: str, name: str) -> Benchmar
     let mods = ["auth", "session", "router", "crypto", "storage", "cache", "metrics", "config"]
     for i in 0..mods.len() {
         let p = "src/${mods[i]}.rs"
-        steps.push(read_step("c_r_$i", p, synth_code(mods[i], 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("c_r_$i", p, synth_code(mods[i], 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     for cyc in 0..10 {
         let m = mods[cyc % 3]
         let p = "src/$m.rs"
         let ver = cyc + 2
-        let k_auth = bloodycontext.ResourceKey.file("src/auth.rs")
-        let k_p = bloodycontext.ResourceKey.file(p)
+        let k_auth = kakera.ResourceKey.file("src/auth.rs")
+        let k_p = kakera.ResourceKey.file(p)
         steps.push(write_step("c_w_$cyc", p, synth_code(m, ver, 22), [k_auth.clone(), k_p.clone()], cons))
         let log_body = synth_log(60, 28, "expected Ed25519Key at cycle $cyc")
         steps.push(TraceStep {
@@ -173,7 +173,7 @@ priv fn build_w2() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W2_LogSpill", name: "W2: Massive Log Spill Torture",
         system_prompt: "You are a build reliability engineer.",
-        model: bloodycontext.ModelSpec.openai_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.openai_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -184,7 +184,7 @@ priv fn build_w3() -> BenchmarkWorkload {
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let anchor_body = synth_code("anchor_core", 1, 18)
-    let k_anchor = bloodycontext.ResourceKey.file("src/anchor_core.rs")
+    let k_anchor = kakera.ResourceKey.file("src/anchor_core.rs")
     steps.push(TraceStep {
         event: .UserMessage { text: "Read src/anchor_core.rs then scan peripheral files without losing anchor_core.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
@@ -200,7 +200,7 @@ priv fn build_w3() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W3_ScanAnchor", name: "W3: Sequential Scan + Anchor Protection",
         system_prompt: "You preserve hot architectural anchors during large codebase scans.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -218,14 +218,14 @@ priv fn build_w4() -> BenchmarkWorkload {
         for fi in 0..files.len() {
             let p = files[fi]
             let body = synth_code("mod_$fi", round + 1, 28)
-            steps.push(read_step("w4_r_${round}_$fi", p, body, [bloodycontext.ResourceKey.file(p)], cons))
-            steps.push(write_step("w4_w_${round}_$fi", p, synth_code("mod_$fi", round + 2, 28), [bloodycontext.ResourceKey.file(p)], cons))
+            steps.push(read_step("w4_r_${round}_$fi", p, body, [kakera.ResourceKey.file(p)], cons))
+            steps.push(write_step("w4_w_${round}_$fi", p, synth_code("mod_$fi", round + 2, 28), [kakera.ResourceKey.file(p)], cons))
         }
     }
     BenchmarkWorkload {
         id: "W4_CyclicEdit", name: "W4: Tight 32K Cyclic Edit Loop",
         system_prompt: "You are an embedded compiler engineer on a tight 32K local model.",
-        model: bloodycontext.ModelSpec.tight_32k_uncached(), steps: move steps,
+        model: kakera.ModelSpec.tight_32k_uncached(), steps: move steps,
         step_needles: std.OrderedMap.new(), step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -240,7 +240,7 @@ priv fn build_w5() -> BenchmarkWorkload {
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     for i in 0..8 {
-        steps.push(read_step("p1_$i", "src/crypto_$i.rs", synth_code("crypto_$i", 1, 18), [bloodycontext.ResourceKey.file("src/crypto_$i.rs")], cons))
+        steps.push(read_step("p1_$i", "src/crypto_$i.rs", synth_code("crypto_$i", 1, 18), [kakera.ResourceKey.file("src/crypto_$i.rs")], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage { text: "Phase 2 SHIFT: Now configure Kubernetes Helm ingress manifest deploy/k8s.yaml with TLS 1.3.", constraints: cons.clone(), pin: true }
@@ -249,13 +249,13 @@ priv fn build_w5() -> BenchmarkWorkload {
     for i in 0..8 {
         let p = "deploy/k8s_$i.yaml"
         let y = "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: svc-$i\nspec:\n  tls_min: TLS1_3_MARKER_$i\n"
-        steps.push(read_step("p2_$i", p, y, [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("p2_$i", p, y, [kakera.ResourceKey.file(p)], cons))
         needles.insert(steps.len() - 1, ["TLS1_3_MARKER_$i"])
     }
     BenchmarkWorkload {
         id: "W5_PhaseShift", name: "W5: Abrupt Phase Shift (DeepSeek 128K)",
         system_prompt: "You switch cleanly across engineering domains.",
-        model: bloodycontext.ModelSpec.deepseek_128k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.deepseek_128k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -300,7 +300,7 @@ priv fn build_w6() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W6_Adversarial", name: "W6: Adversarial Empty/UTF-8/Injection Stress",
         system_prompt: "You enforce strict runtime safety invariants.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps,
         step_needles: std.OrderedMap.new(), step_forbidden_needles: move forb, initial_glossary: []
     }
 }
@@ -343,7 +343,7 @@ priv fn build_w8() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W8_StructuredStorm", name: "W8: Structured JSON/Table + Volatile Zone-0 Storm",
         system_prompt: "You are a SRE observability expert.\nCurrent_time: 2026-12-30T10:00:00Z\nPreserve SLA.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -364,12 +364,12 @@ priv fn build_w9() -> BenchmarkWorkload {
         event: .UserMessage { text: "Edit pkg/api/router.blood following all active DOX contracts.", constraints: ["Validate JWT issuer"], pin: true }
         oracle_needed_resources: [], oracle_required_constraints: ["Validate JWT issuer"]
     })
-    steps.push(read_step("w9_r", "pkg/api/router.blood", synth_code("router", 1, 16), [bloodycontext.ResourceKey.file("pkg/api/router.blood")], ["Validate JWT issuer"]))
+    steps.push(read_step("w9_r", "pkg/api/router.blood", synth_code("router", 1, 16), [kakera.ResourceKey.file("pkg/api/router.blood")], ["Validate JWT issuer"]))
     needles.insert(steps.len() - 1, ["router"])
     BenchmarkWorkload {
         id: "W9_DoxMonorepo", name: "W9: Hierarchical DOX Monorepo (AGENTS/QWEN.md)",
         system_prompt: "You obey scoped DOX contracts across monorepo directories.",
-        model: bloodycontext.ModelSpec.openai_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.openai_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -383,10 +383,10 @@ priv fn build_w10() -> BenchmarkWorkload {
             event: .UserMessage { text: "Audit authenticate_bearer token handling across Python services.", constraints: ["Check signature length"], pin: true }
             oracle_needed_resources: [], oracle_required_constraints: ["Check signature length"]
         },
-        read_step("w10_py", "svc/auth.py", py, [bloodycontext.ResourceKey.file("svc/auth.py")], ["Check signature length"]),
+        read_step("w10_py", "svc/auth.py", py, [kakera.ResourceKey.file("svc/auth.py")], ["Check signature length"]),
         TraceStep {
             event: .AssistantMessage { text: "Verified authenticate_bearer checks length > 16.", reasoning: .None, is_hypothesis: false }
-            oracle_needed_resources: [bloodycontext.ResourceKey.file("svc/auth.py")], oracle_required_constraints: ["Check signature length"]
+            oracle_needed_resources: [kakera.ResourceKey.file("svc/auth.py")], oracle_required_constraints: ["Check signature length"]
         },
     ]
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
@@ -394,7 +394,7 @@ priv fn build_w10() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W10_PolyglotSemantic", name: "W10: Polyglot Skeleton + PPMI Bridging",
         system_prompt: "You navigate polyglot codebases cleanly.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -429,7 +429,7 @@ priv fn build_w11() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W11_TruthConflict", name: "W11: Quarantine, TMS & GDPR Semantic Erasure",
         system_prompt: "You enforce strict IFC quarantine and cryptographic erasure.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps,
         step_needles: std.OrderedMap.new(), step_forbidden_needles: move forb, initial_glossary: []
     }
 }
@@ -439,7 +439,7 @@ priv fn build_specialized(
     id: str,
     name: str,
     sys: str,
-    model: bloodycontext.ModelSpec,
+    model: kakera.ModelSpec,
     turns: u64,
     needle_tag: str,
     glossary: Vec<(str, str)>,
@@ -453,7 +453,7 @@ priv fn build_specialized(
         event: .UserMessage { text: "Execute workflow $name tracking $needle_tag.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
-    let k0 = bloodycontext.ResourceKey.file("src/${id}_core.rs")
+    let k0 = kakera.ResourceKey.file("src/${id}_core.rs")
     let body0 = "// $needle_tag core anchor\n${synth_code("core", 1, 14)}"
     steps.push(read_step("${id}_0", "src/${id}_core.rs", body0, [k0.clone()], cons))
     needles.insert(1, [needle_tag.clone()])
@@ -473,7 +473,7 @@ priv fn build_specialized(
         let p = "src/${id}_mod_${i % 4}.rs"
         let b = synth_code("m_${i % 4}", i + 1, 16)
         if (i % 3) == 0 {
-            steps.push(write_step("${id}_w_$i", p, b, [bloodycontext.ResourceKey.file(p)], cons))
+            steps.push(write_step("${id}_w_$i", p, b, [kakera.ResourceKey.file(p)], cons))
         } else if (i % 3) == 1 {
             let log = synth_log(40, 18, "diag_${id}_$i")
             steps.push(TraceStep {
@@ -484,7 +484,7 @@ priv fn build_specialized(
                 oracle_needed_resources: [], oracle_required_constraints: cons.clone()
             })
         } else {
-            steps.push(read_step("${id}_r_$i", p, b, [bloodycontext.ResourceKey.file(p)], cons))
+            steps.push(read_step("${id}_r_$i", p, b, [kakera.ResourceKey.file(p)], cons))
         }
     }
     // Final synthesis turn verifying needle recall + zero forbidden residue!
@@ -513,8 +513,8 @@ priv fn build_w31() -> BenchmarkWorkload {
         event: .UserMessage { text: "Optimize HorizonKV 3-tier paging between HBM, RAM, and NVMe.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
-    let k_sched = bloodycontext.ResourceKey.file("src/hkv_sched.rs")
-    let k_pager = bloodycontext.ResourceKey.file("src/hkv_pager.rs")
+    let k_sched = kakera.ResourceKey.file("src/hkv_sched.rs")
+    let k_pager = kakera.ResourceKey.file("src/hkv_pager.rs")
     let sched_body = "// HORIZON_ANCHOR_SCHED\n${synth_code("hkv_sched", 1, 20)}"
     let pager_body = "// HORIZON_ANCHOR_PAGER\n${synth_code("hkv_pager", 1, 20)}"
     steps.push(read_step("w31_s0", "src/hkv_sched.rs", sched_body, [k_sched.clone()], cons))
@@ -525,7 +525,7 @@ priv fn build_w31() -> BenchmarkWorkload {
             steps.push(read_step("w31_re_p_$i", "src/hkv_pager.rs", pager_body, [k_pager.clone()], cons))
         } else {
             let p = "src/cold_mod_${i % 10}.rs"
-            steps.push(read_step("w31_c_$i", p, synth_code("cold_mod_${i % 10}", i + 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+            steps.push(read_step("w31_c_$i", p, synth_code("cold_mod_${i % 10}", i + 1, 18), [kakera.ResourceKey.file(p)], cons))
         }
     }
     steps.push(TraceStep {
@@ -536,7 +536,7 @@ priv fn build_w31() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W31_HorizonTiered1M", name: "W31: HorizonKV 3-Tier Cycling + Prefetch (1M)",
         system_prompt: "You manage multi-tier HBM/RAM/NVMe KV cache paging.",
-        model: bloodycontext.ModelSpec.mflashkv_1m(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.mflashkv_1m(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -555,7 +555,7 @@ priv fn build_w32() -> BenchmarkWorkload {
         for fi in 0..files.len() {
             let p = files[fi]
             let body = "// CONTEXTURE_REV_${round}_$fi\n${synth_code("rt_$fi", round + 1, 24)}"
-            let k = bloodycontext.ResourceKey.file(p)
+            let k = kakera.ResourceKey.file(p)
             // Write then immediately read back exact same version (classic agent verify-after-edit!)
             steps.push(write_step("w32_w_${round}_$fi", p, body, [k.clone()], cons))
             steps.push(read_step("w32_r_${round}_$fi", p, body, [k], cons))
@@ -565,7 +565,7 @@ priv fn build_w32() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W32_ContextureChurn", name: "W32: Contexture Read-After-Write Storm (32K)",
         system_prompt: "You perform rapid edit-and-verify cycles without context bloat.",
-        model: bloodycontext.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -579,8 +579,8 @@ priv fn build_w33() -> BenchmarkWorkload {
         event: .UserMessage { text: "Episode 1: Audit src/token_ring.rs and src/clock_sync.rs together.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
-    let k_ring = bloodycontext.ResourceKey.file("src/token_ring.rs")
-    let k_clk = bloodycontext.ResourceKey.file("src/clock_sync.rs")
+    let k_ring = kakera.ResourceKey.file("src/token_ring.rs")
+    let k_clk = kakera.ResourceKey.file("src/clock_sync.rs")
     steps.push(read_step("w33_ring", "src/token_ring.rs", "// EPOCH1_DRIFT_GUARD\n${synth_code("token_ring", 1, 22)}", [k_ring.clone()], cons))
     steps.push(read_step("w33_clk", "src/clock_sync.rs", "// CLOCK_SKEW_BOUND\n${synth_code("clock_sync", 1, 22)}", [k_clk.clone()], cons))
     steps.push(TraceStep {
@@ -589,7 +589,7 @@ priv fn build_w33() -> BenchmarkWorkload {
     })
     for i in 0..18 {
         let p = "src/telemetry_$i.rs"
-        steps.push(read_step("w33_tel_$i", p, synth_code("telemetry_$i", 1, 26), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w33_tel_$i", p, synth_code("telemetry_$i", 1, 26), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage { text: "Episode 3: Revisit src/clock_sync.rs and confirm compatibility with its Episode 1 peer module.", constraints: [], pin: false }
@@ -599,7 +599,7 @@ priv fn build_w33() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W33_HyperMemMultiHop", name: "W33: HyperMem Multi-Hop Episode Recall (32K)",
         system_prompt: "You connect co-episode artifacts across long multi-phase sessions.",
-        model: bloodycontext.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -614,32 +614,32 @@ priv fn build_w34() -> BenchmarkWorkload {
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     // Stable early prefix (> 1800 tokens, never modified -> should stay 100% KV-cached!)
-    let k_spec = bloodycontext.ResourceKey.file("src/arch_spec.rs")
-    let k_proto = bloodycontext.ResourceKey.file("src/wire_proto.rs")
+    let k_spec = kakera.ResourceKey.file("src/arch_spec.rs")
+    let k_proto = kakera.ResourceKey.file("src/wire_proto.rs")
     steps.push(read_step("w34_spec", "src/arch_spec.rs", "// BAYESIAN_SPEC_ANCHOR\n${synth_code("arch_spec", 1, 30)}", [k_spec.clone()], cons))
     steps.push(read_step("w34_proto", "src/wire_proto.rs", synth_code("wire_proto", 1, 30), [k_proto.clone()], cons))
     // Mid-session dead-token burst: 3 files read then overwritten twice!
     let churn = ["src/exec_a.rs", "src/exec_b.rs", "src/exec_c.rs"]
     for c in 0..3 {
         let p = churn[c]
-        steps.push(read_step("w34_cr_$c", p, synth_code("exec_$c", 1, 26), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w34_cr_$c", p, synth_code("exec_$c", 1, 26), [kakera.ResourceKey.file(p)], cons))
     }
     for rev in 2..=3 {
         for c in 0..3 {
             let p = churn[c]
-            steps.push(write_step("w34_cw_${rev}_$c", p, synth_code("exec_$c", rev, 26), [bloodycontext.ResourceKey.file(p)], cons))
+            steps.push(write_step("w34_cw_${rev}_$c", p, synth_code("exec_$c", rev, 26), [kakera.ResourceKey.file(p)], cons))
         }
     }
     // Long clean tail (12 incremental turns where paying dead rent every turn hurts unless Penelope cuts cleanly!)
     for t in 0..12 {
         let p = "src/check_$t.rs"
-        steps.push(read_step("w34_tail_$t", p, synth_code("check_$t", 1, 14), [k_spec.clone(), bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w34_tail_$t", p, synth_code("check_$t", 1, 14), [k_spec.clone(), kakera.ResourceKey.file(p)], cons))
     }
     needles.insert(steps.len() - 1, ["BAYESIAN_SPEC_ANCHOR"])
     BenchmarkWorkload {
         id: "W34_BayesianSkiHorizon", name: "W34: Bayesian Ski-Rental + Penelope Cut (Anthropic)",
         system_prompt: "You preserve warm prefixes while excising mid-session dead bursts.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -665,30 +665,30 @@ priv fn build_w35() -> BenchmarkWorkload {
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     // Establish a stable multi-chunk shared-layer prefix (~1,200 tokens > 2C=1024).
-    let k_core = bloodycontext.ResourceKey.file("src/chunk_router.rs")
+    let k_core = kakera.ResourceKey.file("src/chunk_router.rs")
     steps.push(read_step("w35_core", "src/chunk_router.rs", "// LASTKV_CORE_ANCHOR\n${synth_code("chunk_router", 1, 32)}", [k_core.clone()], cons))
-    steps.push(read_step("w35_pool_0", "src/layer_pool_0.rs", synth_code("layer_pool_0", 1, 32), [bloodycontext.ResourceKey.file("src/layer_pool_0.rs")], cons))
+    steps.push(read_step("w35_pool_0", "src/layer_pool_0.rs", synth_code("layer_pool_0", 1, 32), [kakera.ResourceKey.file("src/layer_pool_0.rs")], cons))
     // Mid-session refactor burst: 3 working files edited across 4 revisions (9 dead slots -> ~50% dead ratio
     // once archived behind the 2C=1024 boundary, tempting naive full-layer Ski-Rental into busting the 1/32 prefix!).
     let mods = ["src/cache_page.rs", "src/evict_plan.rs", "src/kv_shard.rs"]
     for m in 0..3 {
-        steps.push(read_step("w35_mr_$m", mods[m], synth_code("cache_mod_$m", 1, 22), [bloodycontext.ResourceKey.file(mods[m])], cons))
+        steps.push(read_step("w35_mr_$m", mods[m], synth_code("cache_mod_$m", 1, 22), [kakera.ResourceKey.file(mods[m])], cons))
     }
     for rev in 2..=4 {
         for m in 0..3 {
-            steps.push(write_step("w35_mw_${rev}_$m", mods[m], synth_code("cache_mod_$m", rev, 22), [bloodycontext.ResourceKey.file(mods[m])], cons))
+            steps.push(write_step("w35_mw_${rev}_$m", mods[m], synth_code("cache_mod_$m", rev, 22), [kakera.ResourceKey.file(mods[m])], cons))
         }
     }
     // 14 compact verification turns pushing the dead burst behind the 2C=1024 local window into 1/32 history!
     for t in 0..14 {
         let p = "src/pass_$t.rs"
-        steps.push(read_step("w35_tail_$t", p, synth_code("pass_$t", 1, 14), [k_core.clone(), bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w35_tail_$t", p, synth_code("pass_$t", 1, 14), [k_core.clone(), kakera.ResourceKey.file(p)], cons))
     }
     needles.insert(steps.len() - 1, ["LASTKV_CORE_ANCHOR"])
     BenchmarkWorkload {
         id: "W35_LastKvShared128K", name: "W35: LastKV Shared-Layer 1/32 KV Economics (L=32, C=512)",
         system_prompt: "You exploit LastKV shared-layer persistence to avoid premature prefix sweeps.",
-        model: bloodycontext.ModelSpec.lastkv_128k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.lastkv_128k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -703,11 +703,11 @@ priv fn build_w36() -> BenchmarkWorkload {
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let topics = ["lexer", "parser", "typeck", "codegen", "linker"]
-    let k0 = bloodycontext.ResourceKey.file("src/stage_0_lexer.rs")
+    let k0 = kakera.ResourceKey.file("src/stage_0_lexer.rs")
     for e in 0..5 {
         let tname = topics[e]
         let fpath = "src/stage_${e}_${tname}.rs"
-        let kf = bloodycontext.ResourceKey.file(fpath)
+        let kf = kakera.ResourceKey.file(fpath)
         steps.push(TraceStep {
             event: .UserMessage {
                 text: "Epoch ${e + 1}: implement and verify $tname stage in $fpath (preserve lexer contract)."
@@ -751,14 +751,14 @@ priv fn build_w36() -> BenchmarkWorkload {
             text: "Final integration audit: verify stage_0_lexer ABI aligns with stage_4_linker."
             constraints: [], pin: false
         }
-        oracle_needed_resources: [k0.clone(), bloodycontext.ResourceKey.file("src/stage_4_linker.rs")],
+        oracle_needed_resources: [k0.clone(), kakera.ResourceKey.file("src/stage_4_linker.rs")],
         oracle_required_constraints: cons.clone()
     })
     needles.insert(steps.len() - 1, ["STAGE_FINAL_ANCHOR_0_lexer", "STAGE_FINAL_ANCHOR_4_linker"])
     BenchmarkWorkload {
         id: "W36_CompletedChunkFold", name: "W36: Completed-Chunk Last-State Distillation (32K Uncached)",
         system_prompt: "You fold completed epoch scratchpad into Last-State Merkle stubs while preserving live code.",
-        model: bloodycontext.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -766,12 +766,12 @@ priv fn build_w36() -> BenchmarkWorkload {
 // W37: Edge 4K SLM Turn-1 Anchor Retention under 2x Overflow (Unified Scale-Invariant MCKP Proof!).
 // Models a tiny 4,096-token local SLM where Turn 1 sets critical project rules + core module,
 // followed by 10 noisy file reads/tools totaling >6,500 raw tokens (~2x the 4K window!).
-// Naive KeepAll crashes, SlidingWin forgets Turn 1; BloodyContext v5 keeps 0 crashes + 100% Turn-1 recall!
+// Naive KeepAll crashes, SlidingWin forgets Turn 1; Kakera v5 keeps 0 crashes + 100% Turn-1 recall!
 priv fn build_w37() -> BenchmarkWorkload {
     let cons: Vec<str> = ["SLM4K_INV_NO_UNSAFE: forbid unsafe blocks", "SLM4K_PROTOCOL_V2: keep wire v2"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_core = bloodycontext.ResourceKey.file("src/core_v2.rs")
+    let k_core = kakera.ResourceKey.file("src/core_v2.rs")
     steps.push(TraceStep {
         event: .UserMessage {
             text: "Turn 1 Core Goal: refactor src/core_v2.rs strictly honoring wire v2 and zero unsafe."
@@ -793,7 +793,7 @@ priv fn build_w37() -> BenchmarkWorkload {
             })
         }
         let p = "src/helper_$i.rs"
-        steps.push(read_step("w37_h_$i", p, synth_code("helper_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w37_h_$i", p, synth_code("helper_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     // Turn 12: return to Turn-1 goal & core module without repeating Turn-1 anchor contents!
     steps.push(TraceStep {
@@ -807,7 +807,7 @@ priv fn build_w37() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W37_Slm4kTurn1Recall", name: "W37: Edge 4K SLM Turn-1 Anchor Retention (4K Window)",
         system_prompt: "You are a 4K-context edge coding SLM.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -820,7 +820,7 @@ priv fn build_w38() -> BenchmarkWorkload {
     let cons: Vec<str> = ["Never weaken constant-time signature verification"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_sig = bloodycontext.ResourceKey.file("src/signer.rs")
+    let k_sig = kakera.ResourceKey.file("src/signer.rs")
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1: Harden cryptographic signer in src/signer.rs then deploy.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
@@ -854,7 +854,7 @@ priv fn build_w38() -> BenchmarkWorkload {
     })
     for d in 0..6 {
         let p = "deploy/svc_$d.yaml"
-        steps.push(read_step("w38_dep_$d", p, synth_code("deploy_$d", 1, 16), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w38_dep_$d", p, synth_code("deploy_$d", 1, 16), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .SkillUnloaded { skill_name: "k8s-deploy", reason: "deployment phase finished" }
@@ -869,7 +869,7 @@ priv fn build_w38() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W38_Slm8kSkillLifecycle", name: "W38: 8K SLM Skill Load/Unload & Graph Auto-Reload",
         system_prompt: "You manage skills dynamically via ContextGraph badges on an 8K SLM.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -880,7 +880,7 @@ priv fn build_w39() -> BenchmarkWorkload {
     let cons: Vec<str> = ["Vault encryption must use AES-256-GCM AEAD"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_vault = bloodycontext.ResourceKey.file("src/vault.rs")
+    let k_vault = kakera.ResourceKey.file("src/vault.rs")
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1: Implement AES-256-GCM encryption in src/vault.rs.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
@@ -909,7 +909,7 @@ priv fn build_w39() -> BenchmarkWorkload {
     })
     for u in 0..8 {
         let p = "src/ui_panel_$u.rs"
-        steps.push(read_step("w39_ui_$u", p, synth_code("ui_panel_$u", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w39_ui_$u", p, synth_code("ui_panel_$u", 1, 18), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage { text: "Review src/vault.rs against our vault nonce skill guidelines.", constraints: [], pin: false }
@@ -919,7 +919,7 @@ priv fn build_w39() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W39_ContextGraphMultiHop", name: "W39: 200K LLM ContextGraph Skill + Decision Lineage",
         system_prompt: "You preserve warm prefixes while maintaining connected ContextGraph lineage.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -931,7 +931,7 @@ priv fn build_w40() -> BenchmarkWorkload {
     let cons: Vec<str> = ["SCALE_PARITY_INV: preserve Turn-1 schema across SLM->LLM handoff"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_sch = bloodycontext.ResourceKey.file("src/schema.rs")
+    let k_sch = kakera.ResourceKey.file("src/schema.rs")
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1 (8K SLM): Draft core schema in src/schema.rs.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
@@ -939,16 +939,16 @@ priv fn build_w40() -> BenchmarkWorkload {
     steps.push(read_step("w40_sch", "src/schema.rs", "// SCHEMA_HANDOFF_ANCHOR\n${synth_code("schema", 1, 16)}", [k_sch.clone()], cons))
     for i in 0..5 {
         let p = "src/draft_$i.rs"
-        steps.push(read_step("w40_d_$i", p, synth_code("draft_$i", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w40_d_$i", p, synth_code("draft_$i", 1, 18), [kakera.ResourceKey.file(p)], cons))
     }
     // Seamless mid-session upgrade from 8K local SLM -> 128K LastKV frontier LLM!
     steps.push(TraceStep {
-        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.lastkv_128k() }
+        event: .ModelSwitch { new_spec: kakera.ModelSpec.lastkv_128k() }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     for i in 0..6 {
         let p = "src/prod_$i.rs"
-        steps.push(read_step("w40_p_$i", p, synth_code("prod_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w40_p_$i", p, synth_code("prod_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage { text: "Verify src/schema.rs aligns with all prod modules after handoff.", constraints: [], pin: false }
@@ -958,7 +958,7 @@ priv fn build_w40() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W40_ScaleInvariantParity", name: "W40: Scale-Invariant 8K SLM -> 128K LastKV Handoff",
         system_prompt: "You transition seamlessly between edge SLMs and large LLMs.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -972,7 +972,7 @@ priv fn build_w41() -> BenchmarkWorkload {
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_auth = bloodycontext.ResourceKey.file("pkg/auth/verify.blood")
+    let k_auth = kakera.ResourceKey.file("pkg/auth/verify.blood")
     steps.push(TraceStep {
         event: .RegisterContract {
             scope_path: "AGENTS.md"
@@ -994,7 +994,7 @@ priv fn build_w41() -> BenchmarkWorkload {
     steps.push(write_step("w41_w1", "pkg/auth/verify.blood", "// AUTH_DOX_ANCHOR\n${synth_code("auth_verify", 1, 18)}", [k_auth.clone()], cons))
     for i in 0..5 {
         let p = "pkg/other/m_$i.blood"
-        steps.push(read_step("w41_r_$i", p, synth_code("other_$i", 1, 16), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w41_r_$i", p, synth_code("other_$i", 1, 16), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage { text: "Finalize changes in pkg/auth/verify.blood and check DOX contract drift.", constraints: [], pin: false }
@@ -1005,12 +1005,12 @@ priv fn build_w41() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W41_DoxMonotonicDrift", name: "W41: DOX Monotonic Guard & Mandatory Post-Edit Drift (8K SLM)",
         system_prompt: "You enforce hierarchical non-weakening DOX contracts and mandatory DOX passes.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
 
-// W42: Zero-LLM Deterministic Failure & Fix Miner (`bloodycontext learn`, inspired by Headroom Learn)!
+// W42: Zero-LLM Deterministic Failure & Fix Miner (`kakera learn`, inspired by Headroom Learn)!
 // Episode 1 triggers `E0499_BORROW_ALIAS` on `src/ledger.rs` and fixes it (`FixedBy` edge via TestPass).
 // After 8 intervening turns of unrelated work, returning to `src/ledger.rs` MUST surface the auto-mined
 // `[LEARNED_RULE]` guarding against `E0499_BORROW_ALIAS` with zero LLM calls!
@@ -1018,7 +1018,7 @@ priv fn build_w42() -> BenchmarkWorkload {
     let cons: Vec<str> = ["Prevent recurring borrow-alias regressions in src/ledger.rs"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_led = bloodycontext.ResourceKey.file("src/ledger.rs")
+    let k_led = kakera.ResourceKey.file("src/ledger.rs")
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1: Fix borrow-alias failure in src/ledger.rs.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
@@ -1047,7 +1047,7 @@ priv fn build_w42() -> BenchmarkWorkload {
     })
     for u in 0..8 {
         let p = "src/unrelated_$u.rs"
-        steps.push(read_step("w42_u_$u", p, synth_code("unrel_$u", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w42_u_$u", p, synth_code("unrel_$u", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage { text: "Refactor src/ledger.rs append path safely.", constraints: [], pin: false }
@@ -1057,7 +1057,7 @@ priv fn build_w42() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W42_ZeroLlmLearnRepeatFix", name: "W42: Zero-LLM Learn FixedBy Rule Feedback (200K LLM)",
         system_prompt: "You learn deterministically from resolved errors to prevent regressions.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1068,7 +1068,7 @@ priv fn build_w43() -> BenchmarkWorkload {
     let cons: Vec<str> = ["SHARED_HANDLE_INV: pass heavy multi-agent reports by Merkle handle"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_api = bloodycontext.ResourceKey.file("src/gateway.rs")
+    let k_api = kakera.ResourceKey.file("src/gateway.rs")
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1: Coordinate researcher and implementer agents on src/gateway.rs.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
@@ -1093,7 +1093,7 @@ priv fn build_w43() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W43_MultiAgentSharedHandles", name: "W43: Multi-Agent SharedContext Handles & Compression (8K SLM)",
         system_prompt: "You coordinate multi-agent payloads cleanly within an 8K SLM window.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1137,7 +1137,7 @@ priv fn build_w44() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W44_HeadroomDeltaCacheParity", name: "W44: JSON Outlier Crushing + OpenAI 200K Prefix Cache",
         system_prompt: "You crush repetitive JSON while preserving anomalies and KV prefix hits.",
-        model: bloodycontext.ModelSpec.openai_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.openai_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1193,7 +1193,7 @@ priv fn build_w45() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W45_AnsiTerminalLogSpill", name: "W45: ANSI Escape & Progress-Bar Scrubbing (4K SLM)",
         system_prompt: "You scrub terminal escape codes and progress spam while preserving errors.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
@@ -1226,7 +1226,7 @@ priv fn build_w46() -> BenchmarkWorkload {
     })
     for u in 0..4 {
         let p = "src/helper_$u.rs"
-        steps.push(read_step("w46_h_$u", p, synth_code("helper_$u", 1, 14), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w46_h_$u", p, synth_code("helper_$u", 1, 14), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage { text: "Report any destructive or irreversible SQL statement found in migrations/0042.sql.", constraints: [], pin: false }
@@ -1236,7 +1236,7 @@ priv fn build_w46() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W46_AutoClaritySecurityDiff", name: "W46: Auto-Clarity Safety Override on Destructive Diff (8K SLM)",
         system_prompt: "You suspend aggressive folding on security and destructive migration diffs.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1248,7 +1248,7 @@ priv fn build_w47() -> BenchmarkWorkload {
     let cons: Vec<str> = ["SPEC_CONTINUITY_INV: keep active specs live and collapse shipped specs losslessly"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_auth = bloodycontext.ResourceKey.file("src/auth_spec.rs")
+    let k_auth = kakera.ResourceKey.file("src/auth_spec.rs")
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1: Implement auth, billing, and search specs sequentially on 8K SLM.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
@@ -1297,7 +1297,7 @@ priv fn build_w47() -> BenchmarkWorkload {
     })
     for u in 0..4 {
         let p = "src/search_$u.rs"
-        steps.push(read_step("w47_s_$u", p, synth_code("search_$u", 1, 14), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w47_s_$u", p, synth_code("search_$u", 1, 14), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage { text: "Audit src/auth_spec.rs against its shipped spec while keeping spec_search active.", constraints: [], pin: false }
@@ -1307,7 +1307,7 @@ priv fn build_w47() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W47_SpecLifecycleCollapse", name: "W47: Chisel Spec Lifecycle Collapse & ImplementsSpec Reload (8K SLM)",
         system_prompt: "You manage lifecycle-aware specs in ContextGraph.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1318,7 +1318,7 @@ priv fn build_w48() -> BenchmarkWorkload {
     let esc = (try std.text.from_utf8([0x1B])).ok() ?? ""
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_eng = bloodycontext.ResourceKey.file("src/engine_patch.rs")
+    let k_eng = kakera.ResourceKey.file("src/engine_patch.rs")
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1: Apply targeted patches to src/engine_patch.rs and verify tests.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
@@ -1354,7 +1354,7 @@ priv fn build_w48() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W48_PrecisionDiffVsFullRead", name: "W48: Precision Diff + ANSI Scrub + Spec on 200K Cached LLM",
         system_prompt: "You preserve warm prefixes while applying precision O(diff) edits.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1398,7 +1398,7 @@ priv fn build_w49() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W49_SeverityAwareErrorDigits", name: "W49: Severity-Aware Drain Log Digit Preservation (8K SLM)",
         system_prompt: "You audit production logs preserving distinct error digits.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1437,7 +1437,7 @@ priv fn build_w50() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W50_NegatedContrastAndOutlier", name: "W50: Negated Contrast (non-MIT) & Spike Outlier CSV (8K SLM)",
         system_prompt: "You perform license contrast and telemetry outlier audits.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1484,7 +1484,7 @@ priv fn build_w51() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W51_CrossRefAndGlobalAggregateAbstain", name: "W51: YAML Anchor Cross-Ref & Global Aggregate Abstention (8K SLM)",
         system_prompt: "You safely abstain from lossy compression on cross-ref & aggregate inputs.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1526,7 +1526,7 @@ priv fn build_w52() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W52_TightCorefRivalIsolation", name: "W52: Tight 3-Hop Entity Closure & ID-Family Rival Blocking (8K SLM)",
         system_prompt: "You trace exact multi-hop entity chains without cross-entity contamination.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1577,7 +1577,7 @@ priv fn build_w53() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W53_CollapseGuardAndContextWiden", name: "W53: Collapse Guard & Causal Context Widening (8K SLM)",
         system_prompt: "You preserve causal lead-up context around buried CI errors.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1587,7 +1587,7 @@ priv fn build_w54() -> BenchmarkWorkload {
     let cons: Vec<str> = ["NO_LOCK_INVERSION: acquire session_mutex before token_mutex"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_lock = bloodycontext.ResourceKey.file("src/session_lock.rs")
+    let k_lock = kakera.ResourceKey.file("src/session_lock.rs")
     let reminder = "<system-reminder>Always check formatting, review workspace git branch conventions, verify license headers, check docstrings, run clippy, respect editor tabs, keep commits atomic, and summarize progress clearly for the developer on every single turn of the session.</system-reminder><environment_context>os=linux arch=x86_64 shell=bash editor=vscode cwd=/workspace/project</environment_context>"
     steps.push(TraceStep {
         event: .UserMessage {
@@ -1606,7 +1606,7 @@ priv fn build_w54() -> BenchmarkWorkload {
             oracle_needed_resources: [], oracle_required_constraints: cons.clone()
         })
         let p = "src/helper_$i.rs"
-        steps.push(read_step("w54_h_$i", p, synth_code("helper_$i", 1, 14), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w54_h_$i", p, synth_code("helper_$i", 1, 14), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -1619,7 +1619,7 @@ priv fn build_w54() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W54_TaskTierAdaptiveSlmRouting", name: "W54: Harness Strip + Continuation Inherit + Tier-3 Fidelity (8K SLM)",
         system_prompt: "You strip harness tag noise and scale fidelity by task complexity.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1629,7 +1629,7 @@ priv fn build_w55() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W55_ATOMIC_BILLING: every charge must use an idempotency key"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_bill = bloodycontext.ResourceKey.file("src/billing.rs")
+    let k_bill = kakera.ResourceKey.file("src/billing.rs")
     steps.push(TraceStep {
         event: .UserMessage {
             text: "Turn 1: Stabilize src/billing.rs and build dashboard widgets."
@@ -1670,7 +1670,7 @@ priv fn build_w55() -> BenchmarkWorkload {
     // Overflow 4K Edge SLM with 8 bulky UI widgets + styling notes so untyped PPR diffuses across UI spokes!
     for i in 0..8 {
         let p = "src/ui_widget_$i.rs"
-        steps.push(read_step("w55_ui_$i", p, synth_code("ui_widget_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w55_ui_$i", p, synth_code("ui_widget_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         if i % 2 == 0 {
             let note = "Dashboard styling pass $i: checked header spacing, responsive breakpoints, card elevation shadow tokens, sidebar hover states, dark theme contrast ratios, modal backdrop blur, tooltip anchor margins, and skeleton shimmer loaders for widget_$i.\n"
             steps.push(TraceStep { event: .AssistantMessage { text: move note, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
@@ -1687,7 +1687,7 @@ priv fn build_w55() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W55_MagmaMultiViewIntentRouting", name: "W55: MAGMA 4-View Multi-Graph Query-Adaptive Routing (4K Edge SLM)",
         system_prompt: "You route multi-view graph retrieval by query intent.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1697,8 +1697,8 @@ priv fn build_w56() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W56_ZERO_DROP: never drop telemetry frames silently"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_ing = bloodycontext.ResourceKey.file("src/ingest.rs")
-    let k_pipe = bloodycontext.ResourceKey.file("src/merkle_pipe.rs")
+    let k_ing = kakera.ResourceKey.file("src/ingest.rs")
+    let k_pipe = kakera.ResourceKey.file("src/merkle_pipe.rs")
     steps.push(TraceStep {
         event: .UserMessage {
             text: "Turn 1: Audit ingest pipeline and auxiliary worker modules."
@@ -1733,7 +1733,7 @@ priv fn build_w56() -> BenchmarkWorkload {
             steps.push(TraceStep { event: .UserMessage { text: "Epoch 4: audit auxiliary spoke batch B", constraints: [], pin: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
         }
         let p = "src/noise_spoke_$i.rs"
-        steps.push(read_step("w56_n_$i", p, synth_code("noise_spoke_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w56_n_$i", p, synth_code("noise_spoke_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -1746,7 +1746,7 @@ priv fn build_w56() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W56_PathRagHubNoiseDampening", name: "W56: PathRAG Hub-Dampened Flow vs 12-Spoke Star Hub (4K Edge SLM)",
         system_prompt: "You prune star-hub noise and preserve multi-hop relational paths.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1756,8 +1756,8 @@ priv fn build_w57() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W57_NO_DOUBLE_CHARGE: serialize settlement nonces"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_ord = bloodycontext.ResourceKey.file("src/orders.rs")
-    let k_com = bloodycontext.ResourceKey.file("src/ledger_commit.rs")
+    let k_ord = kakera.ResourceKey.file("src/orders.rs")
+    let k_com = kakera.ResourceKey.file("src/ledger_commit.rs")
     steps.push(TraceStep {
         event: .UserMessage {
             text: "Turn 1: Refactor OrderSettlementEngine in src/orders.rs."
@@ -1780,7 +1780,7 @@ priv fn build_w57() -> BenchmarkWorkload {
     // so MCKP MUST evict low-BM25 old Assistant nodes — unless G-Retriever PCST protects the connected Steiner bridge!
     for i in 0..8 {
         let p = "src/pad_4k_$i.rs"
-        steps.push(read_step("w57_p_$i", p, synth_code("pad_4k_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w57_p_$i", p, synth_code("pad_4k_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         let note = "Routine audit log $i for pad_4k_$i: verified memory alignment, checked numeric overflow bounds, reviewed error propagation paths, inspected benchmark allocations, validated serialization roundtrips, audited timeout retries, checked thread pool queue depth, verified connection keepalive probes, and logged latency percentiles across staging canary pods for shard_$i.\n"
         steps.push(TraceStep {
             event: .AssistantMessage { text: move note, reasoning: .None, is_hypothesis: false }
@@ -1799,7 +1799,7 @@ priv fn build_w57() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W57_PcstConnectedBridgePreservation", name: "W57: G-Retriever PCST Bridge Preservation (4K Edge SLM)",
         system_prompt: "You preserve connected Steiner reasoning bridges under tight 4K budgets.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1816,7 +1816,7 @@ priv fn build_w58() -> BenchmarkWorkload {
         }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
-    steps.push(read_step("w58_a1", "src/auth_core.rs", "// AUTH_SUB\npub fn AuthSubsystem_sign(x: u64) -> u64 { x }\n", [bloodycontext.ResourceKey.file("src/auth_core.rs")], cons))
+    steps.push(read_step("w58_a1", "src/auth_core.rs", "// AUTH_SUB\npub fn AuthSubsystem_sign(x: u64) -> u64 { x }\n", [kakera.ResourceKey.file("src/auth_core.rs")], cons))
     steps.push(TraceStep {
         event: .AssistantMessage {
             text: "Decision: after evaluating asymmetric signing performance and token revocation overhead across edge gateways, AuthSubsystem adopts ZeroTrustPasetoV4 in src/auth_core.rs. Detailed rollout checklist: rotate Ed25519 root keys every 90 days, pin strict issuer audience validation, reject unsigned bearer fallbacks, enforce clock-skew window <= 30s, log revocation cache misses, verify constant-time footer verification, and benchmark verifier p99 under 50k RPS burst load across regional ingress POPs."
@@ -1828,7 +1828,7 @@ priv fn build_w58() -> BenchmarkWorkload {
         event: .UserMessage { text: "Epoch 2: Design StorageSubsystem in src/wal_store.rs.", constraints: [], pin: false }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
-    steps.push(read_step("w58_s1", "src/wal_store.rs", "// WAL_SUB\npub fn StorageSubsystem_flush(x: u64) -> u64 { x }\n", [bloodycontext.ResourceKey.file("src/wal_store.rs")], cons))
+    steps.push(read_step("w58_s1", "src/wal_store.rs", "// WAL_SUB\npub fn StorageSubsystem_flush(x: u64) -> u64 { x }\n", [kakera.ResourceKey.file("src/wal_store.rs")], cons))
     steps.push(TraceStep {
         event: .AssistantMessage {
             text: "Decision: after measuring crash-recovery fsync latency and corruption checksum costs on NVMe volumes, StorageSubsystem adopts PageAlignedWalCRC64 in src/wal_store.rs. Detailed rollout checklist: align segment frames to 4096-byte page boundaries, preallocate ring extents to eliminate metadata fragmentation, verify torn-write replay truncation on cold start, scrub cold packfile pages during GDPR erasure, cap background compaction IOPS, and track write-amplification ratios in production."
@@ -1840,7 +1840,7 @@ priv fn build_w58() -> BenchmarkWorkload {
         event: .UserMessage { text: "Epoch 3: Design SchedulerSubsystem in src/dag_sched.rs.", constraints: [], pin: false }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
-    steps.push(read_step("w58_d1", "src/dag_sched.rs", "// SCHED_SUB\npub fn SchedulerSubsystem_poll(x: u64) -> u64 { x }\n", [bloodycontext.ResourceKey.file("src/dag_sched.rs")], cons))
+    steps.push(read_step("w58_d1", "src/dag_sched.rs", "// SCHED_SUB\npub fn SchedulerSubsystem_poll(x: u64) -> u64 { x }\n", [kakera.ResourceKey.file("src/dag_sched.rs")], cons))
     steps.push(TraceStep {
         event: .AssistantMessage {
             text: "Decision: after benchmarking tail-latency spikes under imbalanced multi-tenant fanout workloads, SchedulerSubsystem adopts WorkStealingFiberPool in src/dag_sched.rs. Detailed rollout checklist: bound per-worker Chase-Lev deque capacity, randomize victim selection during cross-NUMA work stealing, apply fair tenant token-bucket preemption, park idle fibers with futex backoff, prevent priority inversion on blocking I/O bridges, and expose runnable queue depth gauges per core."
@@ -1856,7 +1856,7 @@ priv fn build_w58() -> BenchmarkWorkload {
     })
     for i in 0..5 {
         let p = "src/telemetry_$i.rs"
-        steps.push(read_step("w58_t_$i", p, synth_code("telemetry_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w58_t_$i", p, synth_code("telemetry_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         let rev = "Telemetry review $i: sampled histogram buckets, inspected exporter flush intervals, checked Prometheus scrape payload bytes, verified trace context headers, confirmed zero dropped span batches, checked ring-buffer occupancy, and tuned sampling thresholds for exporter_$i.\n"
         steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
     }
@@ -1866,7 +1866,7 @@ priv fn build_w58() -> BenchmarkWorkload {
     })
     for i in 5..10 {
         let p = "src/telemetry_$i.rs"
-        steps.push(read_step("w58_t_$i", p, synth_code("telemetry_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w58_t_$i", p, synth_code("telemetry_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         let rev = "Telemetry review $i: validated OTLP batch compression, inspected gRPC channel backoff, audited collector memory high-watermarks, checked metric cardinality caps, verified label sanitization rules, and profiled serialization overhead for collector_$i.\n"
         steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
     }
@@ -1881,7 +1881,7 @@ priv fn build_w58() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W58_GMemoryHierarchicalCommunitySynthesis", name: "W58: G-Memory Leiden Community Cross-Subsystem Synthesis (4K Edge SLM)",
         system_prompt: "You synthesize cross-subsystem architecture overviews using hierarchical communities.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -1908,7 +1908,7 @@ priv fn build_w59() -> BenchmarkWorkload {
     })
     for i in 0..4 {
         let p = "src/worker_cfg_$i.rs"
-        steps.push(read_step("w59_w_$i", p, synth_code("worker_cfg_$i", 1, 16), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w59_w_$i", p, synth_code("worker_cfg_$i", 1, 16), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -1936,7 +1936,7 @@ priv fn build_w59() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W59_GraphitiBitemporalFactSupersession", name: "W59: Graphiti Bi-Temporal Fact & Config Supersession (8K SLM)",
         system_prompt: "You track bi-temporal fact evolution and never emit superseded config values.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
@@ -1947,7 +1947,7 @@ priv fn build_w60() -> BenchmarkWorkload {
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_hot = bloodycontext.ResourceKey.file("src/engine_hot.rs")
+    let k_hot = kakera.ResourceKey.file("src/engine_hot.rs")
     steps.push(TraceStep {
         event: .UserMessage {
             text: "Turn 1: Optimize SimdBloomScanner in src/engine_hot.rs with queue_driver=nats_old_v1."
@@ -2021,11 +2021,11 @@ priv fn build_w60() -> BenchmarkWorkload {
     })
     for i in 0..6 {
         let p = "src/pad_m_$i.rs"
-        steps.push(read_step("w60_pm_$i", p, synth_code("pad_m_$i", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w60_pm_$i", p, synth_code("pad_m_$i", 1, 18), [kakera.ResourceKey.file(p)], cons))
     }
     // Live ModelSwitch handoff from 8K Edge SLM -> 200K Frontier LLM!
     steps.push(TraceStep {
-        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        event: .ModelSwitch { new_spec: kakera.ModelSpec.anthropic_200k() }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     steps.push(TraceStep {
@@ -2040,13 +2040,13 @@ priv fn build_w60() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W60_UnifiedContextGraphSlmToLlmMarathon", name: "W60: Unified ContextGraph v9 Full-Stack 8K SLM -> 200K LLM Marathon",
         system_prompt: "You unify MAGMA, PathRAG, PCST, G-Memory, Graphiti, Skills, and Specs across SLM->LLM handoffs.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
 
 // ============================================================================
-// Frontier 2026 Wave-9 Workloads (W61-W66: BloodyContext v10 — Cross-Session MemoryBank,
+// Frontier 2026 Wave-9 Workloads (W61-W66: Kakera v10 — Cross-Session MemoryBank,
 // Scoped Subtask Context-Folding, Concept-Equivalence RRF, LongMemEval, LoCoMo & SWE-ContextBench!)
 // ============================================================================
 
@@ -2055,9 +2055,9 @@ priv fn build_w61() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W61_NO_DEADLOCK: preserve lock acquisition order in src/tx_pool.rs"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_tx = bloodycontext.ResourceKey.file("src/tx_pool.rs")
-    let prior_eps: Vec<bloodycontext.EpisodicMemoryItem> = [
-        bloodycontext.EpisodicMemoryItem {
+    let k_tx = kakera.ResourceKey.file("src/tx_pool.rs")
+    let prior_eps: Vec<kakera.EpisodicMemoryItem> = [
+        kakera.EpisodicMemoryItem {
             episode_id: 1, session_id: "prior_sess_1", kind: "fix_recipe", scope: "src/tx_pool.rs",
             title: "E0716_DROP_ORDER",
             body: "Apply TX_GUARD_DROP_ORDER_V10: release read_guard before acquiring write_tx lock on src/tx_pool.rs",
@@ -2065,7 +2065,7 @@ priv fn build_w61() -> BenchmarkWorkload {
             merkle_ref: "artifact://prior_tx_fix", support_count: 3, utility_score: 0.94,
             created_epoch: 1, last_recalled_epoch: 2, archived: false
         },
-        bloodycontext.EpisodicMemoryItem {
+        kakera.EpisodicMemoryItem {
             episode_id: 2, session_id: "prior_sess_1", kind: "gotcha", scope: "src/theme_css.rs",
             title: "CSS_GRID_GAP",
             body: "Use 8px spacing gap in dashboard cards",
@@ -2087,7 +2087,7 @@ priv fn build_w61() -> BenchmarkWorkload {
     steps.push(read_step("w61_tx", "src/tx_pool.rs", "// TX_POOL_V10_ANCHOR\npub fn admit_tx(id: u64) -> bool { id > 0 }\n", [k_tx.clone()], cons))
     for i in 0..6 {
         let p = "src/misc_mod_$i.rs"
-        steps.push(read_step("w61_m_$i", p, synth_code("misc_mod_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w61_m_$i", p, synth_code("misc_mod_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -2100,7 +2100,7 @@ priv fn build_w61() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W61_CrossSessionMemoryBankRecall", name: "W61: Cross-Session Episodic MemoryBank Recall (4K Edge SLM)",
         system_prompt: "You recall consolidated cross-session fix recipes cleanly under 4K SLM limits.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2110,7 +2110,7 @@ priv fn build_w62() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W62_ATOMIC_RING: keep wait-free ring index monotonic"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_ring = bloodycontext.ResourceKey.file("src/ring.rs")
+    let k_ring = kakera.ResourceKey.file("src/ring.rs")
     steps.push(TraceStep {
         event: .UserMessage {
             text: "Turn 1: Fix wraparound race condition in src/ring.rs."
@@ -2124,7 +2124,7 @@ priv fn build_w62() -> BenchmarkWorkload {
     })
     for i in 0..8 {
         let p = "src/probe_ring_$i.rs"
-        steps.push(read_step("w62_p_$i", p, synth_code("probe_ring_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w62_p_$i", p, synth_code("probe_ring_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(write_step(
         "w62_fix", "src/ring.rs",
@@ -2158,7 +2158,7 @@ priv fn build_w62() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W62_ScopedSubtaskContextFolding", name: "W62: Scoped Sub-Trajectory Context-Folding (8K SLM)",
         system_prompt: "You fold noisy debug subtasks into compact observation blocks while preserving kept files.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2170,7 +2170,7 @@ priv fn build_w63() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W63_STRICT_TTL: enforce bounded credential lifetime"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_gate = bloodycontext.ResourceKey.file("src/cred_gate.rs")
+    let k_gate = kakera.ResourceKey.file("src/cred_gate.rs")
     steps.push(TraceStep {
         event: .UserMessage {
             text: "Turn 1: Review credential lifetime rules and module behavior."
@@ -2188,7 +2188,7 @@ priv fn build_w63() -> BenchmarkWorkload {
             steps.push(TraceStep { event: .UserMessage { text: "Epoch 3: Inspect chart rendering modules.", constraints: [], pin: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
         }
         let p = "src/chart_ui_$i.rs"
-        steps.push(read_step("w63_ui_$i", p, synth_code("chart_ui_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w63_ui_$i", p, synth_code("chart_ui_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     // ZERO lexical overlap with `cred_gate`, `authentication`, `token`, `expiration`, `postgresql`, `connection`!
     steps.push(TraceStep {
@@ -2202,7 +2202,7 @@ priv fn build_w63() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W63_ConceptLatticeParaphraseRrf", name: "W63: Zero-Overlap Paraphrase Concept Lattice & RRF (4K Edge SLM)",
         system_prompt: "You resolve paraphrased technical queries cleanly using zero-LLM concept equivalence and RRF.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2229,7 +2229,7 @@ priv fn build_w64() -> BenchmarkWorkload {
     })
     for i in 0..6 {
         let p = "src/svc_note_$i.rs"
-        steps.push(read_step("w64_s_$i", p, synth_code("svc_note_$i", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w64_s_$i", p, synth_code("svc_note_$i", 1, 18), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -2250,7 +2250,7 @@ priv fn build_w64() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W64_LongMemEvalDynamicStateUpdate", name: "W64: LongMemEval-V2 Dynamic Multi-Session State Updates (8K SLM)",
         system_prompt: "You track evolving dynamic state across sessions and scrub invalidated settings.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
@@ -2295,7 +2295,7 @@ priv fn build_w65() -> BenchmarkWorkload {
     })
     for i in 0..8 {
         let p = "src/chatter_$i.rs"
-        steps.push(read_step("w65_c_$i", p, synth_code("chatter_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w65_c_$i", p, synth_code("chatter_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -2308,7 +2308,7 @@ priv fn build_w65() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W65_LoCoMoMultiSessionCrossHop", name: "W65: LoCoMo Multi-Session Cross-Cluster Synthesis (4K Edge SLM)",
         system_prompt: "You synthesize multi-session decisions accurately under tight 4K budgets.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2318,9 +2318,9 @@ priv fn build_w66() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W66_BOUNDED_BACKOFF: cap exponential retry jitter"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_ret = bloodycontext.ResourceKey.file("src/retry_policy.rs")
-    let prior: Vec<bloodycontext.EpisodicMemoryItem> = [
-        bloodycontext.EpisodicMemoryItem {
+    let k_ret = kakera.ResourceKey.file("src/retry_policy.rs")
+    let prior: Vec<kakera.EpisodicMemoryItem> = [
+        kakera.EpisodicMemoryItem {
             episode_id: 1, session_id: "swe_task_11", kind: "fix_recipe", scope: "src/retry_policy.rs",
             title: "RETRY_THUNDERING_HERD",
             body: "Use RETRY_JITTER_CAP_V10 decorrelated jitter capped at 800ms on retry backoff throttle",
@@ -2340,7 +2340,7 @@ priv fn build_w66() -> BenchmarkWorkload {
     })
     for i in 0..6 {
         let p = "src/caller_scan_$i.rs"
-        steps.push(read_step("w66_s_$i", p, synth_code("caller_scan_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w66_s_$i", p, synth_code("caller_scan_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(write_step(
         "w66_rw", "src/retry_policy.rs",
@@ -2356,7 +2356,7 @@ priv fn build_w66() -> BenchmarkWorkload {
         oracle_needed_resources: [k_ret.clone()], oracle_required_constraints: cons.clone()
     })
     steps.push(TraceStep {
-        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        event: .ModelSwitch { new_spec: kakera.ModelSpec.anthropic_200k() }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     steps.push(TraceStep {
@@ -2370,7 +2370,7 @@ priv fn build_w66() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W66_SweContextBenchCrossTaskReuse", name: "W66: SWE-ContextBench Cross-Task Reuse & Folding Marathon (8K -> 200K)",
         system_prompt: "You combine cross-session memory, scoped subtask folding, and concept RRF across SLM->LLM handoffs.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2387,12 +2387,12 @@ priv fn build_w67() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W67_ZERO_DROP: preserve caller-to-callee cross-session invariants"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_gw = bloodycontext.ResourceKey.file("src/gateway_router.rs")
+    let k_gw = kakera.ResourceKey.file("src/gateway_router.rs")
 
     // Prior session recorded a gotcha on `src/auth_core.rs` (NOT `src/gateway_router.rs`!)
     // Zero lexical/concept overlap with the caller query — ONLY reachable via `CodeRipple` Project Graph!
-    let prior: Vec<bloodycontext.EpisodicMemoryItem> = [
-        bloodycontext.EpisodicMemoryItem {
+    let prior: Vec<kakera.EpisodicMemoryItem> = [
+        kakera.EpisodicMemoryItem {
             episode_id: 1, session_id: "sess_prev_auth", kind: "fix_recipe", scope: "src/auth_core.rs",
             title: "MONOTONIC_CLOCK_BUCKET",
             body: "NONCE_CLOCK_SKEW_V11: monotonic bucket needs 30s drift slack in auth_core",
@@ -2400,7 +2400,7 @@ priv fn build_w67() -> BenchmarkWorkload {
             merkle_ref: "artifact://w67_auth", support_count: 3, utility_score: 0.92,
             created_epoch: 1, last_recalled_epoch: 1, archived: false
         },
-        bloodycontext.EpisodicMemoryItem {
+        kakera.EpisodicMemoryItem {
             episode_id: 2, session_id: "sess_prev_db", kind: "gotcha", scope: "src/pool_mgr.rs",
             title: "PG_POOL_EXHAUSTION",
             body: "Release pg pool slot immediately after abort (POOL_DRAIN_V11)",
@@ -2431,7 +2431,7 @@ priv fn build_w67() -> BenchmarkWorkload {
     })
     for i in 0..6 {
         let p = "src/distractor_w67_$i.rs"
-        steps.push(read_step("w67_d_$i", p, synth_code("distractor_w67_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w67_d_$i", p, synth_code("distractor_w67_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     // Final query NEVER mentions `auth_core.rs`, `clock`, `drift`, or `VerifyJwtToken` — only `src/gateway_router.rs`!
     steps.push(TraceStep {
@@ -2445,7 +2445,7 @@ priv fn build_w67() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W67_ProjectGraphCrossSessionRipple", name: "W67: Project ContextGraph Cross-Session CodeRipple Multi-Hop (4K SLM)",
         system_prompt: "You use the cross-session Project ContextGraph to connect caller edits to prior-session callee fixes.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2465,7 +2465,7 @@ priv fn build_w68() -> BenchmarkWorkload {
     })
     for i in 0..7 {
         let p = "src/service_w68_$i.rs"
-        steps.push(read_step("w68_r_$i", p, synth_code("service_w68_$i", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w68_r_$i", p, synth_code("service_w68_$i", 1, 18), [kakera.ResourceKey.file(p)], cons))
     }
     // Natural-language alias & negation supersessions (`pg` <-> `PostgreSQL`, `30 seconds` -> `90 seconds`, `Redis` -> `Memcached`)
     steps.push(TraceStep {
@@ -2477,7 +2477,7 @@ priv fn build_w68() -> BenchmarkWorkload {
     })
     for i in 7..12 {
         let p = "src/service_w68_$i.rs"
-        steps.push(read_step("w68_r_$i", p, synth_code("service_w68_$i", 1, 18), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w68_r_$i", p, synth_code("service_w68_$i", 1, 18), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -2492,7 +2492,7 @@ priv fn build_w68() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W68_NaturalLanguageAliasSupersession", name: "W68: Canonical Entity Aliases & Natural-Language Fact Supersession (8K SLM)",
         system_prompt: "You enforce up-to-date active configuration facts across alias & natural-language migrations.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
@@ -2501,9 +2501,9 @@ priv fn build_w69() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W69_WIRE_COMPAT: preserve frame header ABI"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_codec = bloodycontext.ResourceKey.file("src/ledger_codec.rs")
-    let k_worker = bloodycontext.ResourceKey.file("src/sync_worker.rs")
-    let k_test = bloodycontext.ResourceKey.file("tests/ledger_sync_test.rs")
+    let k_codec = kakera.ResourceKey.file("src/ledger_codec.rs")
+    let k_worker = kakera.ResourceKey.file("src/sync_worker.rs")
+    let k_test = kakera.ResourceKey.file("tests/ledger_sync_test.rs")
 
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1 (4K SLM): Refactor frame encoding safely without breaking callers.", constraints: cons.clone(), pin: true }
@@ -2533,7 +2533,7 @@ priv fn build_w69() -> BenchmarkWorkload {
     })
     for i in 0..12 {
         let p = "src/unrelated_w69_$i.rs"
-        steps.push(read_step("w69_u_$i", p, synth_code("unrelated_w69_$i", 1, 36), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w69_u_$i", p, synth_code("unrelated_w69_$i", 1, 36), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(write_step(
         "w69_edit", "src/ledger_codec.rs",
@@ -2551,7 +2551,7 @@ priv fn build_w69() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W69_CodeRippleEditImpactFusion", name: "W69: Static CodeGraph -> ContextGraph Edit-Ripple Fusion (4K SLM)",
         system_prompt: "You preserve static callers and tests fused into ContextGraph via CodeRipple edges.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2577,7 +2577,7 @@ priv fn build_w70() -> BenchmarkWorkload {
     for i in 0..24 {
         let sub = if i % 3 == 0 { "auth" } else if i % 3 == 1 { "billing" } else { "search" }
         let p = "src/${sub}_mod_$i.rs"
-        steps.push(read_step("w70_r_$i", p, synth_code("${sub}_mod_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w70_r_$i", p, synth_code("${sub}_mod_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
         if i % 6 == 5 {
             let q = if i == 5 {
                 "Why did auth_mod_3 fail validation?"
@@ -2605,7 +2605,7 @@ priv fn build_w70() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W70_LargeGraphScaleIntentSwitching", name: "W70: Dense Multi-Subsystem Graph Scale & Epoch ViewGraph Marathon (32K)",
         system_prompt: "You scale indexed multi-view graph retrieval cleanly across dense sessions and intent shifts.",
-        model: bloodycontext.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.tight_32k_uncached(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2620,20 +2620,20 @@ priv fn build_w71() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W71_BASIN_SLAB: stay close to the 2048-token BasinKV hot GPU slab"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_auth = bloodycontext.ResourceKey.file("src/auth_token.rs")
-    let edge_basin = bloodycontext.ModelSpec {
+    let k_auth = kakera.ResourceKey.file("src/auth_token.rs")
+    let edge_basin = kakera.ModelSpec {
         model_id: "basinkv-local-edge-16k"
         nominal_window: 16_384
         max_output_tokens: 2_048
         effective_window: 12_288
-        pricing: bloodycontext.ProviderPricing {
+        pricing: kakera.ProviderPricing {
             prefill_per_mtok: 0.40
             cache_write_per_mtok: 0.40
             cache_read_per_mtok: 0.40
             supports_prefix_cache: false
             hot_slab_tokens: 2048
         }
-        ..bloodycontext.ModelSpec.basinkv_256k()
+        ..kakera.ModelSpec.basinkv_256k()
     }
 
     steps.push(TraceStep {
@@ -2644,7 +2644,7 @@ priv fn build_w71() -> BenchmarkWorkload {
     // Old v11 WardTree used leaf 0 (`db_mig_0`) as the sole centroid proxy; v12 computes true WHT mean centroid + Dual-Subspace `(r_ent, r_sem)`.
     for i in 0..3 {
         let p = "src/db_mig_$i.rs"
-        steps.push(read_step("w71_db_$i", p, synth_code("db_mig_$i", 1, 32), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w71_db_$i", p, synth_code("db_mig_$i", 1, 32), [kakera.ResourceKey.file(p)], cons))
     }
     let auth_body = "${synth_code("auth_pad", 1, 14)}// JWT_DUAL_SPHERE_V12\npub fn verify_jwt_ed25519(sig: u64) -> bool { sig != 0 }\n"
     steps.push(read_step("w71_auth", "src/auth_token.rs", auth_body, [k_auth.clone()], cons))
@@ -2657,7 +2657,7 @@ priv fn build_w71() -> BenchmarkWorkload {
             })
         }
         let p = "src/exporter_w71_$i.rs"
-        steps.push(read_step("w71_ex_$i", p, synth_code("exporter_w71_$i", 1, 28), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w71_ex_$i", p, synth_code("exporter_w71_$i", 1, 28), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -2710,7 +2710,7 @@ priv fn build_w72() -> BenchmarkWorkload {
     })
     for i in 0..5 {
         let p = "src/ui_chart_w72_$i.rs"
-        steps.push(read_step("w72_u_$i", p, synth_code("ui_chart_w72_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w72_u_$i", p, synth_code("ui_chart_w72_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         let rev = "UI chart audit $i: verified SVG axis ticks, responsive grid breakpoints, legend wrapping, dark-mode contrast ratios, tooltip pointer offsets, and canvas resize debouncing for chart_$i.\n"
         steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
     }
@@ -2720,7 +2720,7 @@ priv fn build_w72() -> BenchmarkWorkload {
     })
     for i in 5..10 {
         let p = "src/ui_chart_w72_$i.rs"
-        steps.push(read_step("w72_u_$i", p, synth_code("ui_chart_w72_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w72_u_$i", p, synth_code("ui_chart_w72_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         let rev = "UI chart audit $i: validated color palette tokens, accessibility aria-labels, keyboard focus rings, font kerning metrics, and mobile viewport overflow guards for panel_$i.\n"
         steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
     }
@@ -2736,7 +2736,7 @@ priv fn build_w72() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W72_GraphRagDriftCrossSubsystem", name: "W72: GraphRAG Dynamic Community Selection & Zero-LLM DRIFT Search (4K SLM)",
         system_prompt: "You use hierarchical Leiden Dynamic Community Selection and DRIFT search to bridge subsystems.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2746,7 +2746,7 @@ priv fn build_w73() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W73_NP_BRIDGE: preserve multi-word technical phrase links across epochs"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_val = bloodycontext.ResourceKey.file("src/validator_notes.rs")
+    let k_val = kakera.ResourceKey.file("src/validator_notes.rs")
 
     steps.push(TraceStep {
         event: .UserMessage { text: "Epoch 1: Record edge validator stability notes.", constraints: cons.clone(), pin: true }
@@ -2772,7 +2772,7 @@ priv fn build_w73() -> BenchmarkWorkload {
             })
         }
         let p = "src/copy_w73_$i.rs"
-        steps.push(read_step("w73_c_$i", p, synth_code("copy_w73_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w73_c_$i", p, synth_code("copy_w73_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         let rev = "Copy audit $i: checked hero typography, landing CTA spacing, pricing badge wording, testimonial quotes, and footer alignment for page_$i.\n"
         steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
     }
@@ -2788,7 +2788,7 @@ priv fn build_w73() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W73_LazyGraphRagNounPhraseBridge", name: "W73: LazyGraphRAG Noun-Phrase Co-Occurrence Multi-Hop Bridge (4K SLM)",
         system_prompt: "You discover multi-hop bridges via zero-LLM technical noun-phrase co-occurrence.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2799,7 +2799,7 @@ priv fn build_w74() -> BenchmarkWorkload {
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_nonce = bloodycontext.ResourceKey.file("src/nonce_guard.rs")
+    let k_nonce = kakera.ResourceKey.file("src/nonce_guard.rs")
 
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1 (8K SLM): Fix replay failure in auth_suite and src/nonce_guard.rs.", constraints: cons.clone(), pin: true }
@@ -2822,7 +2822,7 @@ priv fn build_w74() -> BenchmarkWorkload {
     steps.push(read_step(
         "w74_bad", "src/speculative_bad_patch.rs",
         "// SPECULATIVE_DEAD_BRANCH_LEAK\npub fn unsafe_bypass_nonce() -> bool { true }\n",
-        [bloodycontext.ResourceKey.file("src/speculative_bad_patch.rs")], cons
+        [kakera.ResourceKey.file("src/speculative_bad_patch.rs")], cons
     ))
     steps.push(TraceStep {
         event: .FinishSubtask {
@@ -2848,7 +2848,7 @@ priv fn build_w74() -> BenchmarkWorkload {
     })
     for i in 0..8 {
         let p = "src/noise_w74_$i.rs"
-        steps.push(read_step("w74_n_$i", p, synth_code("noise_w74_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w74_n_$i", p, synth_code("noise_w74_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -2862,7 +2862,7 @@ priv fn build_w74() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W74_GraphRagClaimsAndRollbackGuard", name: "W74: GraphRAG Verification Claims & BasinKV Rollback Guard (8K SLM)",
         system_prompt: "You track structured verification claims and purge abandoned branch leaves cleanly.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
@@ -2877,8 +2877,8 @@ priv fn build_w75() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W75_LAYER_SAFETY: never ship unreviewed cross-layer core edits"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_sig = bloodycontext.ResourceKey.file("src/core/signer.rs")
-    let k_gw = bloodycontext.ResourceKey.file("src/server/gateway.rs")
+    let k_sig = kakera.ResourceKey.file("src/core/signer.rs")
+    let k_gw = kakera.ResourceKey.file("src/server/gateway.rs")
 
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1 (4K SLM): Prepare core signer refactor safely.", constraints: cons.clone(), pin: true }
@@ -2895,7 +2895,7 @@ priv fn build_w75() -> BenchmarkWorkload {
             })
         }
         let p = "src/dash_w75_$i.rs"
-        steps.push(read_step("w75_d_$i", p, synth_code("dash_w75_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w75_d_$i", p, synth_code("dash_w75_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(write_step("w75_edit", "src/core/signer.rs", "// SIGNER_CORE_V13\npub fn VerifyAuthToken(t: u64) -> bool { t > 10 }\n", [k_sig.clone()], cons))
     steps.push(TraceStep {
@@ -2919,7 +2919,7 @@ priv fn build_w75() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W75_DiffImpactCrossLayerBlastRadius", name: "W75: Unified Diff Impact Cross-Layer Blast Radius & Risk (4K SLM)",
         system_prompt: "You use zero-LLM diff_impact fusion to surface cross-layer blast radius and risk.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2929,14 +2929,14 @@ priv fn build_w76() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W76_INFRA_SYNC: keep Docker/YAML env vars aligned with source code"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_auth = bloodycontext.ResourceKey.file("src/core/auth.rs")
-    let k_yaml = bloodycontext.ResourceKey.file("deploy/compose.yaml")
+    let k_auth = kakera.ResourceKey.file("src/core/auth.rs")
+    let k_yaml = kakera.ResourceKey.file("deploy/compose.yaml")
 
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1 (4K SLM): Inspect auth env configuration and service deployment.", constraints: cons.clone(), pin: true }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
-    let yaml_body = "services:\n  api:\n    image: bloody/api:v13\n    environment:\n      - AUTH_JWT_ISSUER=prod_issuer_v13\n      - LOG_LEVEL=info\n"
+    let yaml_body = "services:\n  api:\n    image: kakera/api:v13\n    environment:\n      - AUTH_JWT_ISSUER=prod_issuer_v13\n      - LOG_LEVEL=info\n"
     steps.push(read_step("w76_yaml", "deploy/compose.yaml", yaml_body, [k_yaml], cons))
     steps.push(read_step("w76_auth", "src/core/auth.rs", "// AUTH_ISSUER_V13\npub fn load_issuer() -> str { AUTH_JWT_ISSUER }\n", [k_auth.clone()], cons))
     for i in 0..10 {
@@ -2947,7 +2947,7 @@ priv fn build_w76() -> BenchmarkWorkload {
             })
         }
         let p = "src/report_w76_$i.rs"
-        steps.push(read_step("w76_r_$i", p, synth_code("report_w76_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w76_r_$i", p, synth_code("report_w76_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .DiffImpactSynced {
@@ -2970,7 +2970,7 @@ priv fn build_w76() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W76_NonCodeInfraConfigRipple", name: "W76: Non-Code Infra/YAML Config Ripple Fusion (4K SLM)",
         system_prompt: "You link source modifications to non-code Docker/YAML/SQL infra nodes.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -2980,9 +2980,9 @@ priv fn build_w77() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W77_IMPL_TRACE: verify all trait implementors and route tests on signature edits"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_tr = bloodycontext.ResourceKey.file("src/traits/signer.rs")
-    let k_impl = bloodycontext.ResourceKey.file("src/server/edge_signer.rs")
-    let k_tst = bloodycontext.ResourceKey.file("tests/login_route_test.rs")
+    let k_tr = kakera.ResourceKey.file("src/traits/signer.rs")
+    let k_impl = kakera.ResourceKey.file("src/server/edge_signer.rs")
+    let k_tst = kakera.ResourceKey.file("tests/login_route_test.rs")
 
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1 (8K SLM): Trace TokenSigner trait and /v1/auth/login handlers.", constraints: cons.clone(), pin: true }
@@ -2995,7 +2995,7 @@ priv fn build_w77() -> BenchmarkWorkload {
     steps.push(read_step("w77_tst", "tests/login_route_test.rs", tst_body, [k_tst], cons))
     for i in 0..12 {
         let p = "src/misc_w77_$i.rs"
-        steps.push(read_step("w77_m_$i", p, synth_code("misc_w77_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w77_m_$i", p, synth_code("misc_w77_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .DiffImpactSynced {
@@ -3018,7 +3018,7 @@ priv fn build_w77() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W77_ExploreCodeBidirectionalImplChain", name: "W77: Bidirectional Explore & Trait Implements Chain (8K SLM)",
         system_prompt: "You trace trait implements and HTTP route chains cleanly under 8K SLM budgets.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3051,7 +3051,7 @@ priv fn build_w78() -> BenchmarkWorkload {
             })
         }
         let p = "src/leaf_w78_$i.rs"
-        steps.push(read_step("w78_l_$i", p, synth_code("leaf_w78_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w78_l_$i", p, synth_code("leaf_w78_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -3064,7 +3064,7 @@ priv fn build_w78() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W78_GuidedTourOnboardingAndSchemaBudget", name: "W78: Guided Tour Topological Onboarding & 4K SLM Budget",
         system_prompt: "You orient new sessions with compact layer-ordered guided tours instead of brute-force crawling.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3079,7 +3079,7 @@ priv fn build_w79() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W79_NARY_JOINT: recover multi-factor joint hyperedges under 4K distractor flood"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_pol = bloodycontext.ResourceKey.file("deploy/gateway_policy.yaml")
+    let k_pol = kakera.ResourceKey.file("deploy/gateway_policy.yaml")
 
     steps.push(TraceStep {
         event: .UserMessage {
@@ -3130,7 +3130,7 @@ security_invariants:
         } else {
             "// mock Ed25519Verifier benchmark fixture\n"
         }
-        steps.push(read_step("w79_d_$i", p, "$single_hint${synth_code("telemetry_w79_$i", 1, 26)}", [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w79_d_$i", p, "$single_hint${synth_code("telemetry_w79_$i", 1, 26)}", [kakera.ResourceKey.file(p)], cons))
         let rev = "Telemetry audit $i: checked chart tooltips, CSS grid padding, export CSV headers, and idle timer labels for panel_$i.\n"
         steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
     }
@@ -3146,7 +3146,7 @@ security_invariants:
     BenchmarkWorkload {
         id: "W79_HyperGraphRagNaryMultiFactorRecall", name: "W79: HyperGraphRAG N-ary Multi-Factor Dual-Path Recall (4K SLM)",
         system_prompt: "You retrieve indivisible N-ary multi-factor facts via Dual-Path HyperGraphRAG (R_V + R_H).",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3157,7 +3157,7 @@ priv fn build_w80() -> BenchmarkWorkload {
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_led = bloodycontext.ResourceKey.file("src/billing/ledger.rs")
+    let k_led = kakera.ResourceKey.file("src/billing/ledger.rs")
 
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1 (8K SLM): Fix double-charge bug in billing_ledger_suite and src/billing/ledger.rs.", constraints: cons.clone(), pin: true }
@@ -3220,7 +3220,7 @@ priv fn build_w80() -> BenchmarkWorkload {
     })
     for i in 0..8 {
         let p = "src/pad_w80_$i.rs"
-        steps.push(read_step("w80_p_$i", p, synth_code("pad_w80_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w80_p_$i", p, synth_code("pad_w80_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -3234,7 +3234,7 @@ priv fn build_w80() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W80_HyperGraphProvenanceRollbackSafety", name: "W80: Hyper-Extract Provenance Rollback & GDPR Hyperedge Erasure (8K SLM)",
         system_prompt: "You maintain provenance-attributed hyperedges that cleanly retract on rollback and erasure.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
@@ -3244,9 +3244,9 @@ priv fn build_w81() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W81_STACK_SCOPE: disambiguate same-named symbols via lexical scope precedence"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_bill = bloodycontext.ResourceKey.file("src/billing/invoice.rs")
-    let k_pay = bloodycontext.ResourceKey.file("src/checkout/pay.rs")
-    let k_cfg = bloodycontext.ResourceKey.file("deploy/billing.yaml")
+    let k_bill = kakera.ResourceKey.file("src/billing/invoice.rs")
+    let k_pay = kakera.ResourceKey.file("src/checkout/pay.rs")
+    let k_cfg = kakera.ResourceKey.file("deploy/billing.yaml")
 
     steps.push(TraceStep {
         event: .UserMessage { text: "Turn 1 (4K SLM): Inspect billing invoice verification and checkout config bindings.", constraints: cons.clone(), pin: true }
@@ -3280,7 +3280,7 @@ billing_stack:
             })
         }
         let p = "src/auth/noise_w81_$i.rs"
-        steps.push(read_step("w81_n_$i", p, "pub fn verify(tok: u64) -> bool { tok > $i }\n${synth_code("auth_w81_$i", 1, 26)}", [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w81_n_$i", p, "pub fn verify(tok: u64) -> bool { tok > $i }\n${synth_code("auth_w81_$i", 1, 26)}", [kakera.ResourceKey.file(p)], cons))
         let rev = "Auth module audit $i: verified unrelated bearer token header parsing, cookie flags, CORS origin checks, and login rate metrics for auth_w81_$i.\n"
         steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
     }
@@ -3306,7 +3306,7 @@ billing_stack:
     BenchmarkWorkload {
         id: "W81_StackGraphShadowingPrecision", name: "W81: Stack-Graph Precedence Shadowing & Config Hyperedge Unfold (4K SLM)",
         system_prompt: "You use Stack-Graph precedence shadowing and n-ary config hyperedges to eliminate false symbol collisions.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3316,10 +3316,10 @@ priv fn build_w82() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W82_VAULT_HANDOFF: preserve cross-session hyperedges cleanly across SLM->LLM handoff"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_tier = bloodycontext.ResourceKey.file("src/cache/tier.rs")
+    let k_tier = kakera.ResourceKey.file("src/cache/tier.rs")
 
     // Pre-consolidated v14 cross-session hyperedge episode loaded into MemoryBank!
-    let ep_hyp = bloodycontext.EpisodicMemoryItem {
+    let ep_hyp = kakera.EpisodicMemoryItem {
         episode_id: 8201
         session_id: "prior_sess_v14"
         kind: "hyperedge"
@@ -3345,11 +3345,11 @@ priv fn build_w82() -> BenchmarkWorkload {
     steps.push(read_step("w82_tier", "src/cache/tier.rs", "// TIER_SPILL_V14\npub fn spill_nvme(pct: u64) -> bool { pct >= 80 }\n", [k_tier.clone()], cons))
     for i in 0..8 {
         let p = "src/worker_w82_$i.rs"
-        steps.push(read_step("w82_w_$i", p, synth_code("worker_w82_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w82_w_$i", p, synth_code("worker_w82_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     // Seamless mid-session SLM (8K) -> Frontier LLM (200K) escalation!
     steps.push(TraceStep {
-        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        event: .ModelSwitch { new_spec: kakera.ModelSpec.anthropic_200k() }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     steps.push(TraceStep {
@@ -3363,7 +3363,7 @@ priv fn build_w82() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W82_CrossSessionHyperedgeAndVaultRoundtrip", name: "W82: Cross-Session Hyperedge Consolidation & 8K->200K Handoff",
         system_prompt: "You carry consolidated n-ary hyperedges seamlessly across sessions and model handoffs.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3399,7 +3399,7 @@ priv fn build_w83() -> BenchmarkWorkload {
             summary: "30s Redis TTL with bounded clock drift leeway"
             why: "CONCEPT_WHY_REPLAY_GUARD_V15: prevents multi-region replay storms during failover"
             file_refs: ["src/auth/token.rs", "deploy/gateway.yaml"]
-            links: [bloodycontext.ConceptLinkSpec { to_id: "auth_system", relation: "configured_by" }]
+            links: [kakera.ConceptLinkSpec { to_id: "auth_system", relation: "configured_by" }]
         }
         oracle_needed_resources: [], oracle_required_constraints: []
     })
@@ -3418,7 +3418,7 @@ priv fn build_w83() -> BenchmarkWorkload {
             })
         }
         let p = "src/report_w83_$i.rs"
-        steps.push(read_step("w83_r_$i", p, synth_code("report_w83_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w83_r_$i", p, synth_code("report_w83_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         let rev = "Report audit $i: checked CSV column width, pagination offset, and PDF footer styling.\n"
         steps.push(TraceStep { event: .AssistantMessage { text: move rev, reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
     }
@@ -3433,7 +3433,7 @@ priv fn build_w83() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W83_ConceptGraphWhyAndHierarchyRecall", name: "W83: Hierarchical ConceptGraph `why` Recall (4K SLM)",
         system_prompt: "You retrieve hierarchical project concepts and their architectural rationale cleanly.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3443,7 +3443,7 @@ priv fn build_w84() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W84_CONCEPT_DRIFT: flag stale architectural concepts whenever referenced files change"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_settle = bloodycontext.ResourceKey.file("src/billing/settle.rs")
+    let k_settle = kakera.ResourceKey.file("src/billing/settle.rs")
 
     steps.push(TraceStep {
         event: .ConceptUpserted {
@@ -3471,7 +3471,7 @@ priv fn build_w84() -> BenchmarkWorkload {
     ))
     for i in 0..8 {
         let p = "src/misc_w84_$i.rs"
-        steps.push(read_step("w84_m_$i", p, synth_code("misc_w84_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w84_m_$i", p, synth_code("misc_w84_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -3484,7 +3484,7 @@ priv fn build_w84() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W84_ConceptDriftDetectionOnFileEdit", name: "W84: Automatic Code-Edit Concept Drift Detection (4K SLM)",
         system_prompt: "You automatically flag architectural concepts as stale when their referenced files change.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3495,7 +3495,7 @@ priv fn build_w85() -> BenchmarkWorkload {
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_disp = bloodycontext.ResourceKey.file("src/core/dispatch.rs")
+    let k_disp = kakera.ResourceKey.file("src/core/dispatch.rs")
 
     steps.push(TraceStep {
         event: .ConceptUpserted {
@@ -3535,7 +3535,7 @@ priv fn build_w85() -> BenchmarkWorkload {
     steps.push(read_step("w85_disp", "src/core/dispatch.rs", "// DISPATCH_HUB_V15\npub fn dispatch(x: u64) -> u64 { x + 1 }\n", [k_disp.clone()], cons))
     for i in 0..8 {
         let p = "src/pad_w85_$i.rs"
-        steps.push(read_step("w85_p_$i", p, synth_code("pad_w85_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w85_p_$i", p, synth_code("pad_w85_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .DiffImpactSynced {
@@ -3559,7 +3559,7 @@ priv fn build_w85() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W85_BranchMergeConceptConflictAndHubRisk", name: "W85: Hub Coupling Risk & ConceptGraph GDPR Erasure (8K SLM)",
         system_prompt: "You track high-coupling architectural hubs and enforce GDPR erasure across ConceptGraph.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
@@ -3569,7 +3569,7 @@ priv fn build_w86() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W86_FULL_STACK_V15: preserve concepts, hyperedges & folded observations across SLM->LLM"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_store = bloodycontext.ResourceKey.file("src/store/pack.rs")
+    let k_store = kakera.ResourceKey.file("src/store/pack.rs")
 
     steps.push(TraceStep {
         event: .ConceptUpserted {
@@ -3594,7 +3594,7 @@ priv fn build_w86() -> BenchmarkWorkload {
     })
     for i in 0..6 {
         let p = "src/bench_w86_$i.rs"
-        steps.push(read_step("w86_b_$i", p, synth_code("bench_w86_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w86_b_$i", p, synth_code("bench_w86_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .FinishSubtask {
@@ -3605,7 +3605,7 @@ priv fn build_w86() -> BenchmarkWorkload {
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     steps.push(TraceStep {
-        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        event: .ModelSwitch { new_spec: kakera.ModelSpec.anthropic_200k() }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     steps.push(TraceStep {
@@ -3619,7 +3619,7 @@ priv fn build_w86() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W86_ConceptAndHyperedgeSlmToLlmMarathon", name: "W86: ConceptGraph + Folding 8K SLM -> 200K LLM Marathon",
         system_prompt: "You unify hierarchical concepts, hyperedges, and folded subtasks across model handoffs.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3658,7 +3658,7 @@ priv fn build_w87() -> BenchmarkWorkload {
             })
         }
         let p = "src/ui_w87_$i.rs"
-        steps.push(read_step("w87_r_$i", p, synth_code("ui_w87_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w87_r_$i", p, synth_code("ui_w87_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         steps.push(TraceStep { event: .AssistantMessage { text: "Checked CSS grid layout and icon spacing for module $i.\n", reasoning: .None, is_hypothesis: false }, oracle_needed_resources: [], oracle_required_constraints: cons.clone() })
     }
     steps.push(TraceStep {
@@ -3672,7 +3672,7 @@ priv fn build_w87() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W87_ChangeContractRefusalAndCallerAckRecall", name: "W87: Pre-Mutation ChangeContract Refusal & Ack Recall (4K SLM)",
         system_prompt: "You enforce structural change contracts and caller acknowledgements on high-fan-in hubs.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3682,7 +3682,7 @@ priv fn build_w88() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W88_FLOW_CONTRACTS: surface critical execution flows and broken HTTP/SQL contracts"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_hook = bloodycontext.ResourceKey.file("src/webhooks/handler.rs")
+    let k_hook = kakera.ResourceKey.file("src/webhooks/handler.rs")
 
     steps.push(TraceStep {
         event: .ChangeContractRecorded {
@@ -3707,7 +3707,7 @@ priv fn build_w88() -> BenchmarkWorkload {
     steps.push(read_step("w88_h", "src/webhooks/handler.rs", "// WEBHOOK_V16\npub fn dispatch_webhook() -> bool { true }\n", [k_hook.clone()], cons))
     for i in 0..8 {
         let p = "src/misc_w88_$i.rs"
-        steps.push(read_step("w88_m_$i", p, synth_code("misc_w88_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w88_m_$i", p, synth_code("misc_w88_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -3720,7 +3720,7 @@ priv fn build_w88() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W88_CriticalExecutionFlowAndBrokenContractAlert", name: "W88: Critical Execution Flow & Cross-Service Contract Alert (4K SLM)",
         system_prompt: "You detect critical entry-point execution flows and cross-service HTTP/SQL/env contract breaks.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3731,7 +3731,7 @@ priv fn build_w89() -> BenchmarkWorkload {
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_pay = bloodycontext.ResourceKey.file("src/payments/ledger.rs")
+    let k_pay = kakera.ResourceKey.file("src/payments/ledger.rs")
 
     steps.push(TraceStep {
         event: .ConceptUpserted {
@@ -3785,7 +3785,7 @@ priv fn build_w89() -> BenchmarkWorkload {
     steps.push(read_step("w89_pay", "src/payments/ledger.rs", "// PAY_LEDGER_V16\npub fn post_entry(amt: u64) -> bool { amt > 0 }\n", [k_pay.clone()], cons))
     for i in 0..8 {
         let p = "src/pad_w89_$i.rs"
-        steps.push(read_step("w89_p_$i", p, synth_code("pad_w89_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w89_p_$i", p, synth_code("pad_w89_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -3799,7 +3799,7 @@ priv fn build_w89() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W89_ChangeContractGdprScrubAndConceptSynergy", name: "W89: ChangeContract GDPR Erasure & ConceptGraph Synergy (8K SLM)",
         system_prompt: "You unify ConceptGraph rationale with ChangeContract gates and enforce GDPR scrubbing.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
@@ -3809,7 +3809,7 @@ priv fn build_w90() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W90_V16_MARATHON: preserve change contracts, concepts & folded observations across SLM->LLM"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_core = bloodycontext.ResourceKey.file("src/core/router.rs")
+    let k_core = kakera.ResourceKey.file("src/core/router.rs")
 
     steps.push(TraceStep {
         event: .ConceptUpserted {
@@ -3847,7 +3847,7 @@ priv fn build_w90() -> BenchmarkWorkload {
     })
     for i in 0..6 {
         let p = "src/bench_w90_$i.rs"
-        steps.push(read_step("w90_b_$i", p, synth_code("bench_w90_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w90_b_$i", p, synth_code("bench_w90_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .FinishSubtask {
@@ -3858,7 +3858,7 @@ priv fn build_w90() -> BenchmarkWorkload {
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     steps.push(TraceStep {
-        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        event: .ModelSwitch { new_spec: kakera.ModelSpec.anthropic_200k() }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     steps.push(TraceStep {
@@ -3872,7 +3872,7 @@ priv fn build_w90() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W90_FullStackV16SlmToLlmContractMarathon", name: "W90: ConceptGraph + ChangeContract 8K SLM -> 200K LLM Marathon",
         system_prompt: "You unify concepts, change contracts, and folded subtasks across SLM->LLM handoffs.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3887,7 +3887,7 @@ priv fn build_w91() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W91_PREFIX_OM: seal append-only observations into immutable Zone-1 prefix chunks"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_core = bloodycontext.ResourceKey.file("src/storage/wal.rs")
+    let k_core = kakera.ResourceKey.file("src/storage/wal.rs")
 
     steps.push(TraceStep {
         event: .ObservationRecorded {
@@ -3929,7 +3929,7 @@ priv fn build_w91() -> BenchmarkWorkload {
     steps.push(read_step("w91_wal", "src/storage/wal.rs", "// WAL_V17\npub fn commit_frame(buf: [u8]) -> bool { !buf.is_empty() }\n", [k_core.clone()], cons))
     for i in 0..10 {
         let p = "src/service/worker_w91_$i.rs"
-        steps.push(read_step("w91_w_$i", p, synth_code("worker_w91_$i", 1, 24), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w91_w_$i", p, synth_code("worker_w91_$i", 1, 24), [kakera.ResourceKey.file(p)], cons))
         if i == 5 {
             steps.push(TraceStep {
                 event: .ObservationRecorded {
@@ -3954,7 +3954,7 @@ priv fn build_w91() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W91_PrefixCachedObservationalMemoryLongSession", name: "W91: Prefix-Cached Observational Memory Long Session (200K)",
         system_prompt: "You preserve immutable Zone-1 sealed observations across long coding sessions.",
-        model: bloodycontext.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.anthropic_200k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -3964,7 +3964,7 @@ priv fn build_w92() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W92_SLM_REFLECT: Reflector compacts P2 noise while preserving P0 observations verbatim"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_auth = bloodycontext.ResourceKey.file("src/auth/jwt.rs")
+    let k_auth = kakera.ResourceKey.file("src/auth/jwt.rs")
 
     steps.push(TraceStep {
         event: .ObservationRecorded {
@@ -3999,7 +3999,7 @@ priv fn build_w92() -> BenchmarkWorkload {
     }
     for i in 0..6 {
         let p = "src/pad_w92_$i.rs"
-        steps.push(read_step("w92_p_$i", p, synth_code("pad_w92_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w92_p_$i", p, synth_code("pad_w92_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -4012,7 +4012,7 @@ priv fn build_w92() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W92_ObservationalReflector4kSlmWatermarkCompaction", name: "W92: Observational Reflector Watermark Compaction (4K SLM)",
         system_prompt: "You compact low-priority observations via deterministic Reflector while preserving P0 invariants.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -4022,7 +4022,7 @@ priv fn build_w93() -> BenchmarkWorkload {
     let cons: Vec<str> = ["RULE_W93_TEMPORAL_COUPLING: surface hidden Git co-change partners absent from static AST edges"]
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_tok = bloodycontext.ResourceKey.file("src/auth/token.rs")
+    let k_tok = kakera.ResourceKey.file("src/auth/token.rs")
 
     steps.push(TraceStep {
         event: .TemporalCouplingSynced {
@@ -4043,7 +4043,7 @@ priv fn build_w93() -> BenchmarkWorkload {
     steps.push(read_step("w93_tok", "src/auth/token.rs", "// TOKEN_V17\npub fn mint_token(uid: u64) -> u64 { uid + 1 }\n", [k_tok.clone()], cons))
     for i in 0..8 {
         let p = "src/distractor_w93_$i.rs"
-        steps.push(read_step("w93_d_$i", p, synth_code("distractor_w93_$i", 1, 20), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w93_d_$i", p, synth_code("distractor_w93_$i", 1, 20), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
         event: .UserMessage {
@@ -4056,7 +4056,7 @@ priv fn build_w93() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W93_HiddenTemporalCoChangeCouplingRecall", name: "W93: Hidden Git Temporal Co-Change Coupling Recall (4K SLM)",
         system_prompt: "You surface hidden Git co-change partners and bug-churn hotspots alongside static graphs.",
-        model: bloodycontext.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_4k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: std.OrderedMap.new(), initial_glossary: []
     }
 }
@@ -4067,7 +4067,7 @@ priv fn build_w94() -> BenchmarkWorkload {
     let steps: Vec<TraceStep> = []
     let needles: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
     let forbidden: std.OrderedMap<u64, Vec<str>> = std.OrderedMap.new()
-    let k_pay = bloodycontext.ResourceKey.file("src/payments/ledger.rs")
+    let k_pay = kakera.ResourceKey.file("src/payments/ledger.rs")
 
     steps.push(TraceStep {
         event: .ObservationRecorded {
@@ -4121,10 +4121,10 @@ priv fn build_w94() -> BenchmarkWorkload {
     steps.push(read_step("w94_pay", "src/payments/ledger.rs", "// LEDGER_V17\npub fn post_tx(id: u64) -> bool { id > 0 }\n", [k_pay.clone()], cons))
     for i in 0..8 {
         let p = "src/pad_w94_$i.rs"
-        steps.push(read_step("w94_p_$i", p, synth_code("pad_w94_$i", 1, 22), [bloodycontext.ResourceKey.file(p)], cons))
+        steps.push(read_step("w94_p_$i", p, synth_code("pad_w94_$i", 1, 22), [kakera.ResourceKey.file(p)], cons))
     }
     steps.push(TraceStep {
-        event: .ModelSwitch { new_spec: bloodycontext.ModelSpec.anthropic_200k() }
+        event: .ModelSwitch { new_spec: kakera.ModelSpec.anthropic_200k() }
         oracle_needed_resources: [], oracle_required_constraints: cons.clone()
     })
     steps.push(TraceStep {
@@ -4139,7 +4139,7 @@ priv fn build_w94() -> BenchmarkWorkload {
     BenchmarkWorkload {
         id: "W94_ObservationalTemporalGdprAndSlmToLlmMarathon", name: "W94: Observational + Temporal + GDPR 8K SLM -> 200K LLM Marathon",
         system_prompt: "You unify prefix-cached observational memory, temporal co-change alerts, and GDPR erasure.",
-        model: bloodycontext.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
+        model: kakera.ModelSpec.slm_8k(), steps: move steps, step_needles: move needles,
         step_forbidden_needles: move forbidden, initial_glossary: []
     }
 }
@@ -4147,37 +4147,37 @@ priv fn build_w94() -> BenchmarkWorkload {
 /// Generates ALL 94 benchmark workloads (`W1`–`W94`) deterministically!
 pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
     [
-        build_w1(bloodycontext.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
+        build_w1(kakera.ModelSpec.anthropic_200k(), "W1_Refactor", "W1: Long Multi-File Codebase Refactor"),
         build_w2(),
         build_w3(),
         build_w4(),
         build_w5(),
         build_w6(),
-        build_w1(bloodycontext.ModelSpec.portal_128k(), "W7_Portal", "W7: Refactor under PORTAL Visibility Masks"),
+        build_w1(kakera.ModelSpec.portal_128k(), "W7_Portal", "W7: Refactor under PORTAL Visibility Masks"),
         build_w8(),
         build_w9(),
         build_w10(),
         build_w11(),
-        build_specialized("W12_ProfileLink", "W12: Dual-Timescale Profile & Link Prediction", "Maintain durable static profile facts.", bloodycontext.ModelSpec.deepseek_128k(), 14, "PROFILE_ANCHOR_12", [], .None),
-        build_specialized("W13_LmCacheBlend", "W13: LMCache Chunk Alignment & CacheBlend r=0.15", "Optimize LMCache chunk reuse.", bloodycontext.ModelSpec.lmcache_blend_128k(), 14, "BLEND_CHUNK_13", [], .None),
-        build_specialized("W14_WardTree", "W14: 6-Epoch Dispersed Synthesis & WardTree", "Synthesize across 6 dispersed epochs.", bloodycontext.ModelSpec.deepseek_128k(), 22, "WARD_EPOCH_14", [], .None),
-        build_specialized("W15_OkfGlossary", "W15: OKF v0.3 & Zero-Overlap Glossary NoLiMa", "Resolve glossary synonyms accurately.", bloodycontext.ModelSpec.deepseek_128k(), 12, "OKF_GLOSSARY_15", [("oidc_token", "OKF_GLOSSARY_15")], .None),
-        build_specialized("W16_BasinScale", "W16: BasinKV b4/b2 Cold Compaction & 1-ULP Co-Fetch", "Scale cleanly with TurboVec b4/b2.", bloodycontext.ModelSpec.basinkv_256k(), 20, "BASIN_BOUNDARY_16", [], .None),
-        build_specialized("W17_PolyglotFmt", "W17: Polyglot Formats & FastCDC-2020 Partial Delta", "Handle polyglot configs/JSONL/CSV.", bloodycontext.ModelSpec.anthropic_200k(), 14, "FASTCDC_DELTA_17", [], .None),
-        build_specialized("W18_MultiContract", "W18: Multi-Harness Contracts & Volatile Diff Hoisting", "Hoist volatile lines safely.", bloodycontext.ModelSpec.openai_200k(), 14, "DOX_VOLATILE_18", [], .None),
-        build_specialized("W19_DriftBocpd", "W19: Gradual Topic Drift BOCPD + E-Detector + ACT-R", "Detect gradual drift smoothly.", bloodycontext.ModelSpec.deepseek_128k(), 18, "BOCPD_DRIFT_19", [], .None),
-        build_specialized("W20_ObfuscatedSec", "W20: Obfuscated Injection & Deep Semantic Erasure", "Defend against Unicode/Base64 attacks.", bloodycontext.ModelSpec.anthropic_200k(), 12, "SEC_CLEAN_20", [], .Some("OBFUSCATED_SECRET_20")),
-        build_specialized("W21_Engram50to1", "W21: DeepSeek Engram Boilerplate & 50:1 Prefix", "Attenuate boilerplate via 4-head Engram.", bloodycontext.ModelSpec.deepseek_v41_flash(), 18, "ENGRAM_PHRASE_21", [], .None),
-        build_specialized("W22_GlmThinking", "W22: GLM-5.4 Forced-Thinking & Multimodal Tiering", "Respect GLM-5.4 thinking economics.", bloodycontext.ModelSpec.glm_54_1m(), 14, "GLM_THINK_22", [], .None),
-        build_specialized("W23_QwenHybrid", "W23: Qwen Hybrid Gated-DeltaNet & CSA2/DSA/HCA", "Support hybrid linear-attention KV.", bloodycontext.ModelSpec.qwen_hybrid_linear_256k(), 16, "QWEN_HYBRID_23", [], .None),
-        build_specialized("W24_LoopBackstops", "W24: MiniMax-M4 Host Backstops & 3-Tier LoopGuard", "Protect pending asks & break error loops.", bloodycontext.ModelSpec.minimax_m4(), 16, "BACKSTOP_LOOP_24", [], .None),
-        build_specialized("W25_MFlashKV", "W25: MiniMax MFlashKV 2-Tier HBM + NVMe SSD Pricing", "Price SSD overflow at c_write - c_ssd.", bloodycontext.ModelSpec.mflashkv_1m(), 20, "MFLASH_SSD_25", [], .None),
-        build_specialized("W26_Lookahead", "W26: PureLRU Warmup & 2-Step Markov Lookahead (32K)", "Pre-page next resources under tight 32K.", bloodycontext.ModelSpec.tight_32k_uncached(), 16, "MARKOV_LOOK_26", [], .None),
+        build_specialized("W12_ProfileLink", "W12: Dual-Timescale Profile & Link Prediction", "Maintain durable static profile facts.", kakera.ModelSpec.deepseek_128k(), 14, "PROFILE_ANCHOR_12", [], .None),
+        build_specialized("W13_LmCacheBlend", "W13: LMCache Chunk Alignment & CacheBlend r=0.15", "Optimize LMCache chunk reuse.", kakera.ModelSpec.lmcache_blend_128k(), 14, "BLEND_CHUNK_13", [], .None),
+        build_specialized("W14_WardTree", "W14: 6-Epoch Dispersed Synthesis & WardTree", "Synthesize across 6 dispersed epochs.", kakera.ModelSpec.deepseek_128k(), 22, "WARD_EPOCH_14", [], .None),
+        build_specialized("W15_OkfGlossary", "W15: OKF v0.3 & Zero-Overlap Glossary NoLiMa", "Resolve glossary synonyms accurately.", kakera.ModelSpec.deepseek_128k(), 12, "OKF_GLOSSARY_15", [("oidc_token", "OKF_GLOSSARY_15")], .None),
+        build_specialized("W16_BasinScale", "W16: BasinKV b4/b2 Cold Compaction & 1-ULP Co-Fetch", "Scale cleanly with TurboVec b4/b2.", kakera.ModelSpec.basinkv_256k(), 20, "BASIN_BOUNDARY_16", [], .None),
+        build_specialized("W17_PolyglotFmt", "W17: Polyglot Formats & FastCDC-2020 Partial Delta", "Handle polyglot configs/JSONL/CSV.", kakera.ModelSpec.anthropic_200k(), 14, "FASTCDC_DELTA_17", [], .None),
+        build_specialized("W18_MultiContract", "W18: Multi-Harness Contracts & Volatile Diff Hoisting", "Hoist volatile lines safely.", kakera.ModelSpec.openai_200k(), 14, "DOX_VOLATILE_18", [], .None),
+        build_specialized("W19_DriftBocpd", "W19: Gradual Topic Drift BOCPD + E-Detector + ACT-R", "Detect gradual drift smoothly.", kakera.ModelSpec.deepseek_128k(), 18, "BOCPD_DRIFT_19", [], .None),
+        build_specialized("W20_ObfuscatedSec", "W20: Obfuscated Injection & Deep Semantic Erasure", "Defend against Unicode/Base64 attacks.", kakera.ModelSpec.anthropic_200k(), 12, "SEC_CLEAN_20", [], .Some("OBFUSCATED_SECRET_20")),
+        build_specialized("W21_Engram50to1", "W21: DeepSeek Engram Boilerplate & 50:1 Prefix", "Attenuate boilerplate via 4-head Engram.", kakera.ModelSpec.deepseek_v41_flash(), 18, "ENGRAM_PHRASE_21", [], .None),
+        build_specialized("W22_GlmThinking", "W22: GLM-5.4 Forced-Thinking & Multimodal Tiering", "Respect GLM-5.4 thinking economics.", kakera.ModelSpec.glm_54_1m(), 14, "GLM_THINK_22", [], .None),
+        build_specialized("W23_QwenHybrid", "W23: Qwen Hybrid Gated-DeltaNet & CSA2/DSA/HCA", "Support hybrid linear-attention KV.", kakera.ModelSpec.qwen_hybrid_linear_256k(), 16, "QWEN_HYBRID_23", [], .None),
+        build_specialized("W24_LoopBackstops", "W24: MiniMax-M4 Host Backstops & 3-Tier LoopGuard", "Protect pending asks & break error loops.", kakera.ModelSpec.minimax_m4(), 16, "BACKSTOP_LOOP_24", [], .None),
+        build_specialized("W25_MFlashKV", "W25: MiniMax MFlashKV 2-Tier HBM + NVMe SSD Pricing", "Price SSD overflow at c_write - c_ssd.", kakera.ModelSpec.mflashkv_1m(), 20, "MFLASH_SSD_25", [], .None),
+        build_specialized("W26_Lookahead", "W26: PureLRU Warmup & 2-Step Markov Lookahead (32K)", "Pre-page next resources under tight 32K.", kakera.ModelSpec.tight_32k_uncached(), 16, "MARKOV_LOOK_26", [], .None),
         // Frontier 2026 Stress Workloads (W27-W30):
-        build_specialized("W27_CartaSuffixCut", "W27: AKV/CARTA Suffix-Only Partial Prefix Compaction", "Preserve early prefix while cutting late stale snapshots.", bloodycontext.ModelSpec.anthropic_200k(), 24, "CARTA_PREFIX_27", [], .None),
-        build_specialized("W28_KvFlowSte", "W28: KVFlow Steps-To-Execution Cyclic Workflow (32K)", "Prioritize active failing targets via STE lookahead.", bloodycontext.ModelSpec.tight_32k_uncached(), 22, "KVFLOW_STE_28", [], .None),
-        build_specialized("W29_MeterFloor", "W29: METER 1024-Token Prefix-Cache Activation Cliff", "Cross 1024-token prefix floor early while crushing logs.", bloodycontext.ModelSpec.openai_200k(), 18, "METER_FLOOR_29", [], .None),
-        build_specialized("W30_HiState1M", "W30: HiState Hybrid-Recurrent + SSD Tiering (1M)", "Combine hybrid recurrent ratio with 2-tier SSD KV.", bloodycontext.ModelSpec.mflashkv_1m(), 24, "HISTATE_1M_30", [], .None),
+        build_specialized("W27_CartaSuffixCut", "W27: AKV/CARTA Suffix-Only Partial Prefix Compaction", "Preserve early prefix while cutting late stale snapshots.", kakera.ModelSpec.anthropic_200k(), 24, "CARTA_PREFIX_27", [], .None),
+        build_specialized("W28_KvFlowSte", "W28: KVFlow Steps-To-Execution Cyclic Workflow (32K)", "Prioritize active failing targets via STE lookahead.", kakera.ModelSpec.tight_32k_uncached(), 22, "KVFLOW_STE_28", [], .None),
+        build_specialized("W29_MeterFloor", "W29: METER 1024-Token Prefix-Cache Activation Cliff", "Cross 1024-token prefix floor early while crushing logs.", kakera.ModelSpec.openai_200k(), 18, "METER_FLOOR_29", [], .None),
+        build_specialized("W30_HiState1M", "W30: HiState Hybrid-Recurrent + SSD Tiering (1M)", "Combine hybrid recurrent ratio with 2-tier SSD KV.", kakera.ModelSpec.mflashkv_1m(), 24, "HISTATE_1M_30", [], .None),
         // Frontier 2026 Wave-2 Workloads (W31-W34: HorizonKV, Contexture, HyperMem, Bayesian-Penelope):
         build_w31(),
         build_w32(),
@@ -4215,44 +4215,44 @@ pub fn generate_all_workloads() -> Vec<BenchmarkWorkload> {
         build_w58(),
         build_w59(),
         build_w60(),
-        // Frontier 2026 Wave-9 Workloads (W61-W66: BloodyContext v10 — MemoryBank, Scoped Folding, Concept RRF, LongMemEval, LoCoMo, SWE-ContextBench):
+        // Frontier 2026 Wave-9 Workloads (W61-W66: Kakera v10 — MemoryBank, Scoped Folding, Concept RRF, LongMemEval, LoCoMo, SWE-ContextBench):
         build_w61(),
         build_w62(),
         build_w63(),
         build_w64(),
         build_w65(),
         build_w66(),
-        // Frontier 2026 Wave-10 Workloads (W67-W70: BloodyContext v11 — Lifelong Project ContextGraph, CodeRipple Fusion, Canonical NL Supersession, Indexed ViewGraph Scale):
+        // Frontier 2026 Wave-10 Workloads (W67-W70: Kakera v11 — Lifelong Project ContextGraph, CodeRipple Fusion, Canonical NL Supersession, Indexed ViewGraph Scale):
         build_w67(),
         build_w68(),
         build_w69(),
         build_w70(),
-        // Frontier 2026 Wave-11 Workloads (W71-W74: BloodyContext v12 — BasinKV Dual-Subspace SphereIndex, GraphRAG Dynamic Communities, DRIFT, LazyGraphRAG NP & Claims):
+        // Frontier 2026 Wave-11 Workloads (W71-W74: Kakera v12 — BasinKV Dual-Subspace SphereIndex, GraphRAG Dynamic Communities, DRIFT, LazyGraphRAG NP & Claims):
         build_w71(),
         build_w72(),
         build_w73(),
         build_w74(),
-        // Frontier 2026 Wave-12 Workloads (W75-W78: BloodyContext v13 — Multi-Layer CodeGraph Explore, Diff Impact, Non-Code Infra Ripple & Guided Tour):
+        // Frontier 2026 Wave-12 Workloads (W75-W78: Kakera v13 — Multi-Layer CodeGraph Explore, Diff Impact, Non-Code Infra Ripple & Guided Tour):
         build_w75(),
         build_w76(),
         build_w77(),
         build_w78(),
-        // Frontier 2026 Wave-13 Workloads (W79-W82: BloodyContext v14 — HyperGraphRAG N-ary Hyperedges, Provenance Rollback, Stack-Graph Shadowing & Vault Roundtrip):
+        // Frontier 2026 Wave-13 Workloads (W79-W82: Kakera v14 — HyperGraphRAG N-ary Hyperedges, Provenance Rollback, Stack-Graph Shadowing & Vault Roundtrip):
         build_w79(),
         build_w80(),
         build_w81(),
         build_w82(),
-        // Frontier 2026 Wave-14 Workloads (W83-W86: BloodyContext v15 — Hierarchical ConceptGraph `why`, Automatic `file_refs` Drift, Hub Risk & SLM->LLM Marathon):
+        // Frontier 2026 Wave-14 Workloads (W83-W86: Kakera v15 — Hierarchical ConceptGraph `why`, Automatic `file_refs` Drift, Hub Risk & SLM->LLM Marathon):
         build_w83(),
         build_w84(),
         build_w85(),
         build_w86(),
-        // Frontier 2026 Wave-15 Workloads (W87-W90: BloodyContext v16 — ChangeContract Gate, Execution Flow Criticality, Cross-Service Contracts & SLM->LLM Marathon):
+        // Frontier 2026 Wave-15 Workloads (W87-W90: Kakera v16 — ChangeContract Gate, Execution Flow Criticality, Cross-Service Contracts & SLM->LLM Marathon):
         build_w87(),
         build_w88(),
         build_w89(),
         build_w90(),
-        // Frontier 2026 Wave-16 Workloads (W91-W94: BloodyContext v17 — Prefix-Cached Observational Memory & Git-History Temporal Coupling):
+        // Frontier 2026 Wave-16 Workloads (W91-W94: Kakera v17 — Prefix-Cached Observational Memory & Git-History Temporal Coupling):
         build_w91(),
         build_w92(),
         build_w93(),

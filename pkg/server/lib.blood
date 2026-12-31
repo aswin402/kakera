@@ -1,8 +1,8 @@
-namespace bloodycontext.server
+namespace kakera.server
 
-// `bloodycontext.server` — 39-tool MCP JSON-RPC 2.0 Stdio Server & Native Streaming HTTP/1.1 Reverse Proxy
+// `kakera.server` — 39-tool MCP JSON-RPC 2.0 Stdio Server & Native Streaming HTTP/1.1 Reverse Proxy
 // (zero `curl` subprocesses, live SSE + usage parsing, conversation prefix-diff DAG ingestion, multi-tenant LRU).
 
 pub fn server_version() -> str {
-    "bloodycontext.server/0.1.0"
+    "kakera.server/0.1.0"
 }

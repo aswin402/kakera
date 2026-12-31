@@ -1,8 +1,8 @@
-# Frontier Wave-8 Research & Verification (`BloodyContext v9` / `v0.0.8`)
+# Frontier Wave-8 Research & Verification (`Kakera v9` / `v0.0.8`)
 
 ## 1. Source Research: 2025–2026 Frontier Agent ContextGraph & Graph-RAG Literature
 
-To advance `bloodycontext`'s Unified ContextGraph (`v5`–`v8`) from single-view associative retrieval into a mathematically principled multi-view, flow-pruned, Steiner-connected, hierarchically synthesized, bi-temporally self-resolving memory graph — while keeping **one scale-invariant zero-LLM native Blood `0.0.24` core (`caps: []`, zero external deps, zero FFI)** spanning **4K edge SLMs through 1M frontier LLMs** — we researched and natively implemented five frontier 2025–2026 algorithms:
+To advance `kakera`'s Unified ContextGraph (`v5`–`v8`) from single-view associative retrieval into a mathematically principled multi-view, flow-pruned, Steiner-connected, hierarchically synthesized, bi-temporally self-resolving memory graph — while keeping **one scale-invariant zero-LLM native Blood `0.0.24` core (`caps: []`, zero external deps, zero FFI)** spanning **4K edge SLMs through 1M frontier LLMs** — we researched and natively implemented five frontier 2025–2026 algorithms:
 
 1. **MAGMA (Jiang et al., ACL 2026 — *Multi-Graph based Agentic Memory Architecture*):**
    - Decomposes agent memory into four orthogonal typed views over a single zero-clone `O(1)`-indexed `ViewGraph`: **Semantic** (`MentionsEntity`, `DecidedBecause`, `ImplementsSpec`, `SkillGuides`), **Temporal** (`TemporalNext`, `Supersedes`), **Causal** (`CausalParent`, `TriggeredError`, `FixedBy`, `ToolProduced`, `ModifiesResource`), and **Entity/Scope** (`GoalRequires`, `GovernsScope`, `SharedHandoff`, `CoEpisodePeer`).
@@ -40,16 +40,16 @@ Twelve iterative empirical cycles across the expanded **60-workload / 1,010-turn
 
 ## 3. Verified 60-Workload / 1,010-Turn Arena (`--release`)
 
-Command: `./target/bloodycontext bench && ./target/bloodycontext ablate`
+Command: `./target/kakera bench && ./target/kakera ablate`
 
 | Strategy | Goldi | Goldi$ | Recall% | Fault% | Rot | Cost ($) | KVHit% | MeanTok | Inv% | Crash | p95 (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`BloodyContext(v9)`** | **`93.5`** | **`92.9`** | **`100.0%`** | **`0.0%`** | **`0.02`** | **`$1.5041`** | **`37.5%`** | **`1,659`** | **`100.0%`** | **`0`** | **`2.16`** |
-| `BloodyContext(v8)` | `93.4` | `92.8` | `99.9%` | `0.0%` | `0.02` | `$1.5049` | `37.5%` | `1,660` | `99.9%` | `0` | `1.88` |
-| `BloodyContext(v7)` | `92.9` | `92.3` | `98.2%` | `0.0%` | `0.02` | `$1.5065` | `37.5%` | `1,663` | `99.9%` | `0` | `2.50` |
-| `BloodyContext(v6)` | `92.7` | `92.2` | `98.0%` | `0.0%` | `0.03` | `$1.5218` | `37.5%` | `1,675` | `99.7%` | `0` | `1.95` |
-| `BloodyContext(v5)` | `92.6` | `92.1` | `97.9%` | `0.0%` | `0.03` | `$1.5205` | `37.5%` | `1,674` | `99.4%` | `0` | `2.02` |
-| `BloodyContext(v1)` | `91.8` | `91.1` | `97.9%` | `0.0%` | `0.08` | `$2.0683` | `33.7%` | `1,711` | `99.4%` | `0` | `1.58` |
+| **`Kakera(v9)`** | **`93.5`** | **`92.9`** | **`100.0%`** | **`0.0%`** | **`0.02`** | **`$1.5041`** | **`37.5%`** | **`1,659`** | **`100.0%`** | **`0`** | **`2.16`** |
+| `Kakera(v8)` | `93.4` | `92.8` | `99.9%` | `0.0%` | `0.02` | `$1.5049` | `37.5%` | `1,660` | `99.9%` | `0` | `1.88` |
+| `Kakera(v7)` | `92.9` | `92.3` | `98.2%` | `0.0%` | `0.02` | `$1.5065` | `37.5%` | `1,663` | `99.9%` | `0` | `2.50` |
+| `Kakera(v6)` | `92.7` | `92.2` | `98.0%` | `0.0%` | `0.03` | `$1.5218` | `37.5%` | `1,675` | `99.7%` | `0` | `1.95` |
+| `Kakera(v5)` | `92.6` | `92.1` | `97.9%` | `0.0%` | `0.03` | `$1.5205` | `37.5%` | `1,674` | `99.4%` | `0` | `2.02` |
+| `Kakera(v1)` | `91.8` | `91.1` | `97.9%` | `0.0%` | `0.08` | `$2.0683` | `33.7%` | `1,711` | `99.4%` | `0` | `1.58` |
 | `LATTICE(v0.0.1)` | `92.1` | `91.3` | `98.7%` | `0.0%` | `0.10` | `$2.4376` | `36.5%` | `2,383` | `99.4%` | `0` | `1.40` |
 | `B5:LossyLLMSum` | `90.3` | `89.3` | `98.8%` | `0.0%` | `0.23` | `$4.2933` | `37.3%` | `3,262` | `99.1%` | `1` | `0.02` |
 | `B4:PureLRU` | `89.4` | `88.6` | `98.8%` | `0.0%` | `0.24` | `$3.8055` | `37.5%` | `3,344` | `92.0%` | `0` | `0.02` |
@@ -59,8 +59,8 @@ Command: `./target/bloodycontext bench && ./target/bloodycontext ablate`
 | `B1:SlidingWin(10)` | `79.0` | `78.5` | `96.4%` | `0.1%` | `0.21` | `$4.5461` | `17.2%` | `2,692` | `67.6%` | `16` | `0.02` |
 
 ### Paired Exact Two-Sided McNemar Significance (1,010 Turns)
-- **`BloodyContext(v9)` vs `B3:ObsMask(M=10)`:** `wins = 111, losses = 0, p = 0.000000` (`significant at p < 0.05`)
-- **`BloodyContext(v9)` vs `B6:HeadroomCrush`:** `wins = 61, losses = 0, p = 0.000000` (`significant at p < 0.05`)
+- **`Kakera(v9)` vs `B3:ObsMask(M=10)`:** `wins = 111, losses = 0, p = 0.000000` (`significant at p < 0.05`)
+- **`Kakera(v9)` vs `B6:HeadroomCrush`:** `wins = 61, losses = 0, p = 0.000000` (`significant at p < 0.05`)
 
 ### Key Per-Workload Wins (`v9` vs `v8`, Zero Recall/Inv Regressions Across All 60 Workloads)
 - **`W36_CompletedChunkFold`:** Cost `$0.0631 -> $0.0597` (`-5.4%`), MeanTok `1,502 -> 1,421`, `100.0%` Recall

@@ -1,6 +1,6 @@
-namespace bloodycontext.store
+namespace kakera.store
 
-// 4 KiB Page-Aligned `BCX1` Content-Addressed Merkle Packfile Store (`caps: [.Fs]`):
+// 4 KiB Page-Aligned `KKR1` Content-Addressed Merkle Packfile Store (`caps: [.Fs]`):
 //   - Strict 64-char lowercase hex hash validation (zero path traversal)
 //   - 4 KiB (`PACK_PAGE_SIZE = 4096`) page alignment for sequential NVMe / page-cache locality
 //   - Mandatory SHA-256 verification on EVERY cold read (detects bit-rot & tampering)
@@ -38,9 +38,9 @@ priv fn align_up_page(n: u64) -> u64 {
 
 priv fn make_header_page() -> Vec<u8> {
     let page: Vec<u8> = Vec.filled(PACK_PAGE_SIZE, 0)
-    page[0] = 'B'
-    page[1] = 'C'
-    page[2] = 'X'
+    page[0] = 'K'
+    page[1] = 'K'
+    page[2] = 'R'
     page[3] = '1'
     page[4] = 1 // format version 1
     page
@@ -65,7 +65,7 @@ priv fn parse_index(raw: str) -> (std.OrderedMap<str, PackIndexEntry>, u64) {
         let parts = t.split("\t")
         if parts.len() < 4 { continue }
         let hex = parts[0].trim()
-        let ah = bloodycontext.ArtifactHash.new(hex)
+        let ah = kakera.ArtifactHash.new(hex)
         if !ah.is_valid() { continue }
         let off = (try std.num.parse_u64(parts[1].trim())).ok() ?? 0
         let len = (try std.num.parse_u64(parts[2].trim())).ok() ?? 0
@@ -79,8 +79,8 @@ priv fn parse_index(raw: str) -> (std.OrderedMap<str, PackIndexEntry>, u64) {
     (move map, max_end)
 }
 
-/// Opens or initializes a 4 KiB page-aligned `BCX1` packfile store inside `dir`.
-pub fn PackfileStore.open(dir: str) -> PackfileStore needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+/// Opens or initializes a 4 KiB page-aligned `KKR1` packfile store inside `dir`.
+pub fn PackfileStore.open(dir: str) -> PackfileStore needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     std.sys.Fs.make_dir_all(dir)?
     let bin_path = std.path.join(dir, "merkle_pack.bin")
     let idx_path = std.path.join(dir, "merkle_pack.idx")
@@ -89,14 +89,16 @@ pub fn PackfileStore.open(dir: str) -> PackfileStore needs { std.sys.Fs } fails 
     let next_offset: u64 = PACK_PAGE_SIZE
 
     if std.sys.Fs.exists(bin_path)? {
-        // Validate 4-byte `BCX1` magic header on existing packfile.
+        // Validate 4-byte `KKR1` magic header on existing packfile.
         let fd = std.sys.Fs.open(bin_path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         let sz = std.sys.Fs.size(fd)?
         if sz >= 4 {
             let hdr = std.sys.Fs.read_exact_at(fd, 0, 4)?
-            if !(hdr[0] == 'B' && hdr[1] == 'C' && hdr[2] == 'X' && hdr[3] == '1') {
-                fail bloodycontext.io_err("corrupt packfile magic header in $bin_path")
+            let is_kkr1 = hdr[0] == 'K' && hdr[1] == 'K' && hdr[2] == 'R' && hdr[3] == '1'
+            let is_legacy = hdr[0] == 'B' && hdr[1] == 'C' && hdr[2] == 'X' && hdr[3] == '1'
+            if !(is_kkr1 || is_legacy) {
+                fail kakera.io_err("corrupt packfile magic header in $bin_path")
             }
         }
         next_offset = std.num.max(align_up_page(sz), PACK_PAGE_SIZE)
@@ -107,7 +109,7 @@ pub fn PackfileStore.open(dir: str) -> PackfileStore needs { std.sys.Fs } fails 
 
     if std.sys.Fs.exists(idx_path)? {
         let raw_idx = std.sys.Fs.read_text(idx_path) catch {
-            std.Malformed { .. } => fail bloodycontext.malformed_err("corrupt UTF-8 in packfile index $idx_path")
+            std.Malformed { .. } => fail kakera.malformed_err("corrupt UTF-8 in packfile index $idx_path")
             _ => ?
         }
         let (parsed, max_end) = parse_index(raw_idx)
@@ -136,9 +138,9 @@ pub fn PackfileStore.open(dir: str) -> PackfileStore needs { std.sys.Fs } fails 
 pub fn PackfileStore.open_encrypted(
     dir: str,
     key_32: [u8],
-) -> PackfileStore needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+) -> PackfileStore needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     if key_32.len() != 32 {
-        fail bloodycontext.config_err("AES-256-GCM session key must be exactly 32 bytes")
+        fail kakera.config_err("AES-256-GCM session key must be exactly 32 bytes")
     }
     let store = PackfileStore.open(dir)?
     let key_copy: Vec<u8> = Vec.with_capacity(32)
@@ -172,7 +174,7 @@ priv fn derive_page_nonce(key_fp: str, hex_hash: str) -> Vec<u8> {
     nonce
 }
 
-pub fn PackfileStore.contains(s: PackfileStore, hash: bloodycontext.ArtifactHash) -> bool {
+pub fn PackfileStore.contains(s: PackfileStore, hash: kakera.ArtifactHash) -> bool {
     hash.is_valid() && s.entries.contains(hash.hex)
 }
 
@@ -184,8 +186,8 @@ pub fn PackfileStore.len(s: PackfileStore) -> u64 {
 pub fn PackfileStore.put(
     mut s: PackfileStore,
     content: str,
-) -> bloodycontext.ArtifactHash needs { std.sys.Fs } fails { std.sys.IoError } {
-    let h = bloodycontext.ledger.hash_str(content)
+) -> kakera.ArtifactHash needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = kakera.ledger.hash_str(content)
     if s.entries.contains(h.hex) {
         return h
     }
@@ -226,20 +228,20 @@ pub fn PackfileStore.put(
 /// Reads an artifact from disk with MANDATORY AEAD decryption (if encrypted) + SHA-256 verification!
 pub fn PackfileStore.get(
     mut s: PackfileStore,
-    hash: bloodycontext.ArtifactHash,
-) -> str needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+    hash: kakera.ArtifactHash,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     if !hash.is_valid() {
-        fail bloodycontext.missing_artifact_err(hash.hex)
+        fail kakera.missing_artifact_err(hash.hex)
     }
     let .Some(entry) = s.entries.get_cloned(hash.hex) else {
-        fail bloodycontext.missing_artifact_err(hash.hex)
+        fail kakera.missing_artifact_err(hash.hex)
     }
     let fd = std.sys.Fs.open(s.bin_path, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     let disk_bytes = std.sys.Fs.read_exact_at(fd, entry.offset, entry.len)?
     let bytes: Vec<u8> = if s.encrypted {
         if s.session_key.len() != 32 {
-            fail bloodycontext.security_err("packfile session key was crypto-shredded")
+            fail kakera.security_err("packfile session key was crypto-shredded")
         }
         let nonce = derive_page_nonce(s.key_fingerprint, hash.hex)
         let aad: [u8] = hash.hex
@@ -247,7 +249,7 @@ pub fn PackfileStore.get(
         try {
             std.crypto.aes_gcm_open(s.session_key.view_of(), nonce.view_of(), aad, disk_bytes.view_of(), mut plain)?
         } catch {
-            e => fail bloodycontext.io_err("AES-256-GCM AEAD authentication failed for ${hash.hex}: ${std.text.show(e)}")
+            e => fail kakera.io_err("AES-256-GCM AEAD authentication failed for ${hash.hex}: ${std.text.show(e)}")
         }
         std.bytes.Bytes.into_vec(move plain)
     } else {
@@ -255,11 +257,11 @@ pub fn PackfileStore.get(
     }
     let actual_hex = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
     if actual_hex != hash.hex {
-        fail bloodycontext.io_err("SHA-256 integrity mismatch for ${hash.hex}: got $actual_hex")
+        fail kakera.io_err("SHA-256 integrity mismatch for ${hash.hex}: got $actual_hex")
     }
     s.total_reads += 1
     let text = try { std.text.from_utf8(bytes)? } catch {
-        _ => fail bloodycontext.io_err("non-UTF-8 artifact payload for ${hash.hex}")
+        _ => fail kakera.io_err("non-UTF-8 artifact payload for ${hash.hex}")
     }
     text
 }
@@ -267,8 +269,8 @@ pub fn PackfileStore.get(
 /// Sorted-offset sequential batch read using a single open descriptor and mandatory SHA-256 verification!
 pub fn PackfileStore.get_batch(
     mut s: PackfileStore,
-    hashes: [bloodycontext.ArtifactHash],
-) -> std.OrderedMap<str, str> needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+    hashes: [kakera.ArtifactHash],
+) -> std.OrderedMap<str, str> needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     let plan: Vec<(u64, str, u64)> = [] // (offset, hex, len)
     for h in hashes {
         if h.is_valid() {
@@ -287,7 +289,7 @@ pub fn PackfileStore.get_batch(
         let disk_bytes = std.sys.Fs.read_exact_at(fd, off, len)?
         let bytes: Vec<u8> = if s.encrypted {
             if s.session_key.len() != 32 {
-                fail bloodycontext.security_err("packfile session key was crypto-shredded")
+                fail kakera.security_err("packfile session key was crypto-shredded")
             }
             let nonce = derive_page_nonce(s.key_fingerprint, hex)
             let aad: [u8] = hex
@@ -295,7 +297,7 @@ pub fn PackfileStore.get_batch(
             try {
                 std.crypto.aes_gcm_open(s.session_key.view_of(), nonce.view_of(), aad, disk_bytes.view_of(), mut plain)?
             } catch {
-                e => fail bloodycontext.io_err("AES-256-GCM AEAD batch auth failed for $hex: ${std.text.show(e)}")
+                e => fail kakera.io_err("AES-256-GCM AEAD batch auth failed for $hex: ${std.text.show(e)}")
             }
             std.bytes.Bytes.into_vec(move plain)
         } else {
@@ -303,11 +305,11 @@ pub fn PackfileStore.get_batch(
         }
         let actual_hex = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
         if actual_hex != hex {
-            fail bloodycontext.io_err("SHA-256 integrity mismatch in batch for $hex: got $actual_hex")
+            fail kakera.io_err("SHA-256 integrity mismatch in batch for $hex: got $actual_hex")
         }
         s.total_reads += 1
         let text = try { std.text.from_utf8(bytes)? } catch {
-            _ => fail bloodycontext.io_err("non-UTF-8 batch artifact payload for $hex")
+            _ => fail kakera.io_err("non-UTF-8 batch artifact payload for $hex")
         }
         out.insert(hex.clone(), move text)
     }
@@ -317,7 +319,7 @@ pub fn PackfileStore.get_batch(
 /// GDPR cryptographic purge: zero-fills EVERY 4 KiB physical page of `hash` on disk and atomically updates index!
 pub fn PackfileStore.purge(
     mut s: PackfileStore,
-    hash: bloodycontext.ArtifactHash,
+    hash: kakera.ArtifactHash,
 ) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     if !hash.is_valid() { return false }
     let .Some(entry) = s.entries.remove(hash.hex) else { return false }
@@ -339,13 +341,13 @@ pub fn PackfileStore.purge(
 /// Loads all indexed artifacts sequentially into an in-memory `MerkleStore` (SHA-256 verified!).
 pub fn PackfileStore.load_into_merkle(
     mut s: PackfileStore,
-) -> bloodycontext.ledger.MerkleStore needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
-    let hashes: Vec<bloodycontext.ArtifactHash> = []
+) -> kakera.ledger.MerkleStore needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
+    let hashes: Vec<kakera.ArtifactHash> = []
     for hex in s.entries.keys() {
-        hashes.push(bloodycontext.ArtifactHash.new(hex))
+        hashes.push(kakera.ArtifactHash.new(hex))
     }
     let loaded = s.get_batch(hashes)?
-    let merkle = bloodycontext.ledger.MerkleStore.new()
+    let merkle = kakera.ledger.MerkleStore.new()
     for hex in loaded.keys() {
         if loaded.get_view(hex) is .Some(body) {
             let _ = merkle.put(body.to_owned())
@@ -372,7 +374,7 @@ test "packfile: 4KiB alignment, SHA-256 tamper detection, sorted get_batch & GDP
             let _ = std.sys.Fs.write_at(fd, e2.offset, "X")?
         }
         let corrupt_res = try { let _ = store.get(h2)?; false } catch {
-            bloodycontext.ContextError.Io { .. } => true
+            kakera.ContextError.Io { .. } => true
             _ => ?
         }
         assert corrupt_res

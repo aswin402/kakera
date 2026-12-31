@@ -1,4 +1,4 @@
-namespace bloodycontext.store
+namespace kakera.store
 
 // Workspace-Wide Multi-Layer Static CodeGraph, One-Shot Explore, Diff Impact & Guided Tour (`v13`):
 //   - `impact_ripple(path, symbol, max_hops)` (`edit2ripple`): multi-hop reverse caller/importer/implements/infra impact map
@@ -328,7 +328,7 @@ pub struct IndexedSourceFile {
     pub layer: ArchLayer
     pub is_test: bool
     pub has_inline_tests: bool
-    pub symbol_spans: Vec<bloodycontext.transform.SymbolSpan>
+    pub symbol_spans: Vec<kakera.transform.SymbolSpan>
     pub defined_symbols: Vec<str>
     pub local_defs: Set<str>
     pub referenced_idents: Set<str>
@@ -425,7 +425,7 @@ priv fn extract_implements_targets(text: str) -> Vec<str> {
         if t.starts_with("impl ") && t.contains(" for ") {
             if (try t.find(" for ")).ok() is .Some(fi) {
                 let trait_part = t[5..fi].trim()
-                let t_toks = bloodycontext.transform.extract_code_identifiers(trait_part)
+                let t_toks = kakera.transform.extract_code_identifiers(trait_part)
                 if !t_toks.is_empty() {
                     let tn = t_toks[t_toks.len() - 1].clone()
                     if tn.len() >= 3 && seen.insert(tn.clone()) && out.len() < 24 { out.push(move tn) }
@@ -436,7 +436,7 @@ priv fn extract_implements_targets(text: str) -> Vec<str> {
         for kw in [" implements ", " extends "] {
             if (try t.find(kw)).ok() is .Some(ki) {
                 let rest = t[(ki + kw.len())..t.len()].trim()
-                let r_toks = bloodycontext.transform.extract_code_identifiers(rest)
+                let r_toks = kakera.transform.extract_code_identifiers(rest)
                 let lim = std.num.min(r_toks.len(), 3)
                 for i in 0..lim {
                     let id = r_toks[i].clone()
@@ -449,7 +449,7 @@ priv fn extract_implements_targets(text: str) -> Vec<str> {
             if (try t.find("(")).ok() is .Some(lp) && (try t.find(")")).ok() is .Some(rp) {
                 if rp > lp + 1 {
                     let inner = t[(lp + 1)..rp]
-                    for b in bloodycontext.transform.extract_code_identifiers(inner) {
+                    for b in kakera.transform.extract_code_identifiers(inner) {
                         if b.len() >= 3 && b != "object" && b != "ABC" && seen.insert(b.clone()) && out.len() < 24 {
                             out.push(b.clone())
                         }
@@ -466,7 +466,7 @@ priv fn extract_endpoints(text: str) -> Vec<str> {
     let seen: Set<str> = Set.new()
     for raw_ln in text.lines() {
         let t = raw_ln.trim()
-        if !(t.contains("/v1/") || t.contains("/api/") || t.contains("/health") || t.contains("/bloodycontext/")
+        if !(t.contains("/v1/") || t.contains("/api/") || t.contains("/health") || t.contains("/kakera/")
             || t.contains(".get(") || t.contains(".post(") || t.contains(".put(") || t.contains(".delete(")
             || t.contains("@app.") || t.contains("router.")) {
             continue
@@ -504,7 +504,7 @@ priv fn extract_config_keys(kind: CodeNodeKind, text: str) -> Vec<str> {
         // SQL `CREATE TABLE <name>`
         let low = std.text.ascii_lower_str(t)
         if low.starts_with("create table ") {
-            let toks = bloodycontext.transform.extract_code_identifiers(t[13..t.len()])
+            let toks = kakera.transform.extract_code_identifiers(t[13..t.len()])
             for tk in toks {
                 let tl = std.text.ascii_lower_str(tk)
                 if tl != "if" && tl != "not" && tl != "exists" && tk.len() >= 3 {
@@ -513,8 +513,8 @@ priv fn extract_config_keys(kind: CodeNodeKind, text: str) -> Vec<str> {
                 }
             }
         }
-        // Env vars & UPPER_SNAKE config symbols (`DATABASE_URL`, `AUTH_JWT_ISSUER`, `BLOODYCONTEXT_BIN`)
-        for id in bloodycontext.transform.extract_code_identifiers(t) {
+        // Env vars & UPPER_SNAKE config symbols (`DATABASE_URL`, `AUTH_JWT_ISSUER`, `KAKERA_BIN`)
+        for id in kakera.transform.extract_code_identifiers(t) {
             if id.len() >= 5 && id.contains("_") && id.byte(0) >= 65 && id.byte(0) <= 90 {
                 let uppers: u64 = 0
                 let all_up = for bi in 0..id.len() {
@@ -641,10 +641,10 @@ priv fn extract_qualified_refs(text: str) -> Vec<(str, str)> {
             let is_dot = bytes[i] == '.'
             if is_sep2 || is_dot {
                 let qs = i
-                while qs > 0 && (bloodycontext.is_ascii_alnum(bytes[qs - 1]) || bytes[qs - 1] == '_') { qs -= 1 }
+                while qs > 0 && (kakera.is_ascii_alnum(bytes[qs - 1]) || bytes[qs - 1] == '_') { qs -= 1 }
                 let ns = if is_sep2 { i + 2 } else { i + 1 }
                 let ne = ns
-                while ne < n && (bloodycontext.is_ascii_alnum(bytes[ne]) || bytes[ne] == '_') { ne += 1 }
+                while ne < n && (kakera.is_ascii_alnum(bytes[ne]) || bytes[ne] == '_') { ne += 1 }
                 if i > qs + 1 && ne > ns + 2 {
                     let qual = std.text.ascii_lower_str(t[qs..i].clone())
                     let sym = t[ns..ne].clone()
@@ -678,7 +678,7 @@ priv fn extract_declarative_rule_targets(text: str) -> Vec<(str, str)> {
             if (try rest.find("}")).ok() is .Some(rb) {
                 let inner = rest[0..rb].clone()
                 for part in inner.split(",") {
-                    let toks = bloodycontext.transform.extract_code_identifiers(part)
+                    let toks = kakera.transform.extract_code_identifiers(part)
                     if !toks.is_empty() {
                         let ef = toks[toks.len() - 1].clone()
                         if ef.len() >= 3 && seen.insert("needs_effect|$ef") && out.len() < 32 {
@@ -694,7 +694,7 @@ priv fn extract_declarative_rule_targets(text: str) -> Vec<(str, str)> {
                 if rp > lp + 1 {
                     let inner_d = t[(lp + 1)..rp].clone()
                     for part in inner_d.split(",") {
-                        let toks = bloodycontext.transform.extract_code_identifiers(part)
+                        let toks = kakera.transform.extract_code_identifiers(part)
                         if !toks.is_empty() {
                             let tr = toks[toks.len() - 1].clone()
                             if tr.len() >= 3 && tr != "Copy" && tr != "Eq" && tr != "Show" && tr != "Hash" && tr != "Ord" && tr != "Debug" && tr != "Clone" {
@@ -711,7 +711,7 @@ priv fn extract_declarative_rule_targets(text: str) -> Vec<(str, str)> {
         let low = std.text.ascii_lower_str(t)
         if (try low.find("references ")).ok() is .Some(ri) {
             let after = t[(ri + 11)..t.len()].trim()
-            let toks = bloodycontext.transform.extract_code_identifiers(after)
+            let toks = kakera.transform.extract_code_identifiers(after)
             if !toks.is_empty() && toks[0].len() >= 3 {
                 let tbl = toks[0].clone()
                 if seen.insert("references_table|$tbl") && out.len() < 32 {
@@ -721,7 +721,7 @@ priv fn extract_declarative_rule_targets(text: str) -> Vec<(str, str)> {
         }
         // Rule 4: Rust/Blood `mod <name>;`
         if (t.starts_with("mod ") || t.starts_with("pub mod ")) && t.ends_with(";") {
-            let toks = bloodycontext.transform.extract_code_identifiers(t)
+            let toks = kakera.transform.extract_code_identifiers(t)
             if !toks.is_empty() {
                 let m = toks[toks.len() - 1].clone()
                 if m.len() >= 3 && m != "mod" && seen.insert("declares_mod|$m") && out.len() < 32 {
@@ -860,7 +860,7 @@ priv fn extract_call_site_idents(text: str) -> Vec<str> {
             if bytes[i] == '(' {
                 let end = i
                 let st = end
-                while st > 0 && (bloodycontext.is_ascii_alnum(bytes[st - 1]) || bytes[st - 1] == '_') { st -= 1 }
+                while st > 0 && (kakera.is_ascii_alnum(bytes[st - 1]) || bytes[st - 1] == '_') { st -= 1 }
                 if end > st + 2 {
                     let cand = t[st..end].clone()
                     let skip = cand == "if" || cand == "for" || cand == "while" || cand == "match"
@@ -883,7 +883,7 @@ priv fn parse_source_file(rel_path: str, text: str) -> IndexedSourceFile {
     let kind = classify_node_kind(rel_path, has_inl)
     let layer = classify_arch_layer(rel_path, kind)
     let spans = if kind == .Source || kind == .Test {
-        bloodycontext.transform.extract_symbol_spans(text)
+        kakera.transform.extract_symbol_spans(text)
     } else {
         []
     }
@@ -903,7 +903,7 @@ priv fn parse_source_file(rel_path: str, text: str) -> IndexedSourceFile {
             }
         }
     }
-    let idents = bloodycontext.transform.extract_code_identifiers(text)
+    let idents = kakera.transform.extract_code_identifiers(text)
     let ref_set: Set<str> = Set.new()
     for id in idents {
         if id.len() >= 3 { let _ = ref_set.insert(id.clone()) }
@@ -1086,7 +1086,7 @@ priv fn extract_import_hints(text: str) -> Vec<str> {
         if t.starts_with("use ") || t.starts_with("import ") || t.starts_with("from ")
             || t.starts_with("mod ") || t.contains("require(") || t.starts_with("#include ") {
             let low = std.text.ascii_lower_str(t)
-            for tok in bloodycontext.info.tokenize_info_terms(low) {
+            for tok in kakera.info.tokenize_info_terms(low) {
                 if tok.len() >= 3 && tok != "use" && tok != "import" && tok != "from" && tok != "pub"
                     && tok != "crate" && tok != "std" && tok != "super" && tok != "self"
                     && tok != "require" && tok != "include" && tok != "mod" {
@@ -1302,7 +1302,7 @@ priv fn compute_impact_ripple(
     }
 
     impacted.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.impact_score, b.impact_score)
+        let c = kakera.cmp_f64_desc(a.impact_score, b.impact_score)
         if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
     }
     ImpactRippleReport {
@@ -1324,7 +1324,7 @@ pub fn CodeGraphCache.impact_ripple(
     rel_path: str,
     symbol_opt: Option<str>,
     max_hops: u64,
-) -> ImpactRippleReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+) -> ImpactRippleReport needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     let (target_rel, _) = validate_and_resolve_confined(jail, rel_path, false)?
     let (files, hits, reparsed) = refresh_cached_sources(mut cache, jail, 384)
     compute_impact_ripple(files, target_rel, symbol_opt, max_hops, hits, reparsed)
@@ -1337,7 +1337,7 @@ pub fn WorkspaceJail.impact_ripple(
     rel_path: str,
     symbol_opt: Option<str>,
     max_hops: u64,
-) -> ImpactRippleReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+) -> ImpactRippleReport needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     let (target_rel, _) = validate_and_resolve_confined(jail, rel_path, false)?
     let files = collect_workspace_sources(jail, 384)
     let n = files.len()
@@ -1404,7 +1404,7 @@ priv fn compute_code_to_tests(
         }
     }
     matches.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.confidence, b.confidence)
+        let c = kakera.cmp_f64_desc(a.confidence, b.confidence)
         if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
     }
     let lim = std.num.clamp(max_results, 1, 32)
@@ -1425,7 +1425,7 @@ pub fn CodeGraphCache.map_code_to_tests(
     jail: WorkspaceJail,
     rel_path: str,
     max_results: u64,
-) -> CodeToTestsReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+) -> CodeToTestsReport needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     let (target_rel, _) = validate_and_resolve_confined(jail, rel_path, false)?
     let (files, hits, reparsed) = refresh_cached_sources(mut cache, jail, 384)
     compute_code_to_tests(files, target_rel, max_results, hits, reparsed)
@@ -1436,7 +1436,7 @@ pub fn WorkspaceJail.map_code_to_tests(
     jail: WorkspaceJail,
     rel_path: str,
     max_results: u64,
-) -> CodeToTestsReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+) -> CodeToTestsReport needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     let (target_rel, _) = validate_and_resolve_confined(jail, rel_path, false)?
     let files = collect_workspace_sources(jail, 384)
     let n = files.len()
@@ -1458,7 +1458,7 @@ priv fn extract_trace_frames(stacktrace: str) -> Vec<(str, u64)> {
                     let num_s = after_f[(li + 5)..after_f.len()].clone()
                     let nb: [u8] = num_s
                     let j: u64 = 0
-                    while j < nb.len() && bloodycontext.is_ascii_digit(nb[j]) { j += 1 }
+                    while j < nb.len() && kakera.is_ascii_digit(nb[j]) { j += 1 }
                     if j > 0 {
                         if (try std.num.parse_u64(num_s[0..j])).ok() is .Some(lno) {
                             let k = "$fp:$lno"
@@ -1474,19 +1474,19 @@ priv fn extract_trace_frames(stacktrace: str) -> Vec<(str, u64)> {
         let n = bytes.len()
         let i: u64 = 0
         while i < n {
-            if bytes[i] == ':' && i + 1 < n && bloodycontext.is_ascii_digit(bytes[i + 1]) {
+            if bytes[i] == ':' && i + 1 < n && kakera.is_ascii_digit(bytes[i + 1]) {
                 // Scan backwards for path token
                 let ps = i
                 while ps > 0 {
                     let c = bytes[ps - 1]
-                    let ok_p = bloodycontext.is_ascii_alnum(c) || c == '/' || c == '\\' || c == '.' || c == '_' || c == '-'
+                    let ok_p = kakera.is_ascii_alnum(c) || c == '/' || c == '\\' || c == '.' || c == '_' || c == '-'
                     if !ok_p { break }
                     ps -= 1
                 }
                 let pe = i
                 let ns = i + 1
                 let ne = ns
-                while ne < n && bloodycontext.is_ascii_digit(bytes[ne]) { ne += 1 }
+                while ne < n && kakera.is_ascii_digit(bytes[ne]) { ne += 1 }
                 if pe > ps + 2 && ne > ns {
                     let cand_p = norm_rel_input(t[ps..pe])
                     if cand_p.contains(".") && !cand_p.starts_with("http") {
@@ -1528,7 +1528,7 @@ pub fn WorkspaceJail.trace_to_code(
         let lines = text.lines()
         if lines.is_empty() || lno == 0 || lno > lines.len() { continue }
         let enc_sym: Option<str> = .None
-        for sp in bloodycontext.transform.extract_symbol_spans(text) {
+        for sp in kakera.transform.extract_symbol_spans(text) {
             if lno >= sp.start_line && lno <= sp.end_line {
                 enc_sym = .Some(sp.name.clone())
                 break
@@ -1678,9 +1678,9 @@ pub fn CodeGraphCache.explore_code(
         }
     }
 
-    let q_toks = bloodycontext.info.tokenize_info_terms(query)
-    let q_concepts = bloodycontext.info.expand_se_concept_terms(q_toks)
-    let q_phrases = bloodycontext.graph.extract_noun_phrases(query)
+    let q_toks = kakera.info.tokenize_info_terms(query)
+    let q_concepts = kakera.info.expand_se_concept_terms(q_toks)
+    let q_phrases = kakera.graph.extract_noun_phrases(query)
     let q_low = std.text.ascii_lower_str(query)
 
     // 1. Score every file & rank top seed files!
@@ -1691,7 +1691,7 @@ pub fn CodeGraphCache.explore_code(
         let sc: f64 = 0.0
         for qt in q_toks {
             if qt.len() >= 3 {
-                let cq = bloodycontext.graph.canonicalize_entity_token(qt)
+                let cq = kakera.graph.canonicalize_entity_token(qt)
                 if hay.contains(qt) || hay.contains(cq) { sc += 1.4 }
                 else if std.text.ascii_lower_str(f.content).contains(qt) { sc += 0.45 }
             }
@@ -1709,7 +1709,7 @@ pub fn CodeGraphCache.explore_code(
         if sc > 0.0 { file_scores.push((i, sc)) }
     }
     file_scores.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { files[a.0].rel_path.cmp(files[b.0].rel_path) }
     }
 
@@ -1783,7 +1783,7 @@ pub fn CodeGraphCache.explore_code(
         }
     }
     ranked_files.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { files[a.0].rel_path.cmp(files[b.0].rel_path) }
     }
 
@@ -1814,7 +1814,7 @@ pub fn CodeGraphCache.explore_code(
                 }
                 s_rank.push((si, ssc))
             }
-            s_rank.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
+            s_rank.sort_by { a, b => kakera.cmp_f64_desc(a.1, b.1) }
             let lim_s = std.num.min(s_rank.len(), 3)
             for ri in 0..lim_s {
                 let sp = f.symbol_spans[s_rank[ri].0]
@@ -1880,13 +1880,13 @@ priv fn parse_unified_diff_hunks(unified_diff: str) -> std.OrderedMap<str, Vec<(
                 let rest = raw_ln[(pi + 1)..raw_ln.len()].clone()
                 let rb: [u8] = rest
                 let i: u64 = 0
-                while i < rb.len() && bloodycontext.is_ascii_digit(rb[i]) { i += 1 }
+                while i < rb.len() && kakera.is_ascii_digit(rb[i]) { i += 1 }
                 if i > 0 {
                     let start = (try std.num.parse_u64(rest[0..i])).ok() ?? 1
                     let count: u64 = 1
                     if i < rb.len() && rb[i] == ',' {
                         let j = i + 1
-                        while j < rb.len() && bloodycontext.is_ascii_digit(rb[j]) { j += 1 }
+                        while j < rb.len() && kakera.is_ascii_digit(rb[j]) { j += 1 }
                         if j > i + 1 {
                             count = std.num.max((try std.num.parse_u64(rest[(i + 1)..j])).ok() ?? 1, 1)
                         }
@@ -1989,7 +1989,7 @@ pub fn CodeGraphCache.diff_impact(
         if all_impacted_map.get_cloned(k) is .Some(im) { impacted.push(move im) }
     }
     impacted.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.impact_score, b.impact_score)
+        let c = kakera.cmp_f64_desc(a.impact_score, b.impact_score)
         if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
     }
 
@@ -2393,7 +2393,7 @@ pub fn CodeGraphCache.analyze_architecture(
         metrics.push(move cm)
     }
     hubs.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.hub_score, b.hub_score)
+        let c = kakera.cmp_f64_desc(a.hub_score, b.hub_score)
         if c != .Equal { c } else { a.rel_path.cmp(b.rel_path) }
     }
     if hubs.len() > 16 { hubs = hubs.slice(0, 16) }
@@ -2538,7 +2538,7 @@ pub fn CodeGraphCache.trace_call_chain(
 
 /// Renders a zero-dependency, 100% offline self-contained interactive HTML/SVG Graph Explorer (`graph.html`)!
 priv fn render_offline_html_graph_explorer(
-    eng: bloodycontext.engine.Engine,
+    eng: kakera.engine.Engine,
     arch_opt: Option<ArchitectureAnalysisReport>,
 ) -> str {
     // Build compact XSS-safe JSON graph payload `{nodes:[...], edges:[...]}`
@@ -2622,7 +2622,7 @@ priv fn render_offline_html_graph_explorer(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>BloodyContext Offline Knowledge Graph Explorer</title>
+<title>Kakera Offline Knowledge Graph Explorer</title>
 <style>
   body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif; background:#0c090a; color:#f2ecec; display:flex; height:100vh; overflow:hidden; }
   aside { width:320px; border-right:1px solid #2a2022; padding:16px; display:flex; flex-direction:column; gap:12px; background:#141011; overflow-y:auto; }
@@ -2638,7 +2638,7 @@ priv fn render_offline_html_graph_explorer(
 </head>
 <body>
 <aside>
-  <h1>BloodyContext Graph Explorer</h1>
+  <h1>Kakera Graph Explorer</h1>
   <input id="q" placeholder="Filter concepts, files, hyperedges, claims..." />
   <div class="legend">
     <span class="pill" style="background:#78dcff">Concept</span>
@@ -2705,15 +2705,15 @@ priv fn wikilink_sanitize(raw: str) -> str {
     raw.trim().replace("[[", "").replace("]]", "").replace("|", "-").replace("\n", " ")
 }
 
-priv fn write_vault_md_safe(out_dir: str, rel_name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+priv fn write_vault_md_safe(out_dir: str, rel_name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     if rel_name.contains("..") || rel_name.starts_with("/") || rel_name.contains("\\") {
-        fail bloodycontext.security_err("path traversal rejected in vault export: $rel_name")
+        fail kakera.security_err("path traversal rejected in vault export: $rel_name")
     }
     let full = std.path.join(out_dir, rel_name)
     if std.sys.Fs.exists(full)? {
         let st = std.sys.Fs.lstat(full)?
         if st.kind == .Symlink {
-            fail bloodycontext.security_err("refusing to overwrite symlink in vault export: $full")
+            fail kakera.security_err("refusing to overwrite symlink in vault export: $full")
         }
     }
     std.sys.Fs.write_atomic(full, body)?
@@ -2725,13 +2725,13 @@ priv fn write_vault_md_safe(out_dir: str, rel_name: str, body: str) needs { std.
 /// human-browsable Markdown vault with OKF frontmatter & `[[wikilinks]]`!
 pub fn export_obsidian_vault(
     out_dir: str,
-    mut eng: bloodycontext.engine.Engine,
+    mut eng: kakera.engine.Engine,
     mut cache: CodeGraphCache,
     jail_opt: Option<WorkspaceJail>,
-) -> VaultExportReport needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+) -> VaultExportReport needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     let dir = out_dir.trim()
     if dir.is_empty() {
-        fail bloodycontext.security_err("export_obsidian_vault requires non-empty out_dir")
+        fail kakera.security_err("export_obsidian_vault requires non-empty out_dir")
     }
     std.sys.Fs.make_dir_all(dir)?
 
@@ -2740,7 +2740,7 @@ pub fn export_obsidian_vault(
 
     // 1. decisions.md
     let dec_cnt: u64 = 0
-    let dec_md = "---\nid: bloodycontext_decisions\nkind: decisions\ntrust: verified\n---\n# Architectural Decisions\n\nBack to [[INDEX]].\n\n"
+    let dec_md = "---\nid: kakera_decisions\nkind: decisions\ntrust: verified\n---\n# Architectural Decisions\n\nBack to [[INDEX]].\n\n"
     wikilinks += 1
     for did in eng.gov.decisions.records.keys() {
         if eng.gov.decisions.records.get_view(did) is .Some(rec) {
@@ -2778,7 +2778,7 @@ pub fn export_obsidian_vault(
 
     // 2. claims.md
     let cl_cnt: u64 = 0
-    let cl_md = "---\nid: bloodycontext_claims\nkind: claims\ntrust: verified\n---\n# Structured Verification Claims\n\nBack to [[INDEX]].\n\n"
+    let cl_md = "---\nid: kakera_claims\nkind: claims\ntrust: verified\n---\n# Structured Verification Claims\n\nBack to [[INDEX]].\n\n"
     wikilinks += 1
     for cl in eng.index.graph.claims {
         if cl.status == .Superseded { continue }
@@ -2794,7 +2794,7 @@ pub fn export_obsidian_vault(
 
     // 3. hyperedges.md
     let he_cnt: u64 = 0
-    let he_md = "---\nid: bloodycontext_hyperedges\nkind: hypergraph\ntrust: verified\n---\n# N-ary Factual Hyperedges (HyperGraphRAG)\n\nBack to [[INDEX]].\n\n"
+    let he_md = "---\nid: kakera_hyperedges\nkind: hypergraph\ntrust: verified\n---\n# N-ary Factual Hyperedges (HyperGraphRAG)\n\nBack to [[INDEX]].\n\n"
     wikilinks += 1
     for h in eng.index.graph.nary_hyperedges {
         if h.retracted { continue }
@@ -2817,7 +2817,7 @@ pub fn export_obsidian_vault(
 
     // 4. memory_bank.md
     let mb_cnt: u64 = 0
-    let mb_md = "---\nid: bloodycontext_memory_bank\nkind: memory_bank\ntrust: verified\n---\n# Cross-Session Episodic Memory Bank\n\nBack to [[INDEX]].\n\n"
+    let mb_md = "---\nid: kakera_memory_bank\nkind: memory_bank\ntrust: verified\n---\n# Cross-Session Episodic Memory Bank\n\nBack to [[INDEX]].\n\n"
     wikilinks += 1
     for ep in eng.gov.memory_bank.items {
         if ep.archived { continue }
@@ -2842,7 +2842,7 @@ pub fn export_obsidian_vault(
 
     // 4b. concepts.md (`v15` Hierarchical Project ConceptGraph + `why` + drift + conflicts!)
     let con_cnt: u64 = 0
-    let con_md = "---\nid: bloodycontext_concepts\nkind: concepts\ntrust: verified\n---\n# Hierarchical Project Concept Graph\n\nBack to [[INDEX]].\n\n"
+    let con_md = "---\nid: kakera_concepts\nkind: concepts\ntrust: verified\n---\n# Hierarchical Project Concept Graph\n\nBack to [[INDEX]].\n\n"
     wikilinks += 1
     for cn in eng.gov.concepts.nodes {
         con_cnt += 1
@@ -2881,7 +2881,7 @@ pub fn export_obsidian_vault(
     // 5. architecture.md
     let layers_cnt: u64 = 0
     let arch_opt: Option<ArchitectureAnalysisReport> = .None
-    let arch_md = "---\nid: bloodycontext_architecture\nkind: architecture\ntrust: verified\n---\n# Repository & ContextGraph Architecture\n\nBack to [[INDEX]].\n\n"
+    let arch_md = "---\nid: kakera_architecture\nkind: architecture\ntrust: verified\n---\n# Repository & ContextGraph Architecture\n\nBack to [[INDEX]].\n\n"
     wikilinks += 1
     match jail_opt {
         .Some(jail) => {
@@ -2919,7 +2919,7 @@ pub fn export_obsidian_vault(
     let live_ids: Set<u64> = Set.new()
     for n in eng.ledger_c.ledger.active_nodes() { let _ = live_ids.insert(n.id.raw) }
     let health = eng.index.graph.audit_health(live_ids)
-    let idx_md = "---\nid: vault_index\nkind: index\ntrust: verified\n---\n# BloodyContext Knowledge Vault\n\n"
+    let idx_md = "---\nid: vault_index\nkind: index\ntrust: verified\n---\n# Kakera Knowledge Vault\n\n"
     idx_md.push("Deterministic Obsidian / OKF v0.3 knowledge export + offline interactive `graph.html` (zero LLM, zero deps).\n\n")
     idx_md.push("## Navigation\n\n")
     idx_md.push("- [[concepts]] — $con_cnt hierarchical project concepts (with `why` &amp; drift tracking)\n")
@@ -3072,7 +3072,7 @@ test "codegraph v14: stack-graph precedence shadowing disambiguates same-named s
         assert default_stack_graph_rules().len() == 4
 
         // 4. Zero-Dep Obsidian / OKF `[[Wikilink]]` Vault Export!
-        let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v14())
+        let eng = kakera.engine.Engine.new(kakera.ModelSpec.slm_4k(), kakera.EngineConfig.kakera_v14())
         let _ = eng.ingest(.UserMessage {
             text: "Joint rule: src/auth/token.rs requires REDIS_TTL_30S and clock skew guard"
             constraints: ["Keep zero-trust"]
@@ -3086,7 +3086,7 @@ test "codegraph v14: stack-graph precedence shadowing disambiguates same-named s
         let he_raw = std.sys.Fs.read_text("/v14vault/hyperedges.md")?
         let arch_raw = std.sys.Fs.read_text("/v14vault/architecture.md")?
         let html_raw = std.sys.Fs.read_text("/v14vault/graph.html")?
-        assert idx_raw.contains("[[hyperedges]]") && he_raw.contains("[[") && arch_raw.contains("flowchart LR") && html_raw.contains("BloodyContext Graph Explorer")
+        assert idx_raw.contains("[[hyperedges]]") && he_raw.contains("[[") && arch_raw.contains("flowchart LR") && html_raw.contains("Kakera Graph Explorer")
     }
 }
 
@@ -3121,7 +3121,7 @@ test "codegraph v15: Tarjan SCC file cycles, Robert C. Martin Ca/Ce/I coupling &
         assert cc.paths[0].hops[0].from_file == "src/entry.rs" && cc.paths[0].hops[2].to_file == "src/sink_a.rs"
 
         // 3. Offline self-contained `graph.html` renders Concepts, Stale Drift & Cycle files!
-        let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v15())
+        let eng = kakera.engine.Engine.new(kakera.ModelSpec.slm_4k(), kakera.EngineConfig.kakera_v15())
         let _ = eng.gov.concepts.upsert_concept("core_dispatch", "module", .None, "Central router", "Keeps clients decoupled", ["src/stable_core.rs"], [], 1)
         let _ = eng.gov.concepts.mark_stale_for_files(["src/stable_core.rs"], "edit")
         let vrep = export_obsidian_vault("/v15vault", mut eng, mut cache, .Some(jail))?

@@ -1,11 +1,11 @@
-namespace bloodycontext.server
+namespace kakera.server
 
 // One-Command Coding-Agent Auto-Discovery, Surgical Setup, Clean Uninstall & Live MCP `doctor`
 // (`supercompress/detector.js` + `doctor.js` inspiration, 100% native Blood zero-dependency!):
 //   - Auto-discovers installed coding agents (Claude Code, Cursor, Codex, Windsurf, Cline,
 //     Gemini CLI, OpenCode, Zed, Aider)
-//   - Snapshots original files once (`~/.bloodycontext/backups.json`) before first edit
-//   - Surgically merges / removes ONLY `bloodycontext` MCP & hook entries without clobbering user edits
+//   - Snapshots original files once (`~/.kakera/backups.json`) before first edit
+//   - Surgically merges / removes ONLY `kakera` MCP & hook entries without clobbering user edits
 //   - `run_doctor` spawns a live stdio MCP `initialize` + `tools/list` probe verifying health!
 
 @derive(Show, std.Json)
@@ -47,13 +47,13 @@ priv fn path_exists_safe(path: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.exists(path)).ok() ?? false
 }
 
-priv fn file_mentions_bloodycontext(path: str) -> bool needs { std.sys.Fs } {
+priv fn file_mentions_kakera(path: str) -> bool needs { std.sys.Fs } {
     if !path_exists_safe(path) { return false }
     let txt = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { .. } => return false
         std.Malformed { .. } => return false
     }
-    std.text.ascii_lower_str(txt).contains("bloodycontext")
+    std.text.ascii_lower_str(txt).contains("kakera")
 }
 
 /// Auto-discovers installed coding-agent harnesses under `home_dir`.
@@ -81,8 +81,8 @@ pub fn detect_installed_harnesses(home_dir: str) -> Vec<DetectedHarness> needs {
                 mcp_config_path: mcp_p.clone()
                 mcp_key: mcp_key.clone()
                 hooks_config_path: hooks_p.clone()
-                mcp_configured: file_mentions_bloodycontext(mcp_p)
-                hooks_configured: file_mentions_bloodycontext(hooks_p)
+                mcp_configured: file_mentions_kakera(mcp_p)
+                hooks_configured: file_mentions_kakera(hooks_p)
             })
         }
     }
@@ -90,7 +90,7 @@ pub fn detect_installed_harnesses(home_dir: str) -> Vec<DetectedHarness> needs {
 }
 
 priv fn backup_original_once(home_dir: str, target_path: str) -> bool needs { std.sys.Fs } {
-    let bc_dir = std.path.join(home_dir, ".bloodycontext")
+    let bc_dir = std.path.join(home_dir, ".kakera")
     let _ = try { std.sys.Fs.make_dir_all(bc_dir)? } catch { std.sys.IoError { .. } => return false }
     let bpath = std.path.join(bc_dir, "backups.json")
     let existing: Map<str, str> = Map.new()
@@ -126,7 +126,7 @@ priv fn backup_original_once(home_dir: str, target_path: str) -> bool needs { st
     true
 }
 
-/// Surgically adds or updates `data[container_key]["bloodycontext"]` while preserving every other key & server!
+/// Surgically adds or updates `data[container_key]["kakera"]` while preserving every other key & server!
 pub fn surgical_upsert_mcp_json(raw_json: str, container_key: str, binary_path: str) -> str {
     let src = if raw_json.trim().is_empty() { "{}" } else { raw_json.trim() }
     let parsed = try { std.json.Value.parse(src)? } catch {
@@ -144,12 +144,12 @@ pub fn surgical_upsert_mcp_json(raw_json: str, container_key: str, binary_path: 
                 wo.object { mut wc =>
                     if values[i] is .Object { keys: skeys, values: svals } {
                         for j in 0..skeys.len() {
-                            if skeys[j] == "bloodycontext" { continue }
+                            if skeys[j] == "kakera" { continue }
                             wc.key(skeys[j])
                             let _ = try { wc.raw(svals[j].encode())? } catch { std.json.Bad { .. } => wc.null() }
                         }
                     }
-                    wc.key("bloodycontext")
+                    wc.key("kakera")
                     wc.object { mut wb =>
                         wb.key("command"); wb.str(binary_path)
                         wb.key("args"); wb.array { mut wa =>
@@ -165,7 +165,7 @@ pub fn surgical_upsert_mcp_json(raw_json: str, container_key: str, binary_path: 
         if !wrote_container {
             wo.key(container_key)
             wo.object { mut wc =>
-                wc.key("bloodycontext")
+                wc.key("kakera")
                 wc.object { mut wb =>
                     wb.key("command"); wb.str(binary_path)
                     wb.key("args"); wb.array { mut wa =>
@@ -178,7 +178,7 @@ pub fn surgical_upsert_mcp_json(raw_json: str, container_key: str, binary_path: 
     std.json.Writer.finish(move w)
 }
 
-/// Surgically removes ONLY `data[container_key]["bloodycontext"]`, leaving all user servers intact!
+/// Surgically removes ONLY `data[container_key]["kakera"]`, leaving all user servers intact!
 pub fn surgical_remove_mcp_json(raw_json: str, container_key: str) -> (str, bool) {
     let parsed = try { std.json.Value.parse(raw_json.trim())? } catch {
         std.json.Bad { .. } => return (raw_json.clone(), false)
@@ -194,7 +194,7 @@ pub fn surgical_remove_mcp_json(raw_json: str, container_key: str) -> (str, bool
                 wo.object { mut wc =>
                     if values[i] is .Object { keys: skeys, values: svals } {
                         for j in 0..skeys.len() {
-                            if skeys[j] == "bloodycontext" {
+                            if skeys[j] == "kakera" {
                                 removed = true
                                 continue
                             }
@@ -212,9 +212,9 @@ pub fn surgical_remove_mcp_json(raw_json: str, container_key: str) -> (str, bool
     (std.json.Writer.finish(move w), removed)
 }
 
-/// Auto-discovers installed coding agents under `home_dir` and surgically wires `bloodycontext` MCP!
+/// Auto-discovers installed coding agents under `home_dir` and surgically wires `kakera` MCP!
 pub fn setup_harnesses(home_dir: str, binary_path: str, dry_run: bool) -> SetupReport needs { std.sys.Fs } {
-    let bin = if binary_path.trim().is_empty() { "bloodycontext" } else { binary_path.trim() }
+    let bin = if binary_path.trim().is_empty() { "kakera" } else { binary_path.trim() }
     let found = detect_installed_harnesses(home_dir)
     let configured: Vec<str> = []
     let backed_up: Vec<str> = []
@@ -244,7 +244,7 @@ pub fn setup_harnesses(home_dir: str, binary_path: str, dry_run: bool) -> SetupR
     SetupReport { dry_run, detected: move found, configured: move configured, backed_up: move backed_up }
 }
 
-/// Surgically removes `bloodycontext` entries from every detected harness config without losing user settings!
+/// Surgically removes `kakera` entries from every detected harness config without losing user settings!
 pub fn uninstall_harnesses(home_dir: str) -> UninstallReport needs { std.sys.Fs } {
     let found = detect_installed_harnesses(home_dir)
     let removed_from: Vec<str> = []
@@ -263,11 +263,11 @@ pub fn uninstall_harnesses(home_dir: str) -> UninstallReport needs { std.sys.Fs 
     UninstallReport { removed_from: move removed_from, untouched: move untouched }
 }
 
-/// Live health diagnostic (`bloodycontext doctor`): inspects detected agents AND runs a live stdio
+/// Live health diagnostic (`kakera doctor`): inspects detected agents AND runs a live stdio
 /// MCP `initialize` + `tools/list` probe against `binary_path`!
 pub fn run_doctor(home_dir: str, binary_path: str) -> DoctorReport needs { std.sys.Fs, std.sys.Process } {
     let harnesses = detect_installed_harnesses(home_dir)
-    let bin = if binary_path.trim().is_empty() { "bloodycontext" } else { binary_path.trim() }
+    let bin = if binary_path.trim().is_empty() { "kakera" } else { binary_path.trim() }
     let cmd = std.sys.command(bin)
     cmd.args.push("mcp")
     let opts = std.sys.SpawnOptions {
@@ -285,7 +285,7 @@ pub fn run_doctor(home_dir: str, binary_path: str) -> DoctorReport needs { std.s
         }
     }
     errdefer { child.abort() }
-    let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"bloodycontext-doctor\",\"version\":\"0.1.6\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
+    let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"kakera-doctor\",\"version\":\"0.2.0\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
     let _ = try { child.write_all(reqs)? } catch {
         std.sys.IoError { .. } => {
             child.abort()
@@ -333,12 +333,12 @@ pub fn run_doctor(home_dir: str, binary_path: str) -> DoctorReport needs { std.s
 
 /// Formats `DoctorReport` as a clean terminal status matrix.
 pub fn format_doctor_report(rep: DoctorReport) -> str {
-    let out = "=== BloodyContext Doctor ===\n"
+    let out = "=== Kakera Doctor ===\n"
     out.push("MCP Server : ${if rep.mcp_ok { "OK" } else { "ERROR" }} (version=${rep.mcp_version}, tools=${rep.mcp_tool_count})")
     if !rep.mcp_error.is_empty() { out.push(" [${rep.mcp_error}]") }
     out.push("\nDetected Harnesses (${rep.harnesses.len()}):\n")
     if rep.harnesses.is_empty() {
-        out.push("  (none detected — run `bloodycontext setup` after installing Claude Code / Cursor / Codex)\n")
+        out.push("  (none detected — run `kakera setup` after installing Claude Code / Cursor / Codex)\n")
     } else {
         out.push("  Agent         | MCP | Hooks | Config\n")
         out.push("  --------------+-----+-------+----------------------------------------\n")
@@ -359,18 +359,18 @@ test "setup: harness detection, surgical MCP upsert & clean uninstall preserving
             let existing_cursor = r#"{"mcpServers":{"github":{"command":"npx","args":["github-mcp"]}},"theme":"dark"}"#
             std.sys.write_text("/home/dev/.cursor/mcp.json", existing_cursor)?
 
-            // 1. Setup detects both Cursor & Claude Code and surgically adds bloodycontext without losing github/theme!
-            let rep = setup_harnesses("/home/dev", "/usr/local/bin/bloodycontext", false)
+            // 1. Setup detects both Cursor & Claude Code and surgically adds kakera without losing github/theme!
+            let rep = setup_harnesses("/home/dev", "/usr/local/bin/kakera", false)
             assert rep.detected.len() == 2 && rep.configured.len() == 2
             let after = std.sys.Fs.read_text("/home/dev/.cursor/mcp.json")?
-            assert after.contains("\"bloodycontext\"") && after.contains("\"github\"") && after.contains("\"theme\":\"dark\"")
-            assert path_exists_safe("/home/dev/.bloodycontext/backups.json")
+            assert after.contains("\"kakera\"") && after.contains("\"github\"") && after.contains("\"theme\":\"dark\"")
+            assert path_exists_safe("/home/dev/.kakera/backups.json")
 
-            // 2. Uninstall removes ONLY bloodycontext while preserving user's github server & theme!
+            // 2. Uninstall removes ONLY kakera while preserving user's github server & theme!
             let urep = uninstall_harnesses("/home/dev")
             assert urep.removed_from.len() == 2
             let cleaned = std.sys.Fs.read_text("/home/dev/.cursor/mcp.json")?
-            assert !cleaned.contains("\"bloodycontext\"") && cleaned.contains("\"github\"") && cleaned.contains("\"theme\":\"dark\"")
+            assert !cleaned.contains("\"kakera\"") && cleaned.contains("\"github\"") && cleaned.contains("\"theme\":\"dark\"")
             true
         } catch {
             std.sys.IoError { .. } => false

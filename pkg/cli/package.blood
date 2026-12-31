@@ -1,12 +1,12 @@
 Package {
-    name: "bloodycontext.cli"
-    version: "0.1.6"
-    entry: "bloodycontext.cli.main"
+    name: "kakera.cli"
+    version: "0.2.0"
+    entry: "kakera.cli.main"
     caps: [.Fs, .Net, .Stdio, .Clock, .Random, .Env, .Process, .Scheduler]
     deps: [
-        Dep { name: "bloodycontext", source: .Path { path: "../core" }, caps: [] }
-        Dep { name: "bloodycontext.store", source: .Path { path: "../store" }, caps: [.Fs] }
-        Dep { name: "bloodycontext.server", source: .Path { path: "../server" }, caps: [.Fs, .Net, .Stdio, .Clock, .Random, .Process, .Scheduler] }
-        Dep { name: "bloodycontext.bench", source: .Path { path: "../bench" }, caps: [.Fs, .Stdio, .Clock] }
+        Dep { name: "kakera", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "kakera.store", source: .Path { path: "../store" }, caps: [.Fs] }
+        Dep { name: "kakera.server", source: .Path { path: "../server" }, caps: [.Fs, .Net, .Stdio, .Clock, .Random, .Process, .Scheduler] }
+        Dep { name: "kakera.bench", source: .Path { path: "../bench" }, caps: [.Fs, .Stdio, .Clock] }
     ]
 }

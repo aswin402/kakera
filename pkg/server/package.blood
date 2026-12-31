@@ -1,9 +1,9 @@
 Package {
-    name: "bloodycontext.server"
-    version: "0.1.6"
+    name: "kakera.server"
+    version: "0.2.0"
     caps: [.Fs, .Net, .Stdio, .Clock, .Random, .Process, .Scheduler]
     deps: [
-        Dep { name: "bloodycontext", source: .Path { path: "../core" }, caps: [] }
-        Dep { name: "bloodycontext.store", source: .Path { path: "../store" }, caps: [.Fs] }
+        Dep { name: "kakera", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "kakera.store", source: .Path { path: "../store" }, caps: [.Fs] }
     ]
 }

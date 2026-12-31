@@ -1,13 +1,13 @@
 # Research Note 02: HorizonKV (`ashhart/HKV`) & Late-2025/2026 Frontier Context Math & Systems
 
 **Date:** 2026-12-31
-**Goal:** Survey `ashhart/HKV` (HorizonKV) and late-2025/2026 frontier arXiv papers & open-source context infrastructure to extract mathematically rigorous, **zero-LLM**, deterministic improvements for **`bloodycontext` `v0.0.2` (`BloodyContext v3`)**, and validate every addition through an iterative **Implement -> Test -> Benchmark -> Controlled Ablation -> Improve** loop across an expanded **34-workload** arena (`W1`–`W34`).
+**Goal:** Survey `ashhart/HKV` (HorizonKV) and late-2025/2026 frontier arXiv papers & open-source context infrastructure to extract mathematically rigorous, **zero-LLM**, deterministic improvements for **`kakera` `v0.0.2` (`Kakera v3`)**, and validate every addition through an iterative **Implement -> Test -> Benchmark -> Controlled Ablation -> Improve** loop across an expanded **34-workload** arena (`W1`–`W34`).
 
 ---
 
 ## 1. Literature & Open-Source Survey Matrix
 
-| System / Paper (2025–2026) | Core Mechanism & Math | Decision | Native Blood Adaptation (`v0.0.2` / `BloodyContext v3`) |
+| System / Paper (2025–2026) | Core Mechanism & Math | Decision | Native Blood Adaptation (`v0.0.2` / `Kakera v3`) |
 | :--- | :--- | :---: | :--- |
 | **HorizonKV (`ashhart/HKV`, MIT)** | 3-tier `Hot HBM / Warm RAM / Cold NVMe` paging (`tier_policy`: `auto`/`ram_first`/`nvme`), staggered 1-step-ahead prefetch, per-session **AES-256-GCM AEAD** encryption + instant $O(1)$ **crypto-shredding** | **ADOPT** | Native `std.crypto.AesGcmKey` encrypted `PackfileStore` + `crypto_shred()` (`key.wipe()`) in `pkg/store/packfile.blood`; 3-tier `HorizonTierPolicy` (`HotHBM`/`WarmRAM`/`ColdNVMe`) + staggered 1-step prefetch in `pkg/core/cache.blood`. |
 | **Contexture (`arXiv:2611.26980`, Nov 2026)** | Harness/model context decoupling + tool-origin supersession evicting redundant earlier observations without retraining | **ADOPT** | Closes exact Read-After-Write live-aliasing gap in `SsaTracker.record_read` (when a read matches a live `Write` snapshot hash, immediately stub as `.LiveAlias`), mathematically eliminating duplicate full-file snapshots (`W4_CyclicEdit` Rot `0.20 -> 0.00`). |
@@ -22,7 +22,7 @@
 
 ---
 
-## 2. Empirical Bottleneck Diagnosis from `v0.0.1` (`BloodyContext v2`)
+## 2. Empirical Bottleneck Diagnosis from `v0.0.1` (`Kakera v2`)
 
 Profiling `v0.0.1` across `W1`–`W30` revealed 4 exact engineering levers:
 1. **Read-After-Write Duplicate Snapshot (`W4_CyclicEdit`: `Rot=0.20`, `Goldi=87.5`, `Cost=$0.1609`):** `SsaTracker.record_read` checked `active_reads` for live aliases, but when a `read_file` matched an already-live `edit_file` (`Write`) in `span_snapshots`, it returned `.LiveRedundant` without setting `live_alias_of`, leaving both the write and the read materialized in full.
@@ -32,10 +32,10 @@ Profiling `v0.0.1` across `W1`–`W30` revealed 4 exact engineering levers:
 
 ---
 
-## 3. Verification & Ablation Protocol (`v0.0.2` / `BloodyContext v3`)
+## 3. Verification & Ablation Protocol (`v0.0.2` / `Kakera v3`)
 
 - Expand the benchmark arena from 30 -> **34 workloads** (`W31_HorizonTiered1M`, `W32_ContextureChurn`, `W33_HyperMemMultiHop`, `W34_BayesianSkiHorizon`) without changing any existing `W1`–`W30` workload definitions so `v0.0.1` vs `v0.0.2` comparisons are 100% apples-to-apples!
-- Gate every new `v3` feature behind clean orthogonal flags (`FeatureFlags.bloody_v3()` -> `EngineConfig.default()`) while preserving `bloody_v2()`, `bloody_v1()`, and `lattice_v11()` intact for direct head-to-head comparison & single-layer controlled ablations.
+- Gate every new `v3` feature behind clean orthogonal flags (`FeatureFlags.kakera_v3()` -> `EngineConfig.default()`) while preserving `kakera_v2()`, `kakera_v1()`, and `lattice_v11()` intact for direct head-to-head comparison & single-layer controlled ablations.
 - Keep ONLY changes that are proven Pareto-positive in controlled ablations and pass all unit/integration tests + Blood finish gate.
 
 ---
@@ -44,7 +44,7 @@ Profiling `v0.0.1` across `W1`–`W30` revealed 4 exact engineering levers:
 
 | Round | Key Engineering & Algorithmic Changes | Goldi | Goldi$ | Rot | Cost ($) | KVHit% | MeanTok | p95 (ms) | Diagnosis / Next Lever |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **v2 Ref** | `BloodyContext(v2)` (`v0.0.1`) evaluated on 34 workloads | 95.2 | 94.5 | 0.05 | 1.2375 | 56.5% | 2264 | 0.93–1.31 | `W4`/`W32` Read-After-Write rot (`0.20`), `W33` bloat |
+| **v2 Ref** | `Kakera(v2)` (`v0.0.1`) evaluated on 34 workloads | 95.2 | 94.5 | 0.05 | 1.2375 | 56.5% | 2264 | 0.93–1.31 | `W4`/`W32` Read-After-Write rot (`0.20`), `W33` bloat |
 | **Round 1** | HorizonKV AES-256-GCM + CacheScout + Contexture W->R alias + Bayesian-Penelope DP + HyperMem + StepKV | 95.7 | 95.0 | 0.01 | 1.1493 | 58.6% | 2572 | 5.12 | Caught orphaned `LiveAlias` stubs, premature early Bayesian trigger, and `dead_set` disabling zero-pressure fast path |
 | **Round 2** | Kill aliased reads on overwrite + zero-bloat Uncached/Portal alias + decouple `live_active_toks` fast path + tighten `W33` to 32K | 95.5 | 94.7 | 0.01 | 1.2320 | 57.0% | 2640 | 4.06 | `W4` cost `$0.198 -> $0.145`, `W32` `$0.199 -> $0.123`; Latency Spotlight exposed `W2_LogSpill` query-hit bug |
 | **Round 3** | Remove premature Bayesian trigger (strict Ski-Rental timing + Penelope cut DP) + HorizonKV bounded uncached working set + HyperMem/CacheScout lossless demand-paging unfold | 95.5 | 94.7 | 0.01 | 1.2060 | 57.1% | 2635 | 2.49 | `W33` cost `$0.2155 -> $0.1874`; diagnosed `qhits >= 2` boilerplate explosion on `W2_LogSpill` (`17,986` tok) |
@@ -54,11 +54,11 @@ Profiling `v0.0.1` across `W1`–`W30` revealed 4 exact engineering levers:
 
 ---
 
-## 5. Final Verified 34-Workload Controlled Ablations (`BloodyContext v3` / `v0.0.2`)
+## 5. Final Verified 34-Workload Controlled Ablations (`Kakera v3` / `v0.0.2`)
 
 | Strategy (34 Workloads, 680 Turns) | Goldi | Goldi$ | Recall% | Fault% | Rot | Cost ($) | KVHit% | MeanTok | Inv% | Crash | p95 (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`Full (BloodyContext-v3)`** | **95.6** | **94.9** | **100.0%** | **0.0%** | **0.01** | **1.0413** | **56.5%** | **2168** | **100.0%** | **0** | **1.21** |
+| **`Full (Kakera-v3)`** | **95.6** | **94.9** | **100.0%** | **0.0%** | **0.01** | **1.0413** | **56.5%** | **2168** | **100.0%** | **0** | **1.21** |
 | `-Contexture_WRAlias` | 95.3 | 94.5 | 100.0% | 0.0% | 0.04 | 1.1638 | 56.5% | 2212 | 100.0% | 0 | 1.53 |
 | `-HorizonCacheScout` | 95.5 | 94.8 | 100.0% | 0.0% | 0.01 | 1.1148 | 56.5% | 2215 | 100.0% | 0 | 1.25 |
 | `-BayesianPenelope_Cut` | 95.6 | 94.9 | 100.0% | 0.0% | 0.01 | 1.0415 | 56.5% | 2173 | 100.0% | 0 | 1.14 |
@@ -67,12 +67,12 @@ Profiling `v0.0.1` across `W1`–`W30` revealed 4 exact engineering levers:
 | `-LiveCrush` | 95.5 | 94.7 | 100.0% | 0.0% | 0.01 | 1.2578 | 56.6% | 3020 | 100.0% | 0 | 0.91 |
 | `-SSA_Kill (+DSE +Contexture)` | 92.0 | 91.4 | 100.0% | 2.1% | 0.34 | 1.4754 | 57.1% | 2515 | 100.0% | 0 | 1.38 |
 | `-LazySweep` | 94.7 | 93.9 | 100.0% | 0.0% | 0.00 | 1.1897 | 47.7% | 1794 | 100.0% | 0 | 1.42 |
-| *Reference: `BloodyContext(v2)` (`v0.0.1`)* | *95.2* | *94.5* | *100.0%* | *0.0%* | *0.05* | *1.2375* | *56.5%* | *2264* | *100.0%* | *0* | *0.93–1.31* |
+| *Reference: `Kakera(v2)` (`v0.0.1`)* | *95.2* | *94.5* | *100.0%* | *0.0%* | *0.05* | *1.2375* | *56.5%* | *2264* | *100.0%* | *0* | *0.93–1.31* |
 | *Reference: `B0:KeepAll`* | *91.5* | *90.4* | *100.0%* | *0.0%* | *0.33* | *3.0310* | *57.3%* | *4871* | *98.8%* | *1* | *0.03* |
 | *Reference: `B3:ObsMask(M=10)`* | *89.4* | *88.0* | *96.6%* | *0.2%* | *0.22* | *3.4142* | *31.1%* | *3594* | *98.8%* | *0* | *0.02* |
 | *Reference: `B6:HeadroomCrush`* | *91.5* | *90.7* | *100.0%* | *0.0%* | *0.40* | *2.5139* | *53.6%* | *2981* | *98.8%* | *0* | *0.85* |
 
 ### Paired Exact Two-Sided McNemar Significance (680 Turns)
-- **`BloodyContext(v3)` vs `B3:ObsMask(M=10)`**: **`wins=43, losses=0, p=0.000000`** (`significant at p < 0.05`)
-- **`BloodyContext(v3)` vs `B6:HeadroomCrush`**: **`wins=4, losses=0`** (59% lower cost, 40× lower rot, zero regressions)
+- **`Kakera(v3)` vs `B3:ObsMask(M=10)`**: **`wins=43, losses=0, p=0.000000`** (`significant at p < 0.05`)
+- **`Kakera(v3)` vs `B6:HeadroomCrush`**: **`wins=4, losses=0`** (59% lower cost, 40× lower rot, zero regressions)
 

@@ -1,4 +1,4 @@
-namespace bloodycontext.transform
+namespace kakera.transform
 
 // Structure-first `ContentRouter` and 6 zero-LLM, fail-open structural compressors:
 // `JsonCrusher` (JSON/JSONL), `LogCompressor` (Drain), `DiffCompressor`,
@@ -6,7 +6,7 @@ namespace bloodycontext.transform
 // `ConfigCompressor` (YAML/TOML), and `CodeSkeletonizer`.
 
 pub struct CrushContext {
-    pub hash: bloodycontext.ArtifactHash
+    pub hash: kakera.ArtifactHash
     pub tool_name: str
     pub query_terms: Set<str>
     pub active_symbols: Set<str>
@@ -154,14 +154,14 @@ pub fn requires_global_evidence_query(query: str) -> bool {
 }
 
 priv fn is_anchor_ident_byte(b: u8) -> bool {
-    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || bloodycontext.is_ascii_digit(b) || b == '_' || b == '-'
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || kakera.is_ascii_digit(b) || b == '_' || b == '-'
 }
 
 /// Detects structural cross-reference dependencies that break if partially pruned:
 ///   1. JSON `$ref` / `pointer` / `indices` / `references` keys (when `kind == .Json`)
 ///   2. YAML live `&anchor` + `*anchor` alias pair (when `kind == .Config`)
 ///   3. Markdown live `[^footnote]:` definition + `[^footnote]` reference (when `kind == .PlainText`)
-pub fn has_cross_reference_dependency_for(raw: str, kind: bloodycontext.ContentKind) -> bool {
+pub fn has_cross_reference_dependency_for(raw: str, kind: kakera.ContentKind) -> bool {
     let trimmed = raw.trim()
     if trimmed.is_empty() { return false }
     if kind == .Json {
@@ -248,7 +248,7 @@ pub fn is_search_hit_menu(lines: [str]) -> bool {
         let is_hit = if t.starts_with("Line ") && t.contains(":") {
             true
         } else if (try t.find(":")).ok() is .Some(c1) {
-            if c1 >= 3 && c1 + 1 < t.len() && bloodycontext.is_ascii_digit(t.byte(c1 + 1)) {
+            if c1 >= 3 && c1 + 1 < t.len() && kakera.is_ascii_digit(t.byte(c1 + 1)) {
                 let prefix = t[0..c1]
                 prefix.contains(".") && !prefix.contains(" ")
             } else {
@@ -316,7 +316,7 @@ pub fn extract_structured_ids(line: str) -> Vec<str> {
         let has_alpha = false
         while i < n && (is_anchor_ident_byte(bytes[i]) || bytes[i] == '/') {
             let b = bytes[i]
-            if bloodycontext.is_ascii_digit(b) { has_digit = true }
+            if kakera.is_ascii_digit(b) { has_digit = true }
             else if b >= 'a' && b <= 'z' { has_alpha = true }
             else if b == '-' || b == '_' || b == '/' { has_sep = true }
             i += 1
@@ -325,7 +325,7 @@ pub fn extract_structured_ids(line: str) -> Vec<str> {
         if len >= 4 && len <= 48 && has_digit && has_sep && has_alpha {
             let tok = low[start..i].clone()
             // Skip ISO date-only prefixes (`2026-12-31`)
-            if !(tok.len() >= 10 && bloodycontext.is_ascii_digit(tok.byte(0)) && tok.byte(4) == '-' && tok.byte(7) == '-') {
+            if !(tok.len() >= 10 && kakera.is_ascii_digit(tok.byte(0)) && tok.byte(4) == '-' && tok.byte(7) == '-') {
                 if !out.contains(tok) { out.push(move tok) }
             }
         }
@@ -344,7 +344,7 @@ pub fn id_family_of(id: str) -> Option<str> {
     if last_sep is .Some(sep) {
         if sep >= 2 && sep + 1 < n {
             let tail_has_digit = for j in (sep + 1)..n {
-                if bloodycontext.is_ascii_digit(bytes[j]) { break true }
+                if kakera.is_ascii_digit(bytes[j]) { break true }
             } else { false }
             if tail_has_digit {
                 return .Some(id[0..sep].clone())
@@ -505,7 +505,7 @@ pub fn compress_entity_trace(raw: str, ctx: CrushContext) -> Option<CrushedPaylo
 
 pub struct CrushedPayload {
     pub body: str
-    pub kind: bloodycontext.ContentKind
+    pub kind: kakera.ContentKind
     pub crushed_tokens: u64
     pub preserved_signals: u64
     pub lossless: bool
@@ -770,7 +770,7 @@ priv fn looks_like_log(raw: str) -> bool {
             || l.contains(" warn ") || l.starts_with("warn ") || l.contains("[warn]")
             || l.contains(" debug ") || l.contains(" error ") || l.starts_with("error")
             || l.starts_with("compiling ") || l.starts_with("test ") || l.starts_with("running ")
-            || (l.len() >= 19 && bloodycontext.is_ascii_digit(l.byte(0)) && l.byte(4) == '-' && l.byte(7) == '-') {
+            || (l.len() >= 19 && kakera.is_ascii_digit(l.byte(0)) && l.byte(4) == '-' && l.byte(7) == '-') {
             log_hits += 1
         }
     }
@@ -778,7 +778,7 @@ priv fn looks_like_log(raw: str) -> bool {
 }
 
 /// Structure-first content classifier (inspects grammar BEFORE tool name hints!).
-pub fn classify_content(raw: str, tool_name: str) -> bloodycontext.ContentKind {
+pub fn classify_content(raw: str, tool_name: str) -> kakera.ContentKind {
     if looks_like_unified_diff(raw) { return .UnifiedDiff }
     if looks_like_json(raw) { return .Json }
     if looks_like_tabular(raw) { return .Tabular }
@@ -867,7 +867,7 @@ priv fn render_json_table(
     envelope_header: str,
     const_pairs: Vec<str>,
     var_cols: Vec<str>,
-    hash: bloodycontext.ArtifactHash,
+    hash: kakera.ArtifactHash,
     indices: [u64],
     total_n: u64,
     is_lossless: bool,
@@ -1065,7 +1065,7 @@ priv fn crush_object_rows(
         cand_pairs.push((i, sc))
     }
     cand_pairs.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { a.0.cmp(b.0) }
     }
     let desc: Vec<f64> = []
@@ -1192,7 +1192,7 @@ priv fn is_variable_log_token(tok: str) -> bool {
     let colons: u64 = 0
     for i in 0..bytes.len() {
         let b = bytes[i]
-        if bloodycontext.is_ascii_digit(b) { digits += 1; hex_chars += 1 }
+        if kakera.is_ascii_digit(b) { digits += 1; hex_chars += 1 }
         else if (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') { hex_chars += 1 }
         else if b == '.' { dots += 1 }
         else if b == '-' { dashes += 1 }
@@ -1218,7 +1218,7 @@ priv fn is_timestamp_or_hash_token(tok: str) -> bool {
     let colons: u64 = 0
     for i in 0..n {
         let b = bytes[i]
-        if bloodycontext.is_ascii_digit(b) { digits += 1; hex_chars += 1 }
+        if kakera.is_ascii_digit(b) { digits += 1; hex_chars += 1 }
         else if (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') { hex_chars += 1 }
         else if b == '-' { dashes += 1 }
         else if b == ':' { colons += 1 }
@@ -1565,7 +1565,7 @@ pub fn compress_diff(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
     for sec in sections {
         let hdr = if sec.is_empty() { "" } else { sec[0].clone() }
         let sec_text = std.text.join(sec, "\n")
-        let sec_rho = bloodycontext.info.intrinsic_density(sec_text)
+        let sec_rho = kakera.info.intrinsic_density(sec_text)
         let has_clarity = ctx.enable_auto_clarity && has_auto_clarity_signal(sec_text)
         let should_fold = !has_clarity && (is_generated_or_lock_header(hdr) || (sec.len() > 60 && sec_rho < 0.11))
         if should_fold {
@@ -1652,7 +1652,7 @@ priv fn render_tabular_rows(
     const_cols: Vec<str>,
     var_idx: [u64],
     var_hdr: Vec<str>,
-    hash: bloodycontext.ArtifactHash,
+    hash: kakera.ArtifactHash,
     row_ids: [u64],
     is_lossless: bool,
 ) -> str {
@@ -1844,7 +1844,7 @@ pub fn compress_tabular(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
         }
     }
     cands.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { a.0.cmp(b.0) }
     }
     let ds: Vec<f64> = []
@@ -2166,7 +2166,7 @@ pub fn route_and_crush(raw: str, ctx: CrushContext) -> Option<CrushedPayload> {
 }
 
 test "transform: JSON outliers/CUSUM, Drain log, diff, Markdown table prose preservation, code skeleton" {
-    let h = bloodycontext.ledger.hash_str("test_payload")
+    let h = kakera.ledger.hash_str("test_payload")
     let ctx = CrushContext {
         hash: h.clone()
         tool_name: "run_test"
@@ -2308,11 +2308,11 @@ test "transform: JSON outliers/CUSUM, Drain log, diff, Markdown table prose pres
 }
 
 // ============================================================================
-// v16 Lossless `bcx1` Compact MCP Wire Format (inspired by Gortex GCX1)
+// v16 Lossless `kkr1` Compact MCP Wire Format (inspired by Gortex GCX1)
 // ============================================================================
 
-/// Escapes `bcx1` cell delimiters losslessly (`\`, `|`, `\n`, `\r`, `\t`).
-pub fn bcx1_escape(raw: str) -> str {
+/// Escapes `kkr1` cell delimiters losslessly (`\`, `|`, `\n`, `\r`, `\t`).
+pub fn kkr1_escape(raw: str) -> str {
     raw.replace("\\", "\\\\")
         .replace("\n", "\\n")
         .replace("\r", "\\r")
@@ -2320,8 +2320,8 @@ pub fn bcx1_escape(raw: str) -> str {
         .replace("|", "\\p")
 }
 
-/// Restores an escaped `bcx1` cell string back to exact original text.
-pub fn bcx1_unescape(enc: str) -> str {
+/// Restores an escaped `kkr1` cell string back to exact original text.
+pub fn kkr1_unescape(enc: str) -> str {
     let out = ""
     let bytes: [u8] = enc
     let n = bytes.len()
@@ -2343,37 +2343,37 @@ pub fn bcx1_unescape(enc: str) -> str {
     out
 }
 
-priv fn bcx1_is_scalar(v: std.json.Value) -> bool {
+priv fn kkr1_is_scalar(v: std.json.Value) -> bool {
     match v {
         .Null | .Bool { .. } | .Number { .. } | .Str { .. } => true
         _ => false
     }
 }
 
-priv fn bcx1_inline_scalar(v: std.json.Value) -> str {
+priv fn kkr1_inline_scalar(v: std.json.Value) -> str {
     match v {
         .Null => "null"
         .Bool { value } => if value { "true" } else { "false" }
         .Number { .. } => v.encode()
-        .Str { value } => bcx1_escape(value)
+        .Str { value } => kkr1_escape(value)
         .List { items } => {
             if items.len() == 0 { return "[]" }
             let parts: Vec<str> = []
             for i in 0..items.len() {
                 let it = items[i]
-                if bcx1_is_scalar(it) {
-                    parts.push(bcx1_inline_scalar(it))
+                if kkr1_is_scalar(it) {
+                    parts.push(kkr1_inline_scalar(it))
                 } else {
-                    parts.push(bcx1_escape(std.json.encode(it)))
+                    parts.push(kkr1_escape(std.json.encode(it)))
                 }
             }
             "[${std.text.join(parts, ",")}]"
         }
-        .Object { .. } => bcx1_escape(std.json.encode(v))
+        .Object { .. } => kkr1_escape(std.json.encode(v))
     }
 }
 
-priv fn bcx1_homogeneous_columns(list_val: std.json.Value) -> Option<Vec<str>> {
+priv fn kkr1_homogeneous_columns(list_val: std.json.Value) -> Option<Vec<str>> {
     let .List { items } = list_val else { return .None }
     if items.len() < 2 { return .None }
     let cols: Vec<str> = []
@@ -2398,44 +2398,44 @@ priv fn bcx1_homogeneous_columns(list_val: std.json.Value) -> Option<Vec<str>> {
     .Some(move cols)
 }
 
-priv fn bcx1_indent_str(depth: u64) -> str {
+priv fn kkr1_indent_str(depth: u64) -> str {
     let s = ""
     for _ in 0..depth { s.push("  ") }
     s
 }
 
-priv fn render_bcx1_value(v: std.json.Value, depth: u64, mut out: str) {
-    let ind = bcx1_indent_str(depth)
+priv fn render_kkr1_value(v: std.json.Value, depth: u64, mut out: str) {
+    let ind = kkr1_indent_str(depth)
     match v {
         .Null | .Bool { .. } | .Number { .. } | .Str { .. } => {
-            out.push("$ind${bcx1_inline_scalar(v)}\n")
+            out.push("$ind${kkr1_inline_scalar(v)}\n")
         }
         .List { items } => {
             if items.len() == 0 {
                 out.push("${ind}[]\n")
                 return
             }
-            if bcx1_homogeneous_columns(v) is .Some(cols) {
+            if kkr1_homogeneous_columns(v) is .Some(cols) {
                 out.push("${ind}@table[${std.text.join(cols, "|")}]\n")
                 for i in 0..items.len() {
                     if items[i] is .Object { values, .. } {
                         let cells: Vec<str> = []
-                        for j in 0..values.len() { cells.push(bcx1_inline_scalar(values[j])) }
+                        for j in 0..values.len() { cells.push(kkr1_inline_scalar(values[j])) }
                         out.push("$ind${std.text.join(cells, "|")}\n")
                     }
                 }
                 return
             }
             let all_scalar = for i in 0..items.len() {
-                if !bcx1_is_scalar(items[i]) { break false }
+                if !kkr1_is_scalar(items[i]) { break false }
             } else { true }
             if all_scalar {
-                out.push("$ind${bcx1_inline_scalar(v)}\n")
+                out.push("$ind${kkr1_inline_scalar(v)}\n")
                 return
             }
             for i in 0..items.len() {
                 out.push("$ind-\n")
-                render_bcx1_value(items[i], depth + 1, mut out)
+                render_kkr1_value(items[i], depth + 1, mut out)
             }
         }
         .Object { keys, values } => {
@@ -2448,36 +2448,36 @@ priv fn render_bcx1_value(v: std.json.Value, depth: u64, mut out: str) {
                 let val = values[i]
                 match val {
                     .Null | .Bool { .. } | .Number { .. } | .Str { .. } => {
-                        out.push("$ind$k=${bcx1_inline_scalar(val)}\n")
+                        out.push("$ind$k=${kkr1_inline_scalar(val)}\n")
                     }
                     .List { items } => {
                         if items.len() == 0 {
                             out.push("$ind$k=[]\n")
-                        } else if bcx1_homogeneous_columns(val) is .Some(cols) {
+                        } else if kkr1_homogeneous_columns(val) is .Some(cols) {
                             out.push("$ind$k:@table[${std.text.join(cols, "|")}]\n")
-                            let sub = bcx1_indent_str(depth + 1)
+                            let sub = kkr1_indent_str(depth + 1)
                             for m in 0..items.len() {
                                 if items[m] is .Object { values: rvals, .. } {
                                     let cells: Vec<str> = []
-                                    for c_i in 0..rvals.len() { cells.push(bcx1_inline_scalar(rvals[c_i])) }
+                                    for c_i in 0..rvals.len() { cells.push(kkr1_inline_scalar(rvals[c_i])) }
                                     out.push("$sub${std.text.join(cells, "|")}\n")
                                 }
                             }
                         } else {
                             let all_s = for m in 0..items.len() {
-                                if !bcx1_is_scalar(items[m]) { break false }
+                                if !kkr1_is_scalar(items[m]) { break false }
                             } else { true }
                             if all_s {
-                                out.push("$ind$k=${bcx1_inline_scalar(val)}\n")
+                                out.push("$ind$k=${kkr1_inline_scalar(val)}\n")
                             } else {
                                 out.push("$ind$k:\n")
-                                render_bcx1_value(val, depth + 1, mut out)
+                                render_kkr1_value(val, depth + 1, mut out)
                             }
                         }
                     }
                     .Object { .. } => {
                         out.push("$ind$k:\n")
-                        render_bcx1_value(val, depth + 1, mut out)
+                        render_kkr1_value(val, depth + 1, mut out)
                     }
                 }
             }
@@ -2485,28 +2485,28 @@ priv fn render_bcx1_value(v: std.json.Value, depth: u64, mut out: str) {
     }
 }
 
-/// Losslessly encodes any JSON payload into `bcx1` compact tabular/KV wire format (`~30-45%` fewer bytes/tokens).
+/// Losslessly encodes any JSON payload into `kkr1` compact tabular/KV wire format (`~30-45%` fewer bytes/tokens).
 /// Non-JSON payloads are returned unchanged.
-pub fn encode_bcx1_compact(json_str: str) -> str {
+pub fn encode_kkr1_compact(json_str: str) -> str {
     let trimmed = json_str.trim()
     if trimmed.is_empty() { return json_str.clone() }
     match (try std.json.decode<std.json.Value>(trimmed)).ok() {
         .Some(val) => {
-            let out = "@bcx1\n"
-            render_bcx1_value(val, 0, mut out)
+            let out = "@kkr1\n"
+            render_kkr1_value(val, 0, mut out)
             out
         }
         .None => json_str.clone()
     }
 }
 
-test "transform v16: lossless bcx1 compact wire encoder cuts structured JSON overhead" {
+test "transform v16: lossless kkr1 compact wire encoder cuts structured JSON overhead" {
     let raw_s = "line1\nwith|pipe\\slash\tand\rcr"
-    assert bcx1_unescape(bcx1_escape(raw_s)) == raw_s
+    assert kkr1_unescape(kkr1_escape(raw_s)) == raw_s
 
     let sample = "{\"files_indexed\":45,\"hub_nodes\":[{\"rel_path\":\"pkg/core/ledger.blood\",\"layer\":\"Core/Domain\",\"ca\":16,\"ce\":2,\"in_cycle\":true},{\"rel_path\":\"pkg/core/types.blood\",\"layer\":\"Core/Domain\",\"ca\":16,\"ce\":2,\"in_cycle\":true},{\"rel_path\":\"pkg/core/governance.blood\",\"layer\":\"Core/Domain\",\"ca\":9,\"ce\":3,\"in_cycle\":false},{\"rel_path\":\"pkg/server/mcp.blood\",\"layer\":\"API/Server\",\"ca\":4,\"ce\":11,\"in_cycle\":true}]}"
-    let compact = encode_bcx1_compact(sample)
-    assert compact.starts_with("@bcx1\n")
+    let compact = encode_kkr1_compact(sample)
+    assert compact.starts_with("@kkr1\n")
     assert compact.contains("hub_nodes:@table[rel_path|layer|ca|ce|in_cycle]")
     assert compact.contains("pkg/core/ledger.blood|Core/Domain|16|2|true")
     // Must achieve at least 25% wire byte savings on tabular JSON payloads!

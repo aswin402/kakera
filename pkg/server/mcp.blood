@@ -1,9 +1,9 @@
-namespace bloodycontext.server
+namespace kakera.server
 
 // MCP 2024-11-05 JSON-RPC 2.0 Stdio Server:
 //   - Multi-tenant `PureLruPool<Engine>` (`--max-namespaces`, default 256) with universal `"namespace"` param
-//   - Configurable `--tool-prefix` (default `"bloodycontext_"`; supports `"lattice_"` alias!)
-//   - Progressive tool profiles (`--tool-profile full|core|minimal` + `--tools` / `BLOODYCONTEXT_MCP_TOOLS`)
+//   - Configurable `--tool-prefix` (default `"kakera_"`; supports `"lattice_"` alias!)
+//   - Progressive tool profiles (`--tool-profile full|core|minimal` + `--tools` / `KAKERA_MCP_TOOLS`)
 //   - Exposes ALL 78 tools (61 core SDK tools incl. ConceptGraph + Hyperedges + Audit + 17 workspace/CodeGraph/Vault tools)
 
 pub struct McpConfig {
@@ -20,7 +20,7 @@ pub struct McpConfig {
 
 pub fn McpConfig.default() -> McpConfig {
     McpConfig {
-        tool_prefix: "bloodycontext_"
+        tool_prefix: "kakera_"
         model_preset: "anthropic-200k"
         max_namespaces: 256
         cache_salt_secret: ""
@@ -40,7 +40,7 @@ pub fn mcp_tool_in_profile(suffix: str, profile: str, allowed_tools: [str]) -> b
     if !allowed_tools.is_empty() {
         let sl = std.text.ascii_lower_str(suffix)
         return for a in allowed_tools {
-            let al = std.text.ascii_lower_str(a.trim()).replace("bloodycontext_", "").replace("lattice_", "")
+            let al = std.text.ascii_lower_str(a.trim()).replace("kakera_", "").replace("lattice_", "")
             if al == sl { break true }
         } else { false }
     }
@@ -70,16 +70,16 @@ pub fn mcp_tool_in_profile(suffix: str, profile: str, allowed_tools: [str]) -> b
 
 pub struct McpServer {
     pub config: McpConfig
-    pub pool: bloodycontext.cache.PureLruPool<bloodycontext.engine.Engine>
-    pub code_cache: bloodycontext.store.CodeGraphCache
+    pub pool: kakera.cache.PureLruPool<kakera.engine.Engine>
+    pub code_cache: kakera.store.CodeGraphCache
     pub cached_git_log: str
     pub requests_handled: u64
 }
 
 pub fn McpServer.new(config: McpConfig) -> McpServer {
     McpServer {
-        pool: bloodycontext.cache.PureLruPool.new(std.num.max(config.max_namespaces, 1))
-        code_cache: bloodycontext.store.CodeGraphCache.new(config.workspace_root)
+        pool: kakera.cache.PureLruPool.new(std.num.max(config.max_namespaces, 1))
+        code_cache: kakera.store.CodeGraphCache.new(config.workspace_root)
         config: config.clone()
         cached_git_log: ""
         requests_handled: 0
@@ -246,8 +246,8 @@ priv fn strip_tool_prefix(raw_name: str, configured_prefix: str) -> str {
     if !configured_prefix.is_empty() && raw_name.starts_with(configured_prefix) {
         return raw_name[configured_prefix.len()..raw_name.len()].clone()
     }
-    if raw_name.starts_with("bloodycontext_") {
-        return raw_name[14..raw_name.len()].clone()
+    if raw_name.starts_with("kakera_") {
+        return raw_name[7..raw_name.len()].clone()
     }
     if raw_name.starts_with("lattice_") {
         return raw_name[8..raw_name.len()].clone()
@@ -255,24 +255,24 @@ priv fn strip_tool_prefix(raw_name: str, configured_prefix: str) -> str {
     raw_name.clone()
 }
 
-priv fn take_or_create_engine(mut srv: McpServer, ns: str) -> bloodycontext.engine.Engine {
+priv fn take_or_create_engine(mut srv: McpServer, ns: str) -> kakera.engine.Engine {
     match srv.pool.take_for_update(ns) {
         .Some(eng) => eng
         .None => {
-            let eng = bloodycontext.engine.Engine.new(
-                bloodycontext.ModelSpec.from_preset(srv.config.model_preset),
-                bloodycontext.EngineConfig.default(),
+            let eng = kakera.engine.Engine.new(
+                kakera.ModelSpec.from_preset(srv.config.model_preset),
+                kakera.EngineConfig.default(),
             )
             eng.with_namespace(ns, srv.config.cache_salt_secret)
             if !srv.cached_git_log.is_empty() {
-                eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(srv.cached_git_log, 30)
+                eng.gov.temporal = kakera.governance.TemporalCouplingGraph.parse_git_log(srv.cached_git_log, 30)
             }
             eng
         }
     }
 }
 
-priv fn parse_sink_kind(s: str) -> bloodycontext.governance.SinkKind {
+priv fn parse_sink_kind(s: str) -> kakera.governance.SinkKind {
     match std.text.ascii_lower_str(s.trim()) {
         "prompt_zone0" | "zone0" => .PromptZone0
         "tool_arg" | "tool" => .ToolArg
@@ -287,11 +287,11 @@ priv fn dispatch_mcp_tool(
     mut srv: McpServer,
     bare_tool: str,
     args: std.json.Value,
-) -> bloodycontext.tools.ToolOutput needs { std.sys.Fs, bloodycontext.adapters.PatternMatcher } {
+) -> kakera.tools.ToolOutput needs { std.sys.Fs, kakera.adapters.PatternMatcher } {
     let ns = json_get_str(args, "namespace", "default")
     let eng = take_or_create_engine(mut srv, ns)
 
-    let out: bloodycontext.tools.ToolOutput = match bare_tool {
+    let out: kakera.tools.ToolOutput = match bare_tool {
         "fetch_artifact" => eng.execute_tool(.FetchArtifact {
             hash: json_get_str(args, "hash", "")
             start_line: match args.get_view("start_line") { .Some(v) => v.as_u64(), .None => .None }
@@ -385,11 +385,11 @@ priv fn dispatch_mcp_tool(
             top_k: json_get_u64(args, "top_k", 5)
         })
         "validate_okf_memory" => {
-            let entries: Vec<bloodycontext.governance.OkfFileEntry> = []
+            let entries: Vec<kakera.governance.OkfFileEntry> = []
             if args.get_view("entries") is .Some(ev) {
                 if ev is .List { items } {
                     for i in 0..items.len() {
-                        entries.push(bloodycontext.governance.OkfFileEntry {
+                        entries.push(kakera.governance.OkfFileEntry {
                             rel_path: json_get_str(items[i], "rel_path", "doc_$i.md")
                             content: json_get_str(items[i], "content", "")
                         })
@@ -435,7 +435,7 @@ priv fn dispatch_mcp_tool(
             let role = std.text.ascii_lower_str(json_get_str(args, "role", "user"))
             let c1 = json_get_str(args, "content", "")
             let content = if !c1.is_empty() { c1 } else { json_get_str(args, "text", "") }
-            let ev: bloodycontext.TurnEvent = match role {
+            let ev: kakera.TurnEvent = match role {
                 "system" => .SystemPromptRefresh { new_system_prompt: content }
                 "assistant" => .AssistantMessage { text: content, reasoning: .None, is_hypothesis: false }
                 "skill" | "skill_load" => .SkillLoaded {
@@ -449,15 +449,15 @@ priv fn dispatch_mcp_tool(
                     reason: json_get_str(args, "reason", "mcp_unload")
                 }
                 "tool" => {
-                    let effs: Vec<bloodycontext.ToolEffect> = []
+                    let effs: Vec<kakera.ToolEffect> = []
                     let p1 = json_get_str(args, "path", "")
                     let fp = if !p1.is_empty() { p1 } else { json_get_str(args, "file_path", "") }
                     if !fp.is_empty() {
-                        let h = bloodycontext.ledger.hash_str(content)
+                        let h = kakera.ledger.hash_str(content)
                         if json_get_bool(args, "is_write", false) {
-                            effs.push(.Write { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                            effs.push(.Write { key: kakera.ResourceKey.file(fp), content_hash: h })
                         } else {
-                            effs.push(.Read { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                            effs.push(.Read { key: kakera.ResourceKey.file(fp), content_hash: h })
                         }
                     }
                     let tp_tgt = json_get_str(args, "test_pass_target", "")
@@ -497,7 +497,7 @@ priv fn dispatch_mcp_tool(
         }
         "query_by_badge" => {
             let b_str = std.text.ascii_lower_str(json_get_str(args, "badge", "turn1_anchor")).replace("_", "").replace("-", "")
-            let badge: bloodycontext.ContextBadge = match b_str {
+            let badge: kakera.ContextBadge = match b_str {
                 "pinned" => .Pinned
                 "verified" => .Verified
                 "activeskill" => .ActiveSkill
@@ -609,7 +609,7 @@ priv fn dispatch_mcp_tool(
             limit: json_get_u64(args, "limit", 32)
         })
         "fuse_code_ripple" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let rel = json_get_str(args, "path", "")
             let sym_s = json_get_str(args, "symbol_name", "")
             let sym_opt: Option<str> = if sym_s.is_empty() { .None } else { .Some(sym_s) }
@@ -627,11 +627,11 @@ priv fn dispatch_mcp_tool(
                     test_paths: rep.affected_tests.clone()
                 })
                 let summary = "fused ${sync_res.ssa_kills} links (${rep.impacted_files.len()} impacted, cache_hits=${rep.cache_hits}, reparsed=${rep.files_reparsed})"
-                bloodycontext.tools.ToolOutput.ok_json("fuse_code_ripple", summary, std.json.encode(rep), sync_res.ssa_kills)
+                kakera.tools.ToolOutput.ok_json("fuse_code_ripple", summary, std.json.encode(rep), sync_res.ssa_kills)
             } catch {
-                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("fuse_code_ripple", "I/O error scanning workspace")
-                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("fuse_code_ripple", msg)
-                e => bloodycontext.tools.ToolOutput.err("fuse_code_ripple", std.text.show(e))
+                std.sys.IoError { .. } => kakera.tools.ToolOutput.err("fuse_code_ripple", "I/O error scanning workspace")
+                kakera.ContextError.SecurityViolation { msg } => kakera.tools.ToolOutput.err("fuse_code_ripple", msg)
+                e => kakera.tools.ToolOutput.err("fuse_code_ripple", std.text.show(e))
             }
         }
         "begin_subtask" => eng.execute_tool(.BeginSubtask {
@@ -644,7 +644,7 @@ priv fn dispatch_mcp_tool(
             keep_resources: json_get_str_list(args, "keep_resources")
         })
         "read_slice" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let rel = json_get_str(args, "path", "")
             let sl: Option<u64> = match args.get_view("start_line") { .Some(v) => v.as_u64(), .None => .None }
             let el: Option<u64> = match args.get_view("end_line") { .Some(v) => v.as_u64(), .None => .None }
@@ -652,32 +652,32 @@ priv fn dispatch_mcp_tool(
             let sym_opt: Option<str> = if sym_s.is_empty() { .None } else { .Some(sym_s) }
             try {
                 let res = jail.read_slice(rel, sl, el, sym_opt)?
-                let h = bloodycontext.ArtifactHash.new(res.content_hash)
+                let h = kakera.ArtifactHash.new(res.content_hash)
                 let _ = eng.ingest(.ToolExecution {
                     call_id: "slice_${eng.turn_index}"
                     tool_name: "read_slice"
                     args_json: "{\"path\":\"${res.rel_path}\",\"start_line\":${res.start_line},\"end_line\":${res.end_line}}"
                     raw_output: res.content.clone()
-                    effects: [.Read { key: bloodycontext.ResourceKey.file(res.rel_path), content_hash: move h }]
+                    effects: [.Read { key: kakera.ResourceKey.file(res.rel_path), content_hash: move h }]
                     is_error: false, error_signature: .None, reasoning: .None
                 })
                 let toks = eng.sched.ingress.estimate_tokens(res.content)
-                bloodycontext.tools.ToolOutput.ok_json("read_slice", "${res.rel_path} L${res.start_line}..L${res.end_line}/${res.total_lines}", std.json.encode(res), toks)
+                kakera.tools.ToolOutput.ok_json("read_slice", "${res.rel_path} L${res.start_line}..L${res.end_line}/${res.total_lines}", std.json.encode(res), toks)
             } catch {
-                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("read_slice", "I/O error reading slice")
-                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("read_slice", msg)
-                e => bloodycontext.tools.ToolOutput.err("read_slice", std.text.show(e))
+                std.sys.IoError { .. } => kakera.tools.ToolOutput.err("read_slice", "I/O error reading slice")
+                kakera.ContextError.SecurityViolation { msg } => kakera.tools.ToolOutput.err("read_slice", msg)
+                e => kakera.tools.ToolOutput.err("read_slice", std.text.show(e))
             }
         }
         "grep_workspace" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let pat = json_get_str(args, "pattern", json_get_str(args, "query", ""))
             let lim = json_get_u64(args, "max_hits", 30)
             let rep = jail.grep_workspace(pat, lim)
-            bloodycontext.tools.ToolOutput.ok_json("grep_workspace", "${rep.hits.len()} hits in ${rep.files_scanned} files", std.json.encode(rep), rep.hits.len())
+            kakera.tools.ToolOutput.ok_json("grep_workspace", "${rep.hits.len()} hits in ${rep.files_scanned} files", std.json.encode(rep), rep.hits.len())
         }
         "patch_apply" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let rel = json_get_str(args, "path", "")
             let diff = json_get_str(args, "unified_diff", json_get_str(args, "diff", ""))
             let dry = json_get_bool(args, "dry_run", false)
@@ -687,7 +687,7 @@ priv fn dispatch_mcp_tool(
                 let cc_rep = srv.code_cache.verify_change_contract(jail, mut eng, rel, .None, .Some(diff.clone()), acks)
                 if cc_rep.verdict == "refuse" {
                     let _ = srv.pool.put(ns, move eng)
-                    return bloodycontext.tools.ToolOutput {
+                    return kakera.tools.ToolOutput {
                         ok: false
                         tool: "patch_apply"
                         summary: "refused by change_contract (risk=${cc_rep.risk_score}, missing_acks=${cc_rep.missing_acks.len()}, broken=${cc_rep.broken_contracts.len()})"
@@ -699,17 +699,17 @@ priv fn dispatch_mcp_tool(
             try {
                 let res = jail.patch_apply(rel, diff, dry)?
                 if !dry {
-                    let h = bloodycontext.ArtifactHash.new(res.content_hash)
+                    let h = kakera.ArtifactHash.new(res.content_hash)
                     let _ = eng.ingest(.ToolExecution {
                         call_id: "patch_${eng.turn_index}"
                         tool_name: "patch_apply"
                         args_json: "{\"path\":\"${res.rel_path}\"}"
                         raw_output: diff.clone()
-                        effects: [.Write { key: bloodycontext.ResourceKey.file(res.rel_path), content_hash: move h }]
+                        effects: [.Write { key: kakera.ResourceKey.file(res.rel_path), content_hash: move h }]
                         is_error: false, error_signature: .None, reasoning: .None
                     })
                     // Automatically refresh incremental CodeGraph & fuse 1-hop callers/tests into ContextGraph + MemoryBank!
-                    let rip_opt: Option<bloodycontext.store.ImpactRippleReport> = try { srv.code_cache.impact_ripple(jail, res.rel_path, .None, 2)? }
+                    let rip_opt: Option<kakera.store.ImpactRippleReport> = try { srv.code_cache.impact_ripple(jail, res.rel_path, .None, 2)? }
                     if rip_opt is .Some(rip) {
                         let callers: Vec<str> = []
                         for imp in rip.impacted_files {
@@ -723,15 +723,15 @@ priv fn dispatch_mcp_tool(
                         })
                     }
                 }
-                bloodycontext.tools.ToolOutput.ok_json("patch_apply", "patched ${res.rel_path} (+${res.lines_added}/-${res.lines_removed})", std.json.encode(res), res.lines_added + res.lines_removed)
+                kakera.tools.ToolOutput.ok_json("patch_apply", "patched ${res.rel_path} (+${res.lines_added}/-${res.lines_removed})", std.json.encode(res), res.lines_added + res.lines_removed)
             } catch {
-                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("patch_apply", "I/O error applying patch")
-                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("patch_apply", msg)
-                e => bloodycontext.tools.ToolOutput.err("patch_apply", std.text.show(e))
+                std.sys.IoError { .. } => kakera.tools.ToolOutput.err("patch_apply", "I/O error applying patch")
+                kakera.ContextError.SecurityViolation { msg } => kakera.tools.ToolOutput.err("patch_apply", msg)
+                e => kakera.tools.ToolOutput.err("patch_apply", std.text.show(e))
             }
         }
         "impact_ripple" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let rel = json_get_str(args, "path", "")
             let sym_s = json_get_str(args, "symbol_name", "")
             let sym_opt: Option<str> = if sym_s.is_empty() { .None } else { .Some(sym_s) }
@@ -748,35 +748,35 @@ priv fn dispatch_mcp_tool(
                     caller_paths: move callers
                     test_paths: rep.affected_tests.clone()
                 })
-                bloodycontext.tools.ToolOutput.ok_json("impact_ripple", "${rep.impacted_files.len()} impacted files, ${rep.affected_tests.len()} tests", std.json.encode(rep), rep.impacted_files.len())
+                kakera.tools.ToolOutput.ok_json("impact_ripple", "${rep.impacted_files.len()} impacted files, ${rep.affected_tests.len()} tests", std.json.encode(rep), rep.impacted_files.len())
             } catch {
-                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("impact_ripple", "I/O error scanning workspace")
-                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("impact_ripple", msg)
-                e => bloodycontext.tools.ToolOutput.err("impact_ripple", std.text.show(e))
+                std.sys.IoError { .. } => kakera.tools.ToolOutput.err("impact_ripple", "I/O error scanning workspace")
+                kakera.ContextError.SecurityViolation { msg } => kakera.tools.ToolOutput.err("impact_ripple", msg)
+                e => kakera.tools.ToolOutput.err("impact_ripple", std.text.show(e))
             }
         }
         "map_code_to_tests" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let rel = json_get_str(args, "path", "")
             let lim = json_get_u64(args, "max_results", 8)
             try {
                 let rep = srv.code_cache.map_code_to_tests(jail, rel, lim)?
-                bloodycontext.tools.ToolOutput.ok_json("map_code_to_tests", "${rep.tests.len()} test files matched", std.json.encode(rep), rep.tests.len())
+                kakera.tools.ToolOutput.ok_json("map_code_to_tests", "${rep.tests.len()} test files matched", std.json.encode(rep), rep.tests.len())
             } catch {
-                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("map_code_to_tests", "I/O error scanning tests")
-                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("map_code_to_tests", msg)
-                e => bloodycontext.tools.ToolOutput.err("map_code_to_tests", std.text.show(e))
+                std.sys.IoError { .. } => kakera.tools.ToolOutput.err("map_code_to_tests", "I/O error scanning tests")
+                kakera.ContextError.SecurityViolation { msg } => kakera.tools.ToolOutput.err("map_code_to_tests", msg)
+                e => kakera.tools.ToolOutput.err("map_code_to_tests", std.text.show(e))
             }
         }
         "trace_to_code" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let trace = json_get_str(args, "stacktrace", json_get_str(args, "trace", ""))
             let ctx_l = json_get_u64(args, "context_lines", 4)
             let rep = jail.trace_to_code(trace, ctx_l)
-            bloodycontext.tools.ToolOutput.ok_json("trace_to_code", "resolved ${rep.frames_resolved}/${rep.frames_parsed} frames", std.json.encode(rep), rep.frames_resolved)
+            kakera.tools.ToolOutput.ok_json("trace_to_code", "resolved ${rep.frames_resolved}/${rep.frames_parsed} frames", std.json.encode(rep), rep.frames_resolved)
         }
         "explore_code" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let q = json_get_str(args, "query", "")
             let max_t = json_get_u64(args, "max_tokens", 1_600)
             let max_h = json_get_u64(args, "max_hops", 2)
@@ -791,14 +791,14 @@ priv fn dispatch_mcp_tool(
                     test_paths: rep.covering_tests.clone()
                 })
             }
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "explore_code",
                 "groups=${rep.file_groups.len()} paths=${rep.call_paths.len()} tokens=${rep.used_tokens}/${rep.budget_tokens}",
                 std.json.encode(rep), rep.used_tokens
             )
         }
         "diff_impact" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let diff = json_get_str(args, "unified_diff", json_get_str(args, "diff", ""))
             let max_h = json_get_u64(args, "max_hops", 2)
             let rep = srv.code_cache.diff_impact(jail, diff, max_h)
@@ -815,14 +815,14 @@ priv fn dispatch_mcp_tool(
                     summary: rep.summary.clone()
                 })
             }
-            bloodycontext.tools.ToolOutput.ok_json("diff_impact", rep.summary, std.json.encode(rep), rep.impacted_files.len())
+            kakera.tools.ToolOutput.ok_json("diff_impact", rep.summary, std.json.encode(rep), rep.impacted_files.len())
         }
         "guided_tour" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let max_s = json_get_u64(args, "max_steps", 10)
             let max_t = json_get_u64(args, "max_tokens", 1_000)
             let rep = srv.code_cache.guided_tour(jail, max_s, max_t)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "guided_tour",
                 "steps=${rep.steps.len()} layers=${rep.layers_present.len()} tokens=${rep.used_tokens}/${rep.budget_tokens}",
                 std.json.encode(rep), rep.used_tokens
@@ -830,10 +830,10 @@ priv fn dispatch_mcp_tool(
         }
         "audit_graph_health" => {
             let ctx_out = eng.execute_tool(.AuditGraphHealth)
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let cg_aud = srv.code_cache.audit_codegraph(jail)
             let payload = "{\"context_graph\":${ctx_out.payload_json},\"code_graph\":${std.json.encode(cg_aud)}}"
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "audit_graph_health",
                 "context=${ctx_out.summary} | code_files=${cg_aud.files_indexed} cycles=${cg_aud.layer_cycles.len()} shadowed=${cg_aud.shadowed_collisions_avoided}",
                 payload, cg_aud.files_indexed
@@ -847,47 +847,47 @@ priv fn dispatch_mcp_tool(
         "export_vault" => {
             let out_dir = json_get_str(args, "out_dir", "")
             if out_dir.trim().is_empty() {
-                bloodycontext.tools.ToolOutput.err("export_vault", "missing required parameter: out_dir")
+                kakera.tools.ToolOutput.err("export_vault", "missing required parameter: out_dir")
             } else {
                 let inc_cg = json_get_bool(args, "include_codegraph", true)
-                let jail_opt: Option<bloodycontext.store.WorkspaceJail> = if inc_cg {
-                    .Some(bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, true))
+                let jail_opt: Option<kakera.store.WorkspaceJail> = if inc_cg {
+                    .Some(kakera.store.WorkspaceJail.new(srv.config.workspace_root, true))
                 } else {
                     .None
                 }
                 try {
-                    let rep = bloodycontext.store.export_obsidian_vault(out_dir, mut eng, mut srv.code_cache, jail_opt)?
-                    bloodycontext.tools.ToolOutput.ok_json(
+                    let rep = kakera.store.export_obsidian_vault(out_dir, mut eng, mut srv.code_cache, jail_opt)?
+                    kakera.tools.ToolOutput.ok_json(
                         "export_vault",
                         "exported ${rep.files_written.len()} files (${rep.wikilinks_emitted} wikilinks + graph.html) to ${rep.out_dir}",
                         std.json.encode(rep), rep.wikilinks_emitted
                     )
                 } catch {
-                    std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("export_vault", "I/O error writing Obsidian vault")
-                    bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("export_vault", msg)
-                    e => bloodycontext.tools.ToolOutput.err("export_vault", std.text.show(e))
+                    std.sys.IoError { .. } => kakera.tools.ToolOutput.err("export_vault", "I/O error writing Obsidian vault")
+                    kakera.ContextError.SecurityViolation { msg } => kakera.tools.ToolOutput.err("export_vault", msg)
+                    e => kakera.tools.ToolOutput.err("export_vault", std.text.show(e))
                 }
             }
         }
         "analyze_architecture" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let rep = srv.code_cache.analyze_architecture(jail)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "analyze_architecture",
                 "files=${rep.files_indexed} cycles=${rep.circular_deps.len()} sdp_violations=${rep.sdp_violations.len()} hubs=${rep.hub_nodes.len()} healthy=${rep.healthy}",
                 std.json.encode(rep), rep.files_indexed
             )
         }
         "trace_call_chain" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let from_q = json_get_str(args, "from", "")
             let to_q = json_get_str(args, "to", "")
             let max_d = json_get_u64(args, "max_depth", 5)
             if from_q.trim().is_empty() || to_q.trim().is_empty() {
-                bloodycontext.tools.ToolOutput.err("trace_call_chain", "missing required parameters: from and to")
+                kakera.tools.ToolOutput.err("trace_call_chain", "missing required parameters: from and to")
             } else {
                 let rep = srv.code_cache.trace_call_chain(jail, from_q, to_q, max_d)
-                bloodycontext.tools.ToolOutput.ok_json(
+                kakera.tools.ToolOutput.ok_json(
                     "trace_call_chain",
                     "paths=${rep.paths_found} from=$from_q to=$to_q",
                     std.json.encode(rep), rep.paths_found
@@ -902,20 +902,20 @@ priv fn dispatch_mcp_tool(
             let sum = json_get_str(args, "summary", "")
             let why = json_get_str(args, "why", "")
             let frefs = json_get_str_list(args, "file_refs")
-            let link_pairs: Vec<bloodycontext.ConceptLinkSpec> = []
+            let link_pairs: Vec<kakera.ConceptLinkSpec> = []
             if args.get_view("links") is .Some(lv) {
                 if lv is .List { items } {
                     for i in 0..items.len() {
                         let to_c = json_get_str(items[i], "to", "")
                         let rel = json_get_str(items[i], "relation", "depends_on")
                         if !to_c.is_empty() {
-                            link_pairs.push(bloodycontext.ConceptLinkSpec { to_id: move to_c, relation: move rel })
+                            link_pairs.push(kakera.ConceptLinkSpec { to_id: move to_c, relation: move rel })
                         }
                     }
                 }
             }
             if cid.trim().is_empty() {
-                bloodycontext.tools.ToolOutput.err("upsert_concept", "missing required parameter: concept_id")
+                kakera.tools.ToolOutput.err("upsert_concept", "missing required parameter: concept_id")
             } else {
                 eng.execute_tool(.UpsertConcept {
                     concept_id: move cid, kind: move ckind, parent_id: move pid_opt,
@@ -932,7 +932,7 @@ priv fn dispatch_mcp_tool(
         "resolve_conflict" => {
             let mg = json_get_str(args, "merge_group_id", "")
             if mg.trim().is_empty() {
-                bloodycontext.tools.ToolOutput.err("resolve_conflict", "missing required parameter: merge_group_id")
+                kakera.tools.ToolOutput.err("resolve_conflict", "missing required parameter: merge_group_id")
             } else {
                 eng.execute_tool(.ResolveConceptConflict {
                     merge_group_id: move mg
@@ -944,48 +944,48 @@ priv fn dispatch_mcp_tool(
             }
         }
         "trace_execution_flows" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let filt = json_get_str_list(args, "filter_paths")
             let max_f = json_get_u64(args, "max_flows", 12)
             let max_d = json_get_u64(args, "max_depth", 4)
             let rep = srv.code_cache.trace_execution_flows(jail, filt, max_f, max_d)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "trace_execution_flows",
                 "entries=${rep.entry_points_found} flows=${rep.flows_returned}",
                 std.json.encode(rep), rep.flows_returned
             )
         }
         "detect_code_hotspots" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let min_l = json_get_u64(args, "min_lines", 80)
             let max_r = json_get_u64(args, "max_results", 20)
             let rep = srv.code_cache.detect_code_hotspots(jail, min_l, max_r)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "detect_code_hotspots",
                 "large=${rep.large_symbols.len()} dead=${rep.dead_symbols.len()}",
                 std.json.encode(rep), rep.large_symbols.len() + rep.dead_symbols.len()
             )
         }
         "analyze_contracts" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let rep = srv.code_cache.analyze_contracts(jail)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "analyze_contracts",
                 "matched=${rep.matched_count} orphan_providers=${rep.orphan_provider_count} dangling_consumers=${rep.dangling_consumer_count}",
                 std.json.encode(rep), rep.contracts.len()
             )
         }
         "get_editing_context" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let p = json_get_str(args, "path", "")
             if p.trim().is_empty() {
-                bloodycontext.tools.ToolOutput.err("get_editing_context", "missing required parameter: path")
+                kakera.tools.ToolOutput.err("get_editing_context", "missing required parameter: path")
             } else {
                 let sym_s = json_get_str(args, "symbol", "")
                 let sym_opt: Option<str> = if sym_s.trim().is_empty() { .None } else { .Some(move sym_s) }
                 let max_t = json_get_u64(args, "max_tokens", 1_200)
                 let rep = srv.code_cache.get_editing_context(jail, eng, p, sym_opt, max_t)
-                bloodycontext.tools.ToolOutput.ok_json(
+                kakera.tools.ToolOutput.ok_json(
                     "get_editing_context",
                     "path=${rep.target_path} ca=${rep.ca} callers=${rep.immediate_callers.len()} concepts=${rep.concepts.len()} dox=${rep.active_dox_rules.len()}",
                     std.json.encode(rep), rep.used_tokens
@@ -993,10 +993,10 @@ priv fn dispatch_mcp_tool(
             }
         }
         "verify_change_contract" => {
-            let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
+            let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, srv.config.read_only)
             let p = json_get_str(args, "path", "")
             if p.trim().is_empty() {
-                bloodycontext.tools.ToolOutput.err("verify_change_contract", "missing required parameter: path")
+                kakera.tools.ToolOutput.err("verify_change_contract", "missing required parameter: path")
             } else {
                 let sym_s = json_get_str(args, "symbol", "")
                 let sym_opt: Option<str> = if sym_s.trim().is_empty() { .None } else { .Some(move sym_s) }
@@ -1004,7 +1004,7 @@ priv fn dispatch_mcp_tool(
                 let ud_opt: Option<str> = if ud_s.trim().is_empty() { .None } else { .Some(move ud_s) }
                 let acks = json_get_str_list(args, "ack_callers")
                 let rep = srv.code_cache.verify_change_contract(jail, mut eng, p, sym_opt, ud_opt, acks)
-                bloodycontext.tools.ToolOutput.ok_json(
+                kakera.tools.ToolOutput.ok_json(
                     "verify_change_contract",
                     "verdict=${rep.verdict} risk=${rep.risk_score} missing_acks=${rep.missing_acks.len()} broken=${rep.broken_contracts.len()}",
                     std.json.encode(rep), 1
@@ -1022,7 +1022,7 @@ priv fn dispatch_mcp_tool(
         "record_observation" => {
             let txt = json_get_str(args, "text", "")
             if txt.trim().is_empty() {
-                bloodycontext.tools.ToolOutput.err("record_observation", "missing required parameter: text")
+                kakera.tools.ToolOutput.err("record_observation", "missing required parameter: text")
             } else {
                 eng.execute_tool(.RecordObservation {
                     priority: json_get_str(args, "priority", "P1")
@@ -1047,16 +1047,16 @@ priv fn dispatch_mcp_tool(
             let raw_log = json_get_str(args, "git_log", "")
             if !raw_log.trim().is_empty() {
                 let max_f = json_get_u64(args, "max_files_per_commit", 30)
-                eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(raw_log, max_f)
+                eng.gov.temporal = kakera.governance.TemporalCouplingGraph.parse_git_log(raw_log, max_f)
             } else if eng.gov.temporal.commits_parsed == 0 && !srv.cached_git_log.is_empty() {
-                eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(srv.cached_git_log, 30)
+                eng.gov.temporal = kakera.governance.TemporalCouplingGraph.parse_git_log(srv.cached_git_log, 30)
             }
             let p = json_get_str(args, "path", json_get_str(args, "target_path", ""))
             let p_opt: Option<str> = if p.trim().is_empty() { .None } else { .Some(p.clone()) }
             let min_p = json_get_f64(args, "min_prob", 0.40)
             let lim = json_get_u64(args, "limit", 10)
             let static_nbrs: Vec<str> = if !p.trim().is_empty() {
-                let jail = bloodycontext.store.WorkspaceJail.new(srv.config.workspace_root, true)
+                let jail = kakera.store.WorkspaceJail.new(srv.config.workspace_root, true)
                 srv.code_cache.static_neighbors_for(jail, p)
             } else { [] }
             let rep = eng.gov.temporal.analyze(p_opt, static_nbrs, min_p, lim)
@@ -1069,7 +1069,7 @@ priv fn dispatch_mcp_tool(
                     summary: "Git co-change analysis found ${rep.hidden_couplings.len()} hidden partner(s) for $p"
                 })
             }
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "analyze_temporal_coupling",
                 "commits=${rep.commits_parsed} files=${rep.files_tracked} hidden=${rep.hidden_couplings.len()} hotspots=${rep.churn_hotspots.len()}",
                 std.json.encode(rep), rep.co_change_partners.len() + rep.churn_hotspots.len()
@@ -1077,16 +1077,16 @@ priv fn dispatch_mcp_tool(
         }
         "load_okf_dir" => {
             let dir = json_get_str(args, "dir", ".")
-            let (_, rep) = bloodycontext.store.load_okf_bundle_safe(dir, 256, 262_144)
-            bloodycontext.tools.ToolOutput.ok_json("load_okf_dir", "validated ${rep.document_count} OKF docs", std.json.encode(rep), rep.document_count)
+            let (_, rep) = kakera.store.load_okf_bundle_safe(dir, 256, 262_144)
+            kakera.tools.ToolOutput.ok_json("load_okf_dir", "validated ${rep.document_count} OKF docs", std.json.encode(rep), rep.document_count)
         }
         "export_okf_dir" => {
             let dir = json_get_str(args, "dir", ".")
-            let docs: Vec<bloodycontext.governance.OkfDocument> = []
+            let docs: Vec<kakera.governance.OkfDocument> = []
             if args.get_view("entries") is .Some(ev) {
                 if ev is .List { items } {
                     for i in 0..items.len() {
-                        docs.push(bloodycontext.governance.parse_okf_file(bloodycontext.governance.OkfFileEntry {
+                        docs.push(kakera.governance.parse_okf_file(kakera.governance.OkfFileEntry {
                             rel_path: json_get_str(items[i], "rel_path", "doc_$i.md")
                             content: json_get_str(items[i], "content", "")
                         }))
@@ -1094,20 +1094,20 @@ priv fn dispatch_mcp_tool(
                 }
             }
             try {
-                let n = bloodycontext.store.export_okf_bundle_safe(dir, docs)?
-                bloodycontext.tools.ToolOutput.ok_json("export_okf_dir", "exported $n OKF files", "{\"written\":$n}", n)
+                let n = kakera.store.export_okf_bundle_safe(dir, docs)?
+                kakera.tools.ToolOutput.ok_json("export_okf_dir", "exported $n OKF files", "{\"written\":$n}", n)
             } catch {
-                std.sys.IoError { .. } => bloodycontext.tools.ToolOutput.err("export_okf_dir", "I/O error writing OKF bundle")
-                bloodycontext.ContextError.SecurityViolation { msg } => bloodycontext.tools.ToolOutput.err("export_okf_dir", msg)
-                e => bloodycontext.tools.ToolOutput.err("export_okf_dir", std.text.show(e))
+                std.sys.IoError { .. } => kakera.tools.ToolOutput.err("export_okf_dir", "I/O error writing OKF bundle")
+                kakera.ContextError.SecurityViolation { msg } => kakera.tools.ToolOutput.err("export_okf_dir", msg)
+                e => kakera.tools.ToolOutput.err("export_okf_dir", std.text.show(e))
             }
         }
         "load_dox_dir" => {
             let dir = json_get_str(args, "dir", ".")
-            let n = bloodycontext.store.load_dox_contracts_from_dir(dir, mut eng.gov.dox, 6)
-            bloodycontext.tools.ToolOutput.ok_json("load_dox_dir", "loaded $n DOX rules", "{\"rules_loaded\":$n}", n)
+            let n = kakera.store.load_dox_contracts_from_dir(dir, mut eng.gov.dox, 6)
+            kakera.tools.ToolOutput.ok_json("load_dox_dir", "loaded $n DOX rules", "{\"rules_loaded\":$n}", n)
         }
-        _ => bloodycontext.tools.ToolOutput.err(bare_tool, "unknown MCP tool: $bare_tool")
+        _ => kakera.tools.ToolOutput.err(bare_tool, "unknown MCP tool: $bare_tool")
     }
 
     let _ = srv.pool.put(ns, move eng)
@@ -1526,21 +1526,21 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_array_prop(mut wp, "filter_paths", "string", "Optional file paths to filter affected execution flows")
                 write_schema_prop(mut wp, "max_flows", "integer", "Hard flow ceiling (default: 12)")
                 write_schema_prop(mut wp, "max_depth", "integer", "Maximum BFS hop depth (default: 4)")
-                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (kkr1)")
             }
             "detect_code_hotspots" => {
                 write_schema_prop(mut wp, "min_lines", "integer", "Minimum line span for large-symbol hotspots (default: 80)")
                 write_schema_prop(mut wp, "max_results", "integer", "Maximum hotspots/dead symbols to return (default: 20)")
-                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (kkr1)")
             }
             "analyze_contracts" => {
-                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (kkr1)")
             }
             "get_editing_context" => {
                 write_schema_prop(mut wp, "path", "string", "Relative workspace path to prepare for editing")
                 write_schema_prop(mut wp, "symbol", "string", "Optional target symbol name to slice verbatim")
                 write_schema_prop(mut wp, "max_tokens", "integer", "Strict token budget (default: 1200)")
-                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (kkr1)")
                 reqs.push("path")
             }
             "verify_change_contract" => {
@@ -1548,7 +1548,7 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_prop(mut wp, "symbol", "string", "Optional target symbol name")
                 write_schema_prop(mut wp, "unified_diff", "string", "Optional proposed unified diff to inspect for broken contracts")
                 write_schema_array_prop(mut wp, "ack_callers", "string", "Callers explicitly acknowledged by the agent")
-                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (kkr1)")
                 reqs.push("path")
             }
             "query_change_contracts" => {
@@ -1568,14 +1568,14 @@ priv fn write_tool_input_schema(mut ws: std.json.Writer, suffix: str) {
                 write_schema_prop(mut wp, "priority", "string", "Optional priority filter (P0, P1, P2)")
                 write_schema_prop(mut wp, "reflect_now", "boolean", "Run deterministic Reflector compaction before returning")
                 write_schema_prop(mut wp, "limit", "integer", "Maximum hits to return (default: 8)")
-                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (kkr1)")
             }
             "analyze_temporal_coupling" => {
                 write_schema_prop(mut wp, "path", "string", "Optional target file path to find co-change partners and hidden couplings")
                 write_schema_prop(mut wp, "min_prob", "number", "Minimum conditional co-change probability P(B|A) (default: 0.40)")
                 write_schema_prop(mut wp, "limit", "integer", "Maximum partners/hotspots to return (default: 10)")
-                write_schema_prop(mut wp, "git_log", "string", "Optional raw git log text override (__BC_COMMIT__:hash:ts:subj)")
-                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (bcx1)")
+                write_schema_prop(mut wp, "git_log", "string", "Optional raw git log text override (__KK_COMMIT__:hash:ts:subj)")
+                write_schema_prop(mut wp, "format", "string", "Response wire format: json (default) or compact (kkr1)")
             }
             "load_okf_dir" | "load_dox_dir" => {
                 write_schema_prop(mut wp, "dir", "string", "Workspace directory path to scan safely (no symlinks)")
@@ -1607,7 +1607,7 @@ priv fn write_jsonrpc_id(mut w: std.json.Writer, id_val: Option<std.json.Value>)
 pub fn McpServer.handle_json_line(
     mut srv: McpServer,
     line: str,
-) -> Option<str> needs { std.sys.Fs, bloodycontext.adapters.PatternMatcher } {
+) -> Option<str> needs { std.sys.Fs, kakera.adapters.PatternMatcher } {
     let trimmed = line.trim()
     if trimmed.is_empty() { return .None }
     srv.requests_handled += 1
@@ -1638,8 +1638,8 @@ pub fn McpServer.handle_json_line(
                     }
                     wr.key("serverInfo")
                     wr.object { mut ws =>
-                        ws.key("name"); ws.str("bloodycontext")
-                        ws.key("version"); ws.str("0.1.6")
+                        ws.key("name"); ws.str("kakera")
+                        ws.key("version"); ws.str("0.2.0")
                     }
                 }
             }
@@ -1691,8 +1691,8 @@ pub fn McpServer.handle_json_line(
             }
             let req_fmt = std.text.ascii_lower_str(json_get_str(args, "format", srv.config.wire_format))
             let out = dispatch_mcp_tool(mut srv, bare, args)
-            let wire_text = if out.ok && (req_fmt == "compact" || req_fmt == "bcx1") {
-                bloodycontext.transform.encode_bcx1_compact(out.payload_json)
+            let wire_text = if out.ok && (req_fmt == "compact" || req_fmt == "kkr1" || req_fmt == "bcx1") {
+                kakera.transform.encode_kkr1_compact(out.payload_json)
             } else {
                 out.payload_json
             }
@@ -1730,7 +1730,7 @@ pub fn McpServer.handle_json_line(
 /// Runs the blocking newline-framed JSON-RPC 2.0 MCP stdio loop until EOF.
 pub fn McpServer.serve_stdio(
     mut srv: McpServer,
-) needs { std.sys.Stdio, std.sys.Fs, bloodycontext.adapters.PatternMatcher } fails { std.sys.IoError } {
+) needs { std.sys.Stdio, std.sys.Fs, kakera.adapters.PatternMatcher } fails { std.sys.IoError } {
     let buf = std.bytes.Bytes.with_capacity(8_192)
     let pending = ""
     loop {
@@ -1757,8 +1757,8 @@ pub fn McpServer.serve_stdio(
     }
 }
 
-test "mcp: 87 tools, progressive profiles, bcx1 wire, observational memory, temporal coupling, flows/contracts & Vault" {
-    provide { std.sys.MemFs, bloodycontext.adapters.PatternMatcher.Literal } {
+test "mcp: 87 tools, progressive profiles, kkr1 wire, observational memory, temporal coupling, flows/contracts & Vault" {
+    provide { std.sys.MemFs, kakera.adapters.PatternMatcher.Literal } {
         std.sys.Fs.make_dir_all("/mcp_repo/src")?
         std.sys.Fs.make_dir_all("/mcp_repo/tests")?
         std.sys.write_text("/mcp_repo/src/auth.rs", "pub fn VerifyTokenV13(x: u64) -> bool {\n    x > 0\n}\n")?
@@ -1767,73 +1767,73 @@ test "mcp: 87 tools, progressive profiles, bcx1 wire, observational memory, temp
         let cfg = McpConfig { workspace_root: "/mcp_repo", ..McpConfig.default() }
         let srv = McpServer.new(cfg)
         let init_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
-        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("bloodycontext") && s.contains("0.1.6")
+        assert init_r is .Some(s) && s.contains("2024-11-05") && s.contains("kakera") && s.contains("0.2.0")
 
         let list_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
-        let full_len: u64 = match list_r { .Some(s) => { assert s.contains("bloodycontext_record_observation") && s.contains("bloodycontext_query_observations") && s.contains("bloodycontext_analyze_temporal_coupling") && s.contains("bloodycontext_get_editing_context") && s.contains("bloodycontext_verify_change_contract") && mcp_tool_specs().len() == 87; s.len() }, .None => 0 }
+        let full_len: u64 = match list_r { .Some(s) => { assert s.contains("kakera_record_observation") && s.contains("kakera_query_observations") && s.contains("kakera_analyze_temporal_coupling") && s.contains("kakera_get_editing_context") && s.contains("kakera_verify_change_contract") && mcp_tool_specs().len() == 87; s.len() }, .None => 0 }
 
         // Progressive minimal profile cuts Turn-1 schema payload by >85% while keeping all 87 tools callable!
         let min_srv = McpServer.new(McpConfig { workspace_root: "/mcp_repo", tool_profile: "minimal", ..McpConfig.default() })
         let min_list = min_srv.handle_json_line(r#"{"jsonrpc":"2.0","id":20,"method":"tools/list"}"#)
-        assert min_list is .Some(ms) && ms.contains("bloodycontext_explore_code") && !ms.contains("bloodycontext_export_okf_dir") && ms.len() * 4 < full_len
+        assert min_list is .Some(ms) && ms.contains("kakera_explore_code") && !ms.contains("kakera_export_okf_dir") && ms.len() * 4 < full_len
 
         // Live v17 ObservationalMemoryLog + Git Temporal Coupling tools!
-        let ro_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"bloodycontext_record_observation","arguments":{"priority":"P0","category":"invariant","scope":"src/auth.rs","text":"OBS_MCP_V17: keep Ed25519 constant-time","seal_now":true}}}"#)
+        let ro_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"kakera_record_observation","arguments":{"priority":"P0","category":"invariant","scope":"src/auth.rs","text":"OBS_MCP_V17: keep Ed25519 constant-time","seal_now":true}}}"#)
         assert ro_r is .Some(ros) && !ros.contains("\"isError\":true") && ros.contains("OBS_MCP_V17")
-        let qo_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"bloodycontext_query_observations","arguments":{"query":"Ed25519","priority":"P0","format":"compact"}}}"#)
-        assert qo_r is .Some(qos) && !qos.contains("\"isError\":true") && qos.contains("@bcx1") && qos.contains("OBS_MCP_V17")
-        let tc_log = "__BC_COMMIT__:c1:1700000100:fix(auth): update token\\nsrc/auth.rs\\ndeploy/gw.yaml\\n__BC_COMMIT__:c2:1700000200:fix(auth): rotate key\\nsrc/auth.rs\\ndeploy/gw.yaml\\n"
-        let atc_r = srv.handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":48,\"method\":\"tools/call\",\"params\":{\"name\":\"bloodycontext_analyze_temporal_coupling\",\"arguments\":{\"path\":\"src/auth.rs\",\"git_log\":\"$tc_log\"}}}")
+        let qo_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"kakera_query_observations","arguments":{"query":"Ed25519","priority":"P0","format":"compact"}}}"#)
+        assert qo_r is .Some(qos) && !qos.contains("\"isError\":true") && qos.contains("@kkr1") && qos.contains("OBS_MCP_V17")
+        let tc_log = "__KK_COMMIT__:c1:1700000100:fix(auth): update token\\nsrc/auth.rs\\ndeploy/gw.yaml\\n__KK_COMMIT__:c2:1700000200:fix(auth): rotate key\\nsrc/auth.rs\\ndeploy/gw.yaml\\n"
+        let atc_r = srv.handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":48,\"method\":\"tools/call\",\"params\":{\"name\":\"kakera_analyze_temporal_coupling\",\"arguments\":{\"path\":\"src/auth.rs\",\"git_log\":\"$tc_log\"}}}")
         assert atc_r is .Some(atcs) && !atcs.contains("\"isError\":true") && atcs.contains("deploy/gw.yaml") && atcs.contains("hidden_couplings")
 
-        // Live v16 tools + bcx1 compact wire format!
-        let ec_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"bloodycontext_get_editing_context","arguments":{"path":"src/auth.rs","symbol":"VerifyTokenV13","format":"compact"}}}"#)
-        assert ec_r is .Some(ecs) && !ecs.contains("\"isError\":true") && ecs.contains("@bcx1") && ecs.contains("VerifyTokenV13")
-        let vc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"bloodycontext_verify_change_contract","arguments":{"path":"src/auth.rs","symbol":"VerifyTokenV13"}}}"#)
+        // Live v16 tools + kkr1 compact wire format!
+        let ec_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"kakera_get_editing_context","arguments":{"path":"src/auth.rs","symbol":"VerifyTokenV13","format":"compact"}}}"#)
+        assert ec_r is .Some(ecs) && !ecs.contains("\"isError\":true") && ecs.contains("@kkr1") && ecs.contains("VerifyTokenV13")
+        let vc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"kakera_verify_change_contract","arguments":{"path":"src/auth.rs","symbol":"VerifyTokenV13"}}}"#)
         assert vc_r is .Some(vcs) && !vcs.contains("\"isError\":true") && vcs.contains("verdict")
-        let fl_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"bloodycontext_trace_execution_flows","arguments":{"max_flows":5}}}"#)
+        let fl_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"kakera_trace_execution_flows","arguments":{"max_flows":5}}}"#)
         assert fl_r is .Some(fls) && !fls.contains("\"isError\":true") && fls.contains("entry_points_found")
-        let hs_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"bloodycontext_detect_code_hotspots","arguments":{"min_lines":2}}}"#)
+        let hs_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"kakera_detect_code_hotspots","arguments":{"min_lines":2}}}"#)
         assert hs_r is .Some(hss) && !hss.contains("\"isError\":true") && hss.contains("large_symbols")
-        let ac_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"bloodycontext_analyze_contracts","arguments":{}}}"#)
+        let ac_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"kakera_analyze_contracts","arguments":{}}}"#)
         assert ac_r is .Some(acs) && !acs.contains("\"isError\":true") && acs.contains("matched_count")
-        let qcc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"bloodycontext_query_change_contracts","arguments":{}}}"#)
+        let qcc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"kakera_query_change_contracts","arguments":{}}}"#)
         assert qcc_r is .Some(qccs) && !qccs.contains("\"isError\":true") && qccs.contains("src/auth.rs")
 
         // Live explore_code, diff_impact, guided_tour, audit_graph_health, analyze_architecture & trace_call_chain!
-        let ex_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"bloodycontext_explore_code","arguments":{"query":"VerifyTokenV13","max_tokens":800}}}"#)
+        let ex_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"kakera_explore_code","arguments":{"query":"VerifyTokenV13","max_tokens":800}}}"#)
         assert ex_r is .Some(exs) && !exs.contains("\"isError\":true") && exs.contains("VerifyTokenV13")
-        let di_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"bloodycontext_diff_impact","arguments":{"unified_diff":"--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1,3 +1,3 @@\n pub fn VerifyTokenV13(x: u64) -> bool {\n-    x > 0\n+    x > 1\n }\n"}}}"#)
+        let di_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"kakera_diff_impact","arguments":{"unified_diff":"--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1,3 +1,3 @@\n pub fn VerifyTokenV13(x: u64) -> bool {\n-    x > 0\n+    x > 1\n }\n"}}}"#)
         assert di_r is .Some(dis) && !dis.contains("\"isError\":true") && dis.contains("auth_test.rs")
-        let tr_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"bloodycontext_guided_tour","arguments":{"max_steps":6,"max_tokens":600}}}"#)
+        let tr_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"kakera_guided_tour","arguments":{"max_steps":6,"max_tokens":600}}}"#)
         assert tr_r is .Some(trs) && !trs.contains("\"isError\":true") && trs.contains("flowchart LR")
-        let au_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"bloodycontext_audit_graph_health","arguments":{}}}"#)
+        let au_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"kakera_audit_graph_health","arguments":{}}}"#)
         assert au_r is .Some(aus) && !aus.contains("\"isError\":true") && aus.contains("context_graph") && aus.contains("code_graph")
-        let arch_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"bloodycontext_analyze_architecture","arguments":{}}}"#)
+        let arch_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"kakera_analyze_architecture","arguments":{}}}"#)
         assert arch_r is .Some(ars) && !ars.contains("\"isError\":true") && ars.contains("circular_deps") && ars.contains("coupling_metrics")
-        let tc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"bloodycontext_trace_call_chain","arguments":{"from":"tests/auth_test.rs","to":"VerifyTokenV13"}}}"#)
+        let tc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"kakera_trace_call_chain","arguments":{"from":"tests/auth_test.rs","to":"VerifyTokenV13"}}}"#)
         assert tc_r is .Some(tcs) && !tcs.contains("\"isError\":true") && tcs.contains("paths_found")
 
         // Ingest real turn into namespace "alpha" + ConceptGraph upsert/understand + Claims + Hyperedges + Obsidian/HTML Vault!
-        let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation in src/auth.rs with REDIS_TTL_30S and clock skew guard","pin":true}}}"#)
+        let ing_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kakera_ingest_turn","arguments":{"namespace":"alpha","role":"user","text":"Fix Ed25519 signature validation in src/auth.rs with REDIS_TTL_30S and clock skew guard","pin":true}}}"#)
         assert ing_r is .Some(s) && !s.contains("\"isError\":true") && !s.contains("\"token_count\":1,")
-        let up_c = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"bloodycontext_upsert_concept","arguments":{"namespace":"alpha","concept_id":"auth_v15","kind":"module","summary":"Stateless Ed25519 auth","why":"Zero-DB edge verification","file_refs":["src/auth.rs"]}}}"#)
+        let up_c = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"kakera_upsert_concept","arguments":{"namespace":"alpha","concept_id":"auth_v15","kind":"module","summary":"Stateless Ed25519 auth","why":"Zero-DB edge verification","file_refs":["src/auth.rs"]}}}"#)
         assert up_c is .Some(ucs) && !ucs.contains("\"isError\":true") && ucs.contains("auth_v15")
-        let und_c = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"bloodycontext_understand_concepts","arguments":{"namespace":"alpha","query":"Why does src/auth.rs use Ed25519?"}}}"#)
+        let und_c = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"kakera_understand_concepts","arguments":{"namespace":"alpha","query":"Why does src/auth.rs use Ed25519?"}}}"#)
         assert und_c is .Some(unds) && !unds.contains("\"isError\":true") && unds.contains("Zero-DB edge verification")
-        let lc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"bloodycontext_list_conflicts","arguments":{"namespace":"alpha"}}}"#)
+        let lc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"kakera_list_conflicts","arguments":{"namespace":"alpha"}}}"#)
         assert lc_r is .Some(lcs) && !lcs.contains("\"isError\":true")
-        let cl_ing = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"bloodycontext_ingest_turn","arguments":{"namespace":"alpha","role":"tool","tool_name":"run_test","text":"PASSED auth_v13_suite","test_pass_target":"auth_v13_suite"}}}"#)
+        let cl_ing = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"kakera_ingest_turn","arguments":{"namespace":"alpha","role":"tool","tool_name":"run_test","text":"PASSED auth_v13_suite","test_pass_target":"auth_v13_suite"}}}"#)
         assert cl_ing is .Some(cs) && !cs.contains("\"isError\":true")
-        let qc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"bloodycontext_query_claims","arguments":{"namespace":"alpha","subject":"auth_v13_suite"}}}"#)
+        let qc_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"kakera_query_claims","arguments":{"namespace":"alpha","subject":"auth_v13_suite"}}}"#)
         assert qc_r is .Some(qcs) && qcs.contains("Confirmed") && qcs.contains("auth_v13_suite")
-        let qh_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"bloodycontext_query_hyperedges","arguments":{"namespace":"alpha","query":"src/auth.rs REDIS_TTL_30S clock skew","min_arity":2}}}"#)
+        let qh_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"kakera_query_hyperedges","arguments":{"namespace":"alpha","query":"src/auth.rs REDIS_TTL_30S clock skew","min_arity":2}}}"#)
         assert qh_r is .Some(qhs) && !qhs.contains("\"isError\":true") && qhs.contains("REDIS_TTL_30S")
-        let ev_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"bloodycontext_export_vault","arguments":{"namespace":"alpha","out_dir":"/mcp_vault"}}}"#)
+        let ev_r = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"kakera_export_vault","arguments":{"namespace":"alpha","out_dir":"/mcp_vault"}}}"#)
         assert ev_r is .Some(evs) && !evs.contains("\"isError\":true") && evs.contains("hyperedges.md") && evs.contains("graph.html") && evs.contains("concepts.md")
 
-        let st_a = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"alpha"}}}"#)
-        let st_b = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"bloodycontext_get_stats","arguments":{"namespace":"beta"}}}"#)
+        let st_a = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kakera_get_stats","arguments":{"namespace":"alpha"}}}"#)
+        let st_b = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kakera_get_stats","arguments":{"namespace":"beta"}}}"#)
         assert st_a is .Some(sa) && sa.contains("total_nodes\\\":2")
         assert st_b is .Some(sb) && sb.contains("total_nodes\\\":0")
     }

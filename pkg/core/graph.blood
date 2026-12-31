@@ -1,4 +1,4 @@
-namespace bloodycontext.graph
+namespace kakera.graph
 
 // Graph Intelligence, RepoMap & Sublinear Closed-Block WardTree:
 //   - `ContextGraph`: zero-clone ACL Local Push PPR, iterative Tarjan articulation points,
@@ -24,7 +24,7 @@ pub struct GraphEdge {
 pub struct TypedEdge {
     pub from: u64
     pub to: u64
-    pub kind: bloodycontext.GraphEdgeKind
+    pub kind: kakera.GraphEdgeKind
     pub weight: f64
     pub created_turn: u64
     pub invalidated_turn: Option<u64>
@@ -34,8 +34,8 @@ pub struct TypedEdge {
 @derive(Show, std.Json)
 pub struct GraphNodeMeta {
     pub node_id: u64
-    pub category: bloodycontext.ContextCategory
-    pub badges: Vec<bloodycontext.ContextBadge>
+    pub category: kakera.ContextCategory
+    pub badges: Vec<kakera.ContextBadge>
     pub label: str
     pub turn_index: u64
     pub epoch: u64
@@ -127,7 +127,7 @@ pub fn QueryIntent.tag(q: QueryIntent) -> str {
 @derive(Show, std.Json)
 pub struct RelationalPath {
     pub nodes: Vec<u64>
-    pub edge_kinds: Vec<bloodycontext.GraphEdgeKind>
+    pub edge_kinds: Vec<kakera.GraphEdgeKind>
     pub flow_score: f64
 }
 
@@ -302,8 +302,8 @@ pub struct FactResolutionOutcome {
 pub fn ContextGraph.register_typed_node(
     mut g: ContextGraph,
     node_id: u64,
-    category: bloodycontext.ContextCategory,
-    badges: Vec<bloodycontext.ContextBadge>,
+    category: kakera.ContextCategory,
+    badges: Vec<kakera.ContextBadge>,
     label: str,
     turn_index: u64,
     epoch: u64,
@@ -327,7 +327,7 @@ pub fn ContextGraph.register_typed_node(
 }
 
 /// Dynamically adds a semantic badge to a graph node (A-MEM memory evolution).
-pub fn ContextGraph.add_badge(mut g: ContextGraph, node_id: u64, badge: bloodycontext.ContextBadge) {
+pub fn ContextGraph.add_badge(mut g: ContextGraph, node_id: u64, badge: kakera.ContextBadge) {
     if badge == .Superseded {
         let _ = g.superseded_nodes_cache.insert(node_id)
     }
@@ -344,12 +344,12 @@ pub fn ContextGraph.add_badge(mut g: ContextGraph, node_id: u64, badge: bloodyco
 }
 
 /// Dynamically removes a badge from a graph node (e.g., `ActiveSkill -> UnloadedSkill`, `ActiveError -> Resolved`).
-pub fn ContextGraph.remove_badge(mut g: ContextGraph, node_id: u64, badge: bloodycontext.ContextBadge) {
+pub fn ContextGraph.remove_badge(mut g: ContextGraph, node_id: u64, badge: kakera.ContextBadge) {
     if badge == .Superseded {
         let _ = g.superseded_nodes_cache.remove(node_id)
     }
     if g.node_meta.get_cloned(node_id) is .Some(meta) {
-        let kept: Vec<bloodycontext.ContextBadge> = []
+        let kept: Vec<kakera.ContextBadge> = []
         for b in meta.badges {
             if b != badge { kept.push(b) }
         }
@@ -391,7 +391,7 @@ pub fn ContextGraph.add_typed_edge(
     mut g: ContextGraph,
     from: u64,
     to: u64,
-    kind: bloodycontext.GraphEdgeKind,
+    kind: kakera.GraphEdgeKind,
     weight: f64,
     turn: u64,
 ) {
@@ -449,7 +449,7 @@ pub fn ContextGraph.invalidate_edges_for_node(mut g: ContextGraph, node_id: u64,
 }
 
 /// Queries all graph nodes carrying a given semantic badge (e.g., `Turn1Anchor`, `ActiveSkill`, `UnloadedSkill`).
-pub fn ContextGraph.query_by_badge(g: ContextGraph, badge: bloodycontext.ContextBadge, limit: u64) -> Vec<GraphNodeMeta> {
+pub fn ContextGraph.query_by_badge(g: ContextGraph, badge: kakera.ContextBadge, limit: u64) -> Vec<GraphNodeMeta> {
     let out: Vec<GraphNodeMeta> = []
     for nid in g.node_meta.keys() {
         if out.len() >= limit { break }
@@ -464,7 +464,7 @@ pub fn ContextGraph.query_by_badge(g: ContextGraph, badge: bloodycontext.Context
 }
 
 /// Queries all graph nodes belonging to a given semantic category.
-pub fn ContextGraph.query_by_category(g: ContextGraph, category: bloodycontext.ContextCategory, limit: u64) -> Vec<GraphNodeMeta> {
+pub fn ContextGraph.query_by_category(g: ContextGraph, category: kakera.ContextCategory, limit: u64) -> Vec<GraphNodeMeta> {
     let out: Vec<GraphNodeMeta> = []
     for nid in g.node_meta.keys() {
         if out.len() >= limit { break }
@@ -803,7 +803,7 @@ pub fn classify_query_intent(query: str) -> QueryIntent {
 }
 
 /// MAGMA structural alignment `phi(edge_kind, query_intent) = w_{T_q}^T 1_r`.
-pub fn magma_edge_alignment(kind: bloodycontext.GraphEdgeKind, intent: QueryIntent) -> f64 {
+pub fn magma_edge_alignment(kind: kakera.GraphEdgeKind, intent: QueryIntent) -> f64 {
     match intent {
         .CausalDebug => match kind {
             .TriggeredError => 2.25
@@ -919,7 +919,7 @@ pub fn magma_edge_alignment(kind: bloodycontext.GraphEdgeKind, intent: QueryInte
 pub struct ViewNeighbor {
     pub to: u64
     pub weight: f64
-    pub kind: bloodycontext.GraphEdgeKind
+    pub kind: kakera.GraphEdgeKind
 }
 
 /// Zero-clone O(1)-indexed MAGMA intent-weighted view graph shared across PPR, PathRAG, and PCST!
@@ -958,7 +958,7 @@ priv fn vg_intern(mut vg: ViewGraph, u: u64) -> u64 {
     idx
 }
 
-priv fn vg_push_edge(mut vg: ViewGraph, u: u64, v: u64, w: f64, kind: bloodycontext.GraphEdgeKind) {
+priv fn vg_push_edge(mut vg: ViewGraph, u: u64, v: u64, w: f64, kind: kakera.GraphEdgeKind) {
     if u == v || w <= 1e-9 { return }
     let ui = vg_intern(mut vg, u)
     let _ = vg_intern(mut vg, v)
@@ -1199,7 +1199,7 @@ pub fn ContextGraph.pathrag_flow_with_view(
     let cur_arr: Vec<f64> = Vec.filled(nv, 0.0)
     let cur_active: Vec<u64> = []
     let is_seed: Vec<bool> = Vec.filled(nv, false)
-    let best_par: Map<u64, (u64, bloodycontext.GraphEdgeKind, f64)> = Map.new()
+    let best_par: Map<u64, (u64, kakera.GraphEdgeKind, f64)> = Map.new()
 
     for sk in seed_weights.keys() {
         let sw = seed_weights.get_cloned(sk) ?? 0.0
@@ -1273,7 +1273,7 @@ pub fn ContextGraph.pathrag_flow_with_view(
     let paths: Vec<RelationalPath> = []
     for target in best_par.keys_view() {
         let rev_nodes: Vec<u64> = [target]
-        let rev_kinds: Vec<bloodycontext.GraphEdgeKind> = []
+        let rev_kinds: Vec<kakera.GraphEdgeKind> = []
         let cur = target
         let path_seen: Set<u64> = Set.new()
         let _ = path_seen.insert(cur)
@@ -1290,7 +1290,7 @@ pub fn ContextGraph.pathrag_flow_with_view(
             let fwd_nodes: Vec<u64> = []
             let ni = rev_nodes.len()
             while ni > 0 { ni -= 1; fwd_nodes.push(rev_nodes[ni]) }
-            let fwd_kinds: Vec<bloodycontext.GraphEdgeKind> = []
+            let fwd_kinds: Vec<kakera.GraphEdgeKind> = []
             let ki = rev_kinds.len()
             while ki > 0 { ki -= 1; fwd_kinds.push(rev_kinds[ki]) }
             let sc = scores.get_cloned(target) ?? 0.0
@@ -1301,7 +1301,7 @@ pub fn ContextGraph.pathrag_flow_with_view(
             })
         }
     }
-    paths.sort_by { a, b => bloodycontext.cmp_f64_desc(a.flow_score, b.flow_score) }
+    paths.sort_by { a, b => kakera.cmp_f64_desc(a.flow_score, b.flow_score) }
     if paths.len() > 8 { paths = paths.slice(0, 8) }
     (move scores, move paths)
 }
@@ -1337,7 +1337,7 @@ pub fn ContextGraph.extract_pcst_with_view(
         }
     }
     ranked.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { a.0.cmp(b.0) }
     }
     let term_lim = std.num.min(std.num.clamp(max_terminals, 2, 8), ranked.len())
@@ -1455,7 +1455,7 @@ pub fn ContextGraph.extract_pcst_with_view(
         }
     }
 
-    cand_paths.sort_by { a, b => bloodycontext.cmp_f64_desc(a.2, b.2) }
+    cand_paths.sort_by { a, b => kakera.cmp_f64_desc(a.2, b.2) }
     for cp in cand_paths {
         let ra = cp.0
         while uf_parent[ra] != ra { ra = uf_parent[ra] }
@@ -1844,7 +1844,7 @@ priv fn summarize_tree_community(
             }
             if !m.label.is_empty() {
                 if lbl_parts.len() < 3 { lbl_parts.push(m.label.clone()) }
-                for tok in bloodycontext.info.tokenize_info_terms(m.label) {
+                for tok in kakera.info.tokenize_info_terms(m.label) {
                     if tok.len() >= 4 {
                         let c = canonicalize_entity_token(tok)
                         if ent_seen.insert(c.clone()) && ents.len() < 12 {
@@ -1991,8 +1991,8 @@ pub fn ContextGraph.dynamic_select_communities(
     let id_to_idx: Map<u64, u64> = Map.new()
     for i in 0..tree.len() { id_to_idx.insert(tree[i].comm_id, i) }
 
-    let q_toks = bloodycontext.info.tokenize_info_terms(query)
-    let q_concepts = bloodycontext.info.expand_se_concept_terms(q_toks)
+    let q_toks = kakera.info.tokenize_info_terms(query)
+    let q_concepts = kakera.info.expand_se_concept_terms(q_toks)
     let q_phrases = extract_noun_phrases(query)
     let intent = classify_query_intent(query)
     let max_l = std.num.min(max_level, 2)
@@ -2036,7 +2036,7 @@ pub fn ContextGraph.dynamic_select_communities(
         }
     }
     selected.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { a.0.cmp(b.0) }
     }
     let lim = std.num.min(std.num.max(max_communities, 1), selected.len())
@@ -2069,7 +2069,7 @@ pub fn ContextGraph.drift_search(
     let direct_match_seeds: Vec<u64> = []
     let seed_seen: Set<u64> = Set.new()
     let tests_used: u64 = 0
-    let q_toks = bloodycontext.info.tokenize_info_terms(query)
+    let q_toks = kakera.info.tokenize_info_terms(query)
     let q_phrases = extract_noun_phrases(query)
 
     for c in sel_comms {
@@ -2121,7 +2121,7 @@ pub fn ContextGraph.drift_search(
     let augmented_terms: Vec<str> = []
     for qt in q_toks { augmented_terms.push(qt.clone()) }
     for fu in followups {
-        for ft in bloodycontext.info.tokenize_info_terms(fu) {
+        for ft in kakera.info.tokenize_info_terms(fu) {
             if ft.len() >= 3 && augmented_terms.len() < 28 { augmented_terms.push(ft.clone()) }
         }
     }
@@ -2222,7 +2222,7 @@ pub fn ContextGraph.drift_search(
         ranked.push(DriftRankedNode { node_id: nid, score: candidate_scores.get_cloned(nid) ?? 0.0 })
     }
     ranked.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.score, b.score)
+        let c = kakera.cmp_f64_desc(a.score, b.score)
         if c != .Equal { c } else { a.node_id.cmp(b.node_id) }
     }
     if ranked.len() > 16 { ranked = ranked.slice(0, 16) }
@@ -2444,11 +2444,11 @@ pub fn ContextGraph.query_nary_hyperedges(
     // Extract canonical query entity keys: info terms + code identifiers + file paths + stems + noun phrases
     let q_ents: Vec<str> = []
     let q_ent_set: Set<str> = Set.new()
-    for t in bloodycontext.info.tokenize_info_terms(query) {
+    for t in kakera.info.tokenize_info_terms(query) {
         let ek = normalize_hyperedge_entity(t)
         if ek.len() >= 2 && q_ent_set.insert(ek.clone()) { q_ents.push(move ek) }
     }
-    for sym in bloodycontext.transform.extract_code_identifiers(query) {
+    for sym in kakera.transform.extract_code_identifiers(query) {
         let ek = normalize_hyperedge_entity(sym)
         if ek.len() >= 2 && q_ent_set.insert(ek.clone()) { q_ents.push(move ek) }
         if sym.contains("_") {
@@ -2458,7 +2458,7 @@ pub fn ContextGraph.query_nary_hyperedges(
             }
         }
     }
-    for fp in bloodycontext.transform.extract_file_paths(query) {
+    for fp in kakera.transform.extract_file_paths(query) {
         let fl = normalize_hyperedge_entity(fp)
         if fl.len() >= 2 && q_ent_set.insert(fl.clone()) { q_ents.push(fl.clone()) }
         let parts = fl.split("/")
@@ -2501,7 +2501,7 @@ pub fn ContextGraph.query_nary_hyperedges(
         }
     }
 
-    let q_terms = bloodycontext.info.tokenize_info_terms(query)
+    let q_terms = kakera.info.tokenize_info_terms(query)
     let q_low = std.text.ascii_lower_str(query)
     let hits: Vec<HyperedgeHit> = []
     let ep_total: u64 = 0
@@ -2571,7 +2571,7 @@ pub fn ContextGraph.query_nary_hyperedges(
     }
 
     hits.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.score, b.score)
+        let c = kakera.cmp_f64_desc(a.score, b.score)
         if c != .Equal {
             c
         } else if a.matched_entities != b.matched_entities {
@@ -2596,7 +2596,7 @@ pub fn ContextGraph.query_nary_hyperedges(
         rel_nodes.push(DriftRankedNode { node_id: nid, score: node_sc.lookup(nid) ?? 0.0 })
     }
     rel_nodes.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.score, b.score)
+        let c = kakera.cmp_f64_desc(a.score, b.score)
         if c != .Equal { c } else { a.node_id.cmp(b.node_id) }
     }
 
@@ -3739,12 +3739,12 @@ pub fn RepoMap.new() -> RepoMap {
 }
 
 pub fn RepoMap.upsert_file(mut rm: RepoMap, path: str, content: str) {
-    let spans = bloodycontext.transform.extract_symbol_spans(content)
+    let spans = kakera.transform.extract_symbol_spans(content)
     let syms: Vec<str> = []
     for sp in spans {
         if !syms.contains(sp.name) { syms.push(sp.name.clone()) }
     }
-    let refs = bloodycontext.transform.extract_code_identifiers(content)
+    let refs = kakera.transform.extract_code_identifiers(content)
     rm.files.insert(path.clone(), RepoFileEntry {
         path: path.clone()
         symbols: move syms
@@ -3796,7 +3796,7 @@ pub fn RepoMap.render(rm: RepoMap, active_paths: [str], max_tokens: u64, bpt: f6
         ranked.push((i, sc))
     }
     ranked.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { paths[a.0].cmp(paths[b.0]) }
     }
 
@@ -3851,9 +3851,9 @@ pub struct WardLeaf {
     pub node_id: u64
     pub turn: u64
     pub branch_gen: u64
-    pub sig: bloodycontext.info.ZeroFnBitSignature
-    pub q4: Option<bloodycontext.info.QuantizedB4>
-    pub q2: Option<bloodycontext.info.QuantizedB2>
+    pub sig: kakera.info.ZeroFnBitSignature
+    pub q4: Option<kakera.info.QuantizedB4>
+    pub q2: Option<kakera.info.QuantizedB2>
     pub tier: BlockTier
     pub variance: f64
 }
@@ -3864,9 +3864,9 @@ pub struct WardBlock {
     pub leaf_ids: Vec<u64>
     pub min_turn: u64
     pub max_turn: u64
-    pub sig: bloodycontext.info.ZeroFnBitSignature
-    pub q4: Option<bloodycontext.info.QuantizedB4>
-    pub q2: Option<bloodycontext.info.QuantizedB2>
+    pub sig: kakera.info.ZeroFnBitSignature
+    pub q4: Option<kakera.info.QuantizedB4>
+    pub q2: Option<kakera.info.QuantizedB2>
     pub tier: BlockTier
     pub sphere_radius: f64
     pub r_ent: f64
@@ -3878,8 +3878,8 @@ pub struct WardBlock {
 pub struct WardParent {
     pub parent_id: u64
     pub child_block_ids: Vec<u64>
-    pub sig: bloodycontext.info.ZeroFnBitSignature
-    pub q4: bloodycontext.info.QuantizedB4
+    pub sig: kakera.info.ZeroFnBitSignature
+    pub q4: kakera.info.QuantizedB4
     pub sphere_radius: f64
     pub r_ent: f64
     pub r_sem: f64
@@ -3891,7 +3891,7 @@ pub struct WardParent {
 /// - Cold blocks (`ColdB2`) GENUINELY drop `q4` and retain `q2` (16B) + `sig`,
 /// - `ring_lo_turn` + `active_branch_gen` enforce BasinKV `d_ring_lo` stale-rollback exclusion!
 pub struct ClosedBlockWardTree {
-    pub interner: bloodycontext.info.FeatureInterner
+    pub interner: kakera.info.FeatureInterner
     pub leaves: std.OrderedMap<u64, WardLeaf>
     pub hot_tail_ids: Vec<u64>
     pub blocks: std.OrderedMap<u64, WardBlock>
@@ -3919,7 +3919,7 @@ pub fn ClosedBlockWardTree.new_with_mode(
     dual_sphere_mode: bool,
 ) -> ClosedBlockWardTree {
     ClosedBlockWardTree {
-        interner: bloodycontext.info.FeatureInterner.new()
+        interner: kakera.info.FeatureInterner.new()
         leaves: std.OrderedMap.new()
         hot_tail_ids: []
         blocks: std.OrderedMap.new()
@@ -3950,9 +3950,9 @@ priv fn is_entity_like_term(raw: str) -> bool {
 }
 
 priv fn text_to_dual_features(
-    mut fi: bloodycontext.info.FeatureInterner,
+    mut fi: kakera.info.FeatureInterner,
     text: str,
-) -> (Vec<(u32, f64)>, Vec<(u32, f64)>, bloodycontext.info.ZeroFnBitSignature) {
+) -> (Vec<(u32, f64)>, Vec<(u32, f64)>, kakera.info.ZeroFnBitSignature) {
     let ent_counts: Map<u32, u64> = Map.new()
     let sem_counts: Map<u32, u64> = Map.new()
     let ent_ids: Vec<u32> = []
@@ -3975,7 +3975,7 @@ priv fn text_to_dual_features(
         }
     }
     // Extract normalized semantic terms + SE concept stems into Semantic Subspace B (dims 32..64)
-    let toks = bloodycontext.info.tokenize_info_terms(text)
+    let toks = kakera.info.tokenize_info_terms(text)
     for t in toks {
         let id = fi.intern(t)
         let prev = sem_counts.lookup(id) ?? 0
@@ -3998,12 +3998,12 @@ priv fn text_to_dual_features(
         let tf = (sem_counts.lookup(id) ?? 1).to_f64()
         sem_feats.push((id, 1.0 + std.f64.ln(tf)))
     }
-    let sig = bloodycontext.info.ZeroFnBitSignature.from_feature_ids(all_ids)
+    let sig = kakera.info.ZeroFnBitSignature.from_feature_ids(all_ids)
     (move ent_feats, move sem_feats, sig)
 }
 
-priv fn text_to_features(mut fi: bloodycontext.info.FeatureInterner, text: str) -> (Vec<(u32, f64)>, bloodycontext.info.ZeroFnBitSignature) {
-    let toks = bloodycontext.info.tokenize_info_terms(text)
+priv fn text_to_features(mut fi: kakera.info.FeatureInterner, text: str) -> (Vec<(u32, f64)>, kakera.info.ZeroFnBitSignature) {
+    let toks = kakera.info.tokenize_info_terms(text)
     let counts: Map<u32, u64> = Map.new()
     let fids: Vec<u32> = []
     for t in toks {
@@ -4017,36 +4017,36 @@ priv fn text_to_features(mut fi: bloodycontext.info.FeatureInterner, text: str) 
         let tf = (counts.lookup(id) ?? 1).to_f64()
         feats.push((id, 1.0 + std.f64.ln(tf)))
     }
-    let sig = bloodycontext.info.ZeroFnBitSignature.from_feature_ids(fids)
+    let sig = kakera.info.ZeroFnBitSignature.from_feature_ids(fids)
     (move feats, sig)
 }
 
-priv fn score_leaf_q(q_rot: [f64; 64], q_sig: bloodycontext.info.ZeroFnBitSignature, leaf: WardLeaf) -> f64 {
+priv fn score_leaf_q(q_rot: [f64; 64], q_sig: kakera.info.ZeroFnBitSignature, leaf: WardLeaf) -> f64 {
     let vec_sim = match leaf.q4 {
-        .Some(q4) => bloodycontext.info.cosine_b4(q_rot, q4)
+        .Some(q4) => kakera.info.cosine_b4(q_rot, q4)
         .None => match leaf.q2 {
-            .Some(q2) => bloodycontext.info.cosine_b2(q_rot, q2)
+            .Some(q2) => kakera.info.cosine_b2(q_rot, q2)
             .None => 0.0
         }
     }
-    let bit_sim = bloodycontext.info.ZeroFnBitSignature.jaccard(q_sig, leaf.sig)
+    let bit_sim = kakera.info.ZeroFnBitSignature.jaccard(q_sig, leaf.sig)
     // N-LSA variance-aware dampening suppresses noisy wide nodes while preserving crisp matches.
     let var_att = 1.0 / (1.0 + 0.15 * leaf.variance)
     std.f64.clamp((0.68 * std.f64.max(vec_sim, 0.0) + 0.32 * bit_sim) * var_att, 0.0, 1.0)
 }
 
-priv fn score_block_q(q_rot: [f64; 64], q_sig: bloodycontext.info.ZeroFnBitSignature, blk: WardBlock, dual_sphere: bool) -> f64 {
+priv fn score_block_q(q_rot: [f64; 64], q_sig: kakera.info.ZeroFnBitSignature, blk: WardBlock, dual_sphere: bool) -> f64 {
     let vec_sim = match blk.q4 {
-        .Some(q4) => bloodycontext.info.cosine_b4(q_rot, q4)
+        .Some(q4) => kakera.info.cosine_b4(q_rot, q4)
         .None => match blk.q2 {
-            .Some(q2) => bloodycontext.info.cosine_b2(q_rot, q2)
+            .Some(q2) => kakera.info.cosine_b2(q_rot, q2)
             .None => 0.0
         }
     }
-    let bit_sim = bloodycontext.info.ZeroFnBitSignature.jaccard(q_sig, blk.sig)
+    let bit_sim = kakera.info.ZeroFnBitSignature.jaccard(q_sig, blk.sig)
     // BasinKV Dual-Subspace SphereIndex + Shrunk-Box Quest (`alpha=0.25`, `beta=0.22`) upper bound!
     let sphere_bonus = if dual_sphere && (blk.r_ent > 0.0 || blk.r_sem > 0.0) {
-        bloodycontext.info.dual_sphere_radius_bonus(q_rot, blk.r_ent, blk.r_sem, 0.22, 0.25)
+        kakera.info.dual_sphere_radius_bonus(q_rot, blk.r_ent, blk.r_sem, 0.22, 0.25)
     } else {
         std.f64.min(blk.sphere_radius * 0.25, 0.20)
     }
@@ -4063,7 +4063,7 @@ priv fn rebuild_parents(mut wt: ClosedBlockWardTree) {
     while i < bids.len() {
         let end = std.num.min(i + 4, bids.len())
         let cids: Vec<u64> = []
-        let sig = bloodycontext.info.ZeroFnBitSignature.empty()
+        let sig = kakera.info.ZeroFnBitSignature.empty()
         let child_vecs: Vec<[f64; 64]> = []
         let norm_sum: f64 = 0.0
         let max_re: f64 = 0.0
@@ -4073,18 +4073,18 @@ priv fn rebuild_parents(mut wt: ClosedBlockWardTree) {
             let bid = bids[j]
             cids.push(bid)
             if wt.blocks.get_view(bid) is .Some(b) {
-                sig = bloodycontext.info.ZeroFnBitSignature.union(sig, b.sig)
+                sig = kakera.info.ZeroFnBitSignature.union(sig, b.sig)
                 if b.sphere_radius > max_r { max_r = b.sphere_radius }
                 if b.r_ent > max_re { max_re = b.r_ent }
                 if b.r_sem > max_rs { max_rs = b.r_sem }
                 match b.q4 {
                     .Some(q4) => {
-                        child_vecs.push(bloodycontext.info.dequantize_b4(q4))
+                        child_vecs.push(kakera.info.dequantize_b4(q4))
                         norm_sum += q4.norm
                     }
                     .None => match b.q2 {
                         .Some(q2) => {
-                            child_vecs.push(bloodycontext.info.dequantize_b2(q2))
+                            child_vecs.push(kakera.info.dequantize_b2(q2))
                             norm_sum += q2.norm
                         }
                         .None => {}
@@ -4092,9 +4092,9 @@ priv fn rebuild_parents(mut wt: ClosedBlockWardTree) {
                 }
             }
         }
-        let (mu, pr_ent, pr_sem, _) = bloodycontext.info.compute_dual_sphere_bounds(child_vecs)
+        let (mu, pr_ent, pr_sem, _) = kakera.info.compute_dual_sphere_bounds(child_vecs)
         let avg_n = if child_vecs.is_empty() { 0.0 } else { norm_sum / child_vecs.len().to_f64() }
-        let pq4 = bloodycontext.info.encode_b4_rotated(mu, avg_n)
+        let pq4 = kakera.info.encode_b4_rotated(mu, avg_n)
         let pid = wt.next_parent_id
         wt.next_parent_id += 1
         wt.parents.push(WardParent {
@@ -4124,14 +4124,14 @@ priv fn compact_cold_blocks(mut wt: ClosedBlockWardTree) {
         let bid = warm_ids[i]
         if wt.blocks.get_cloned(bid) is .Some(b) {
             if b.q4 is .Some(q4) {
-                b.q2 = .Some(bloodycontext.info.demote_to_b2(q4))
+                b.q2 = .Some(kakera.info.demote_to_b2(q4))
                 b.q4 = .None // genuinely drop b4 bytes!
             }
             b.tier = .ColdB2
             for lid in b.leaf_ids {
                 if wt.leaves.get_cloned(lid) is .Some(leaf) {
                     if leaf.q4 is .Some(lq4) {
-                        leaf.q2 = .Some(bloodycontext.info.demote_to_b2(lq4))
+                        leaf.q2 = .Some(kakera.info.demote_to_b2(lq4))
                         leaf.q4 = .None
                     }
                     leaf.tier = .ColdB2
@@ -4157,7 +4157,7 @@ priv fn seal_oldest_hot_block(mut wt: ClosedBlockWardTree) {
     }
     wt.hot_tail_ids = move rem_ids
 
-    let union_sig = bloodycontext.info.ZeroFnBitSignature.empty()
+    let union_sig = kakera.info.ZeroFnBitSignature.empty()
     let min_t = std.u64.MAX
     let max_t: u64 = 0
     let leaf_vecs: Vec<[f64; 64]> = []
@@ -4166,15 +4166,15 @@ priv fn seal_oldest_hot_block(mut wt: ClosedBlockWardTree) {
 
     for lid in take_ids {
         if wt.leaves.get_cloned(lid) is .Some(leaf) {
-            union_sig = bloodycontext.info.ZeroFnBitSignature.union(union_sig, leaf.sig)
+            union_sig = kakera.info.ZeroFnBitSignature.union(union_sig, leaf.sig)
             if leaf.turn < min_t { min_t = leaf.turn }
             if leaf.turn > max_t { max_t = leaf.turn }
             if leaf.q4 is .Some(q4) {
-                leaf_vecs.push(bloodycontext.info.dequantize_b4(q4))
+                leaf_vecs.push(kakera.info.dequantize_b4(q4))
                 norms_sum += q4.norm
                 cnt += 1
             } else if leaf.q2 is .Some(q2) {
-                leaf_vecs.push(bloodycontext.info.dequantize_b2(q2))
+                leaf_vecs.push(kakera.info.dequantize_b2(q2))
                 norms_sum += q2.norm
                 cnt += 1
             }
@@ -4183,9 +4183,9 @@ priv fn seal_oldest_hot_block(mut wt: ClosedBlockWardTree) {
         }
     }
     let mean_n = if cnt > 0 { norms_sum / cnt.to_f64() } else { 0.0 }
-    let (mu, r_ent, r_sem, var_n) = bloodycontext.info.compute_dual_sphere_bounds(leaf_vecs)
-    let centroid_q4: Option<bloodycontext.info.QuantizedB4> = if cnt > 0 {
-        .Some(bloodycontext.info.encode_b4_rotated(mu, mean_n))
+    let (mu, r_ent, r_sem, var_n) = kakera.info.compute_dual_sphere_bounds(leaf_vecs)
+    let centroid_q4: Option<kakera.info.QuantizedB4> = if cnt > 0 {
+        .Some(kakera.info.encode_b4_rotated(mu, mean_n))
     } else {
         .None
     }
@@ -4238,13 +4238,13 @@ pub fn ClosedBlockWardTree.advance_ring_lo(mut wt: ClosedBlockWardTree, min_turn
 pub fn ClosedBlockWardTree.insert_node(mut wt: ClosedBlockWardTree, node_id: u64, turn: u64, text: str) {
     let (q4, sig) = if wt.dual_sphere_mode {
         let (ef, sf, s) = text_to_dual_features(mut wt.interner, text)
-        let (unit_v, norm) = bloodycontext.info.sketch_dual_subspace_64(ef, sf)
-        let rot = bloodycontext.info.rotate_dual_fwht_3round(unit_v)
-        (bloodycontext.info.encode_b4_rotated(rot, norm), s)
+        let (unit_v, norm) = kakera.info.sketch_dual_subspace_64(ef, sf)
+        let rot = kakera.info.rotate_dual_fwht_3round(unit_v)
+        (kakera.info.encode_b4_rotated(rot, norm), s)
     } else {
         let (feats, s) = text_to_features(mut wt.interner, text)
-        let (unit_v, norm) = bloodycontext.info.sketch_sparse_64(feats)
-        (bloodycontext.info.encode_b4(unit_v, norm), s)
+        let (unit_v, norm) = kakera.info.sketch_sparse_64(feats)
+        (kakera.info.encode_b4(unit_v, norm), s)
     }
     let leaf = WardLeaf {
         node_id
@@ -4279,16 +4279,16 @@ pub fn ClosedBlockWardTree.query(
         if ef.is_empty() && sf.is_empty() {
             (zero64, s, true)
         } else {
-            let (q_unit, _) = bloodycontext.info.sketch_dual_subspace_64(ef, sf)
-            (bloodycontext.info.rotate_dual_fwht_3round(q_unit), s, false)
+            let (q_unit, _) = kakera.info.sketch_dual_subspace_64(ef, sf)
+            (kakera.info.rotate_dual_fwht_3round(q_unit), s, false)
         }
     } else {
         let (feats, s) = text_to_features(mut wt.interner, query_text)
         if feats.is_empty() {
             (zero64, s, true)
         } else {
-            let (q_unit, _) = bloodycontext.info.sketch_sparse_64(feats)
-            (bloodycontext.info.rotate_fwht_3round(q_unit), s, false)
+            let (q_unit, _) = kakera.info.sketch_sparse_64(feats)
+            (kakera.info.rotate_fwht_3round(q_unit), s, false)
         }
     }
     if is_empty_q { return std.OrderedMap.new() }
@@ -4300,17 +4300,17 @@ pub fn ClosedBlockWardTree.query(
         let p_scores: Vec<(u64, f64)> = []
         for pi in 0..wt.parents.len() {
             let p = wt.parents[pi]
-            let vsim = bloodycontext.info.cosine_b4(q_rot, p.q4)
-            let bsim = bloodycontext.info.ZeroFnBitSignature.jaccard(q_sig, p.sig)
+            let vsim = kakera.info.cosine_b4(q_rot, p.q4)
+            let bsim = kakera.info.ZeroFnBitSignature.jaccard(q_sig, p.sig)
             let bonus = if wt.dual_sphere_mode {
-                bloodycontext.info.dual_sphere_radius_bonus(q_rot, p.r_ent, p.r_sem, 0.22, 0.25)
+                kakera.info.dual_sphere_radius_bonus(q_rot, p.r_ent, p.r_sem, 0.22, 0.25)
             } else {
                 0.2 * p.sphere_radius
             }
             let sc = 0.6 * std.f64.max(vsim, 0.0) + 0.4 * bsim + bonus
             p_scores.push((pi, sc))
         }
-        p_scores.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
+        p_scores.sort_by { a, b => kakera.cmp_f64_desc(a.1, b.1) }
         let take_p = std.num.min(std.num.max(bw / 2, 2), p_scores.len())
         for i in 0..take_p {
             for bid in wt.parents[p_scores[i].0].child_block_ids {
@@ -4331,7 +4331,7 @@ pub fn ClosedBlockWardTree.query(
         }
     }
     b_scores.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { a.0.cmp(b.0) }
     }
 
@@ -4362,7 +4362,7 @@ pub fn ClosedBlockWardTree.query(
         }
     }
     scored_leaves.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { a.0.cmp(b.0) }
     }
 
@@ -4370,8 +4370,8 @@ pub fn ClosedBlockWardTree.query(
     let out: std.OrderedMap<u64, f64> = std.OrderedMap.new()
     let k = std.num.min(top_k, scored_leaves.len())
     if k == 0 { return out }
-    let boundary_thresh = bloodycontext.next_down_f64(scored_leaves[k - 1].1)
-    let noise_floor = bloodycontext.info.spherical_cap_noise_floor(64, std.num.max(scored_leaves.len(), 2)) * 0.25
+    let boundary_thresh = kakera.next_down_f64(scored_leaves[k - 1].1)
+    let noise_floor = kakera.info.spherical_cap_noise_floor(64, std.num.max(scored_leaves.len(), 2)) * 0.25
     let top_sum: f64 = 0.0
     for i in 0..scored_leaves.len() {
         let (lid, sc) = scored_leaves[i]

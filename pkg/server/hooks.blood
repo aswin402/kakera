@@ -1,10 +1,10 @@
-namespace bloodycontext.server
+namespace kakera.server
 
 // Native `PostToolUse` Hook Engine & Universal Stdio MCP Wrapper Proxy (`JayPokale/Chisle` inspiration):
 //   - `process_post_tool_use_hook`: sub-millisecond native stdin/stdout hook for Claude Code, Gemini CLI,
 //     Copilot CLI, and Antigravity (`scrub ANSI + IFC scan + AutoClarityGuard + structural crush + Merkle hash`).
 //   - `compress_mcp_proxy_response` + `serve_mcp_proxy`: wraps ANY third-party stdio MCP server
-//     (`bloodycontext mcp-proxy -- <server-cmd> [args...]`), forwarding host requests verbatim while
+//     (`kakera mcp-proxy -- <server-cmd> [args...]`), forwarding host requests verbatim while
 //     compressing oversized downstream `tools/call` responses on the fly (with edit/read/retrieve exemptions!).
 
 /// Tools exempted from automatic hook / MCP-proxy compression so exact file reads, diffs, and CCR retrieves
@@ -12,9 +12,9 @@ namespace bloodycontext.server
 pub fn is_hook_exempt_tool(tool_name: str) -> bool {
     let low = std.text.ascii_lower_str(tool_name.trim())
     is_retrieve_bypass_tool(low)
-        || low == "read_slice" || low == "bloodycontext_read_slice"
-        || low == "patch_apply" || low == "bloodycontext_patch_apply"
-        || low == "grep_workspace" || low == "bloodycontext_grep_workspace"
+        || low == "read_slice" || low == "kakera_read_slice"
+        || low == "patch_apply" || low == "kakera_patch_apply"
+        || low == "grep_workspace" || low == "kakera_grep_workspace"
         || low == "edit_file" || low == "write_file" || low == "edit" || low == "write"
         || low == "read_file" || low == "read"
 }
@@ -33,17 +33,17 @@ pub fn process_post_tool_use_hook(
     let raw_out = if !r2.is_empty() { r2 } else { json_get_str(parsed, "content", "") }
     let q_hint = json_get_str(parsed, "query_hint", "")
 
-    let eng = bloodycontext.engine.Engine.new(
-        bloodycontext.ModelSpec.from_preset(model_preset),
-        bloodycontext.EngineConfig.default(),
+    let eng = kakera.engine.Engine.new(
+        kakera.ModelSpec.from_preset(model_preset),
+        kakera.EngineConfig.default(),
     )
     let raw_toks = eng.sched.ingress.estimate_tokens(raw_out)
     let exempt = is_hook_exempt_tool(tname)
     let h = eng.ledger_c.merkle.put(raw_out)
 
-    let (scrubbed, ansi_stripped) = bloodycontext.transform.scrub_terminal_noise(raw_out)
-    let scan = bloodycontext.governance.scan_and_label_payload(scrubbed, bloodycontext.governance.IfcLabel.untrusted())
-    let has_clarity = bloodycontext.transform.has_auto_clarity_signal(scrubbed)
+    let (scrubbed, ansi_stripped) = kakera.transform.scrub_terminal_noise(raw_out)
+    let scan = kakera.governance.scan_and_label_payload(scrubbed, kakera.governance.IfcLabel.untrusted())
+    let has_clarity = kakera.transform.has_auto_clarity_signal(scrubbed)
 
     let final_body = if scan.quarantined {
         scan.sanitized.clone()
@@ -51,8 +51,8 @@ pub fn process_post_tool_use_hook(
         scrubbed.clone()
     } else {
         let qset: Set<str> = Set.new()
-        for qt in bloodycontext.info.tokenize_info_terms(q_hint) { let _ = qset.insert(qt.clone()) }
-        let ctx = bloodycontext.transform.CrushContext {
+        for qt in kakera.info.tokenize_info_terms(q_hint) { let _ = qset.insert(qt.clone()) }
+        let ctx = kakera.transform.CrushContext {
             hash: h.clone()
             tool_name: tname.clone()
             query_terms: move qset
@@ -62,7 +62,7 @@ pub fn process_post_tool_use_hook(
             target_tokens: std.num.clamp(eng.model.effective_window / 8, 256, 1_024)
             fidelity_multiplier: 1.0
             is_direct_resource_read: false
-            density_rho: .Some(bloodycontext.info.intrinsic_density(scrubbed))
+            density_rho: .Some(kakera.info.intrinsic_density(scrubbed))
             enable_ansi_scrub: true
             enable_auto_clarity: true
             query_text: q_hint.clone()
@@ -70,7 +70,7 @@ pub fn process_post_tool_use_hook(
             enable_severity_aware_log_fp: true
             enable_contrast_and_coref: true
         }
-        match bloodycontext.transform.route_and_crush(scrubbed, ctx) {
+        match kakera.transform.route_and_crush(scrubbed, ctx) {
             .Some(c) => c.body
             .None => scrubbed.clone()
         }
@@ -96,7 +96,7 @@ pub fn process_post_tool_use_hook(
 /// Intercepts a downstream stdio MCP server JSON-RPC 2.0 response line, compressing oversized
 /// `result.content[*].text` blocks while preserving `AutoClarity` lines and lossless `MerkleStore` hashes!
 pub fn compress_mcp_proxy_response(
-    mut eng: bloodycontext.engine.Engine,
+    mut eng: kakera.engine.Engine,
     req_tool_name: str,
     response_line: str,
 ) -> (str, u64) {
@@ -121,12 +121,12 @@ pub fn compress_mcp_proxy_response(
         if typ == "text" && txt.len() > 480 {
             let raw_t = eng.sched.ingress.estimate_tokens(txt)
             let h = eng.ledger_c.merkle.put(txt)
-            let (scrubbed, ansi_b) = bloodycontext.transform.scrub_terminal_noise(txt)
-            let scan = bloodycontext.governance.scan_and_label_payload(scrubbed, bloodycontext.governance.IfcLabel.untrusted())
+            let (scrubbed, ansi_b) = kakera.transform.scrub_terminal_noise(txt)
+            let scan = kakera.governance.scan_and_label_payload(scrubbed, kakera.governance.IfcLabel.untrusted())
             let compressed = if scan.quarantined {
                 scan.sanitized.clone()
             } else {
-                let ctx = bloodycontext.transform.CrushContext {
+                let ctx = kakera.transform.CrushContext {
                     hash: h.clone()
                     tool_name: req_tool_name.clone()
                     query_terms: Set.new()
@@ -136,7 +136,7 @@ pub fn compress_mcp_proxy_response(
                     target_tokens: 384
                     fidelity_multiplier: 1.0
                     is_direct_resource_read: false
-                    density_rho: .Some(bloodycontext.info.intrinsic_density(scrubbed))
+                    density_rho: .Some(kakera.info.intrinsic_density(scrubbed))
                     enable_ansi_scrub: true
                     enable_auto_clarity: true
                     query_text: eng.last_query_hint.clone()
@@ -144,7 +144,7 @@ pub fn compress_mcp_proxy_response(
                     enable_severity_aware_log_fp: true
                     enable_contrast_and_coref: true
                 }
-                match bloodycontext.transform.route_and_crush(scrubbed, ctx) {
+                match kakera.transform.route_and_crush(scrubbed, ctx) {
                     .Some(c) => c.body
                     .None => if ansi_b >= 48 { scrubbed.clone() } else { txt.clone() }
                 }
@@ -227,9 +227,9 @@ pub fn serve_mcp_proxy(
     }
     let child = std.sys.spawn_io(cmd, opts)?
     errdefer { child.abort() }
-    let eng = bloodycontext.engine.Engine.new(
-        bloodycontext.ModelSpec.from_preset(model_preset),
-        bloodycontext.EngineConfig.default(),
+    let eng = kakera.engine.Engine.new(
+        kakera.ModelSpec.from_preset(model_preset),
+        kakera.EngineConfig.default(),
     )
     let pending_tools: Map<str, str> = Map.new()
     let in_buf = std.bytes.Bytes.with_capacity(8_192)
@@ -294,7 +294,7 @@ pub fn serve_mcp_proxy(
     child.close_stdin()
     let _ = child.close_exit() catch {
         std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("bloodycontext mcp-proxy: child close_exit failed")
+            std.sys.Stdio.eprintln("kakera mcp-proxy: child close_exit failed")
             return
         }
     }
@@ -321,8 +321,8 @@ priv fn squeeze_template_of(line: str) -> str {
     let out = std.bytes.Bytes.with_capacity(n)
     let i: u64 = 0
     while i < n {
-        if bloodycontext.is_ascii_digit(bytes[i]) {
-            while i < n && (bloodycontext.is_ascii_digit(bytes[i]) || bytes[i] == '.' || bytes[i] == ':' || bytes[i] == ',') {
+        if kakera.is_ascii_digit(bytes[i]) {
+            while i < n && (kakera.is_ascii_digit(bytes[i]) || bytes[i] == '.' || bytes[i] == ':' || bytes[i] == ',') {
                 i += 1
             }
             out.push_byte('#')
@@ -338,7 +338,7 @@ priv fn squeeze_template_of(line: str) -> str {
 }
 
 priv fn is_squeeze_signal_line(low: str) -> bool {
-    bloodycontext.transform.is_severe_log_line_lower(low)
+    kakera.transform.is_severe_log_line_lower(low)
         || low.contains("exit code") || low.contains("exit status") || low.contains("segfault")
         || low.contains("aborted") || low.contains("timed out") || low.contains("timeout")
         || low.contains("permission denied") || low.contains("no such file")
@@ -357,7 +357,7 @@ pub fn squeeze_shell_output(raw: str, min_chars: u64) -> SqueezeResult {
             kept_tokens: orig_toks, omitted_lines: 0, ansi_bytes_stripped: 0, reason: "below_min_size"
         }
     }
-    let (clean, ansi_b) = bloodycontext.transform.scrub_terminal_noise(raw)
+    let (clean, ansi_b) = kakera.transform.scrub_terminal_noise(raw)
     let lines = clean.lines()
     let n = lines.len()
     if n < 24 {
@@ -446,7 +446,7 @@ pub fn squeeze_shell_output(raw: str, min_chars: u64) -> SqueezeResult {
 priv fn is_stateful_or_exact_shell_cmd(cmd: str) -> bool {
     let low = std.text.ascii_lower_str(cmd.trim())
     if low.is_empty() || low.len() > 20_000 { return true }
-    if low.contains("bloodycontext squeeze") || low.contains("bc_raw=1") { return true }
+    if low.contains("kakera squeeze") || low.contains("bc_raw=1") { return true }
     if low.ends_with("&") { return true }
     // Stateful shell builtins, interactive tools, and exact-byte read/diff tools MUST NEVER be wrapped!
     let banned: [str] = [
@@ -492,10 +492,10 @@ priv fn is_large_source_read_target(file_path: str) -> bool {
 }
 
 /// Mode-configurable `PreToolUse` hook (`v16`, inspired by `gortex` `enrich | nudge | deny`):
-///   - `Bash` / `bash`: wraps noisy build/test commands through `bloodycontext squeeze` preserving exit code.
+///   - `Bash` / `bash`: wraps noisy build/test commands through `kakera squeeze` preserving exit code.
 ///   - Unbounded raw `Read` / `Grep` on source files:
 ///       * `enrich` (default, non-blocking): injects compact guidance + structural hint via `additionalContext`
-///       * `nudge`  (non-blocking): recommends `bloodycontext_get_editing_context` / `explore_code` / `read_slice`
+///       * `nudge`  (non-blocking): recommends `kakera_get_editing_context` / `explore_code` / `read_slice`
 ///       * `deny`   (strict): blocks unbounded whole-file reads / broad greps and redirects to graph tools
 pub fn process_pre_tool_use_hook_ex(raw_json: str, binary_path: str, mode: str) -> str {
     let parsed = try { std.json.Value.parse(raw_json.trim())? } catch {
@@ -521,11 +521,11 @@ pub fn process_pre_tool_use_hook_ex(raw_json: str, binary_path: str, mode: str) 
                 wh.key("hookEventName"); wh.str("PreToolUse")
                 if eff_mode == "deny" {
                     wh.key("permissionDecision"); wh.str("deny")
-                    wh.key("permissionDecisionReason"); wh.str("Unbounded whole-file Read of '$fpath' blocked by BloodyContext PreToolUse (mode=deny). Use bloodycontext_get_editing_context(path='$fpath') or bloodycontext_read_slice with exact line bounds instead.")
+                    wh.key("permissionDecisionReason"); wh.str("Unbounded whole-file Read of '$fpath' blocked by Kakera PreToolUse (mode=deny). Use kakera_get_editing_context(path='$fpath') or kakera_read_slice with exact line bounds instead.")
                 } else if eff_mode == "nudge" {
-                    wh.key("additionalContext"); wh.str("[BloodyContext nudge] Prefer bloodycontext_get_editing_context(path='$fpath') or bloodycontext_read_slice over full-file Read to save tokens and surface callers, ConceptGraph why-notes & DOX rules.")
+                    wh.key("additionalContext"); wh.str("[Kakera nudge] Prefer kakera_get_editing_context(path='$fpath') or kakera_read_slice over full-file Read to save tokens and surface callers, ConceptGraph why-notes & DOX rules.")
                 } else {
-                    wh.key("additionalContext"); wh.str("[BloodyContext enrich] Unbounded Read on '$fpath'. For pre-edit callers, covering tests, ConceptGraph drift status & DOX contracts in one budgeted call, prefer bloodycontext_get_editing_context(path='$fpath').")
+                    wh.key("additionalContext"); wh.str("[Kakera enrich] Unbounded Read on '$fpath'. For pre-edit callers, covering tests, ConceptGraph drift status & DOX contracts in one budgeted call, prefer kakera_get_editing_context(path='$fpath').")
                 }
             }
         }
@@ -542,24 +542,24 @@ pub fn process_pre_tool_use_hook_ex(raw_json: str, binary_path: str, mode: str) 
                 wh.key("hookEventName"); wh.str("PreToolUse")
                 if eff_mode == "deny" {
                     wh.key("permissionDecision"); wh.str("deny")
-                    wh.key("permissionDecisionReason"); wh.str("Raw Grep for '$pat' blocked by BloodyContext PreToolUse (mode=deny). Use bloodycontext_explore_code(query='$pat') or bloodycontext_grep_workspace instead.")
+                    wh.key("permissionDecisionReason"); wh.str("Raw Grep for '$pat' blocked by Kakera PreToolUse (mode=deny). Use kakera_explore_code(query='$pat') or kakera_grep_workspace instead.")
                 } else if eff_mode == "nudge" {
-                    wh.key("additionalContext"); wh.str("[BloodyContext nudge] Consider bloodycontext_explore_code(query='$pat') for grouped-by-file symbols, call paths & blast radius in a single call.")
+                    wh.key("additionalContext"); wh.str("[Kakera nudge] Consider kakera_explore_code(query='$pat') for grouped-by-file symbols, call paths & blast radius in a single call.")
                 } else {
-                    wh.key("additionalContext"); wh.str("[BloodyContext enrich] Query '$pat' can be resolved structurally via bloodycontext_explore_code or bloodycontext_trace_execution_flows with Stack-Graph precedence.")
+                    wh.key("additionalContext"); wh.str("[Kakera enrich] Query '$pat' can be resolved structurally via kakera_explore_code or kakera_trace_execution_flows with Stack-Graph precedence.")
                 }
             }
         }
         return std.json.Writer.finish(move w)
     }
 
-    // 2. Bash noisy command wrapping via `bloodycontext squeeze`!
+    // 2. Bash noisy command wrapping via `kakera squeeze`!
     if tool_low != "bash" { return "{}" }
     if json_get_bool(ti, "run_in_background", false) { return "{}" }
     let cmd = json_get_str(ti, "command", "").trim()
     if is_stateful_or_exact_shell_cmd(cmd) { return "{}" }
 
-    let bin = if binary_path.trim().is_empty() { "bloodycontext" } else { binary_path.trim() }
+    let bin = if binary_path.trim().is_empty() { "kakera" } else { binary_path.trim() }
     let perm_mode = json_get_str(parsed, "permission_mode", "")
     let wrapped = if perm_mode == "bypassPermissions" {
         "( trap 'printf \"\\n__BC_EXIT=%s\\n\" \"$$?\"' EXIT\n$cmd\n) 2>&1 | $bin squeeze"
@@ -619,16 +619,16 @@ pub fn process_user_prompt_submit_hook(raw_json: str, model_preset: str) -> str 
     let (ask, pasted) = split_user_ask_and_context(prompt, 400)
     if pasted.is_empty() { return "{}" }
 
-    let eng = bloodycontext.engine.Engine.new(
-        bloodycontext.ModelSpec.from_preset(model_preset),
-        bloodycontext.EngineConfig.default(),
+    let eng = kakera.engine.Engine.new(
+        kakera.ModelSpec.from_preset(model_preset),
+        kakera.EngineConfig.default(),
     )
     let raw_toks = eng.sched.ingress.estimate_tokens(pasted)
     let h = eng.ledger_c.merkle.put(pasted)
-    let (scrubbed, _) = bloodycontext.transform.scrub_terminal_noise(pasted)
+    let (scrubbed, _) = kakera.transform.scrub_terminal_noise(pasted)
     let qset: Set<str> = Set.new()
-    for qt in bloodycontext.info.tokenize_info_terms(ask) { let _ = qset.insert(qt.clone()) }
-    let ctx = bloodycontext.transform.CrushContext {
+    for qt in kakera.info.tokenize_info_terms(ask) { let _ = qset.insert(qt.clone()) }
+    let ctx = kakera.transform.CrushContext {
         hash: h.clone()
         tool_name: "user_paste"
         query_terms: move qset
@@ -638,7 +638,7 @@ pub fn process_user_prompt_submit_hook(raw_json: str, model_preset: str) -> str 
         target_tokens: std.num.clamp(eng.model.effective_window / 8, 256, 1_024)
         fidelity_multiplier: 1.0
         is_direct_resource_read: false
-        density_rho: .Some(bloodycontext.info.intrinsic_density(scrubbed))
+        density_rho: .Some(kakera.info.intrinsic_density(scrubbed))
         enable_ansi_scrub: true
         enable_auto_clarity: true
         query_text: ask.clone()
@@ -646,14 +646,14 @@ pub fn process_user_prompt_submit_hook(raw_json: str, model_preset: str) -> str 
         enable_severity_aware_log_fp: true
         enable_contrast_and_coref: true
     }
-    let compressed = match bloodycontext.transform.route_and_crush(scrubbed, ctx) {
+    let compressed = match kakera.transform.route_and_crush(scrubbed, ctx) {
         .Some(c) => c.body
         .None => return "{}"
     }
     let comp_toks = eng.sched.ingress.estimate_tokens(compressed)
     if comp_toks * 20 >= raw_toks * 19 { return "{}" }
     let saved = raw_toks.saturating_sub(comp_toks)
-    let add_ctx = "[BloodyContext auto] Compressed pasted context (${raw_toks}->${comp_toks} tok, saved $saved tok, ref=${h.uri()}). User ask unchanged.\n\n$compressed"
+    let add_ctx = "[Kakera auto] Compressed pasted context (${raw_toks}->${comp_toks} tok, saved $saved tok, ref=${h.uri()}). User ask unchanged.\n\n$compressed"
     let w = std.json.Writer.new()
     w.object { mut wo =>
         wo.key("hookSpecificOutput")
@@ -667,7 +667,7 @@ pub fn process_user_prompt_submit_hook(raw_json: str, model_preset: str) -> str 
     std.json.Writer.finish(move w)
 }
 
-/// Runs native stdin -> stdout shell output squeezer (`bloodycontext squeeze [--save-dir DIR]`):
+/// Runs native stdin -> stdout shell output squeezer (`kakera squeeze [--save-dir DIR]`):
 /// extracts trailing `__BC_EXIT=<code>` sentinel, saves lossless raw log when compressed,
 /// prints squeezed output + raw path hint, and returns the exact original shell exit status!
 pub fn run_squeeze_stdin(save_dir: str, min_chars: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -693,7 +693,7 @@ pub fn run_squeeze_stdin(save_dir: str, min_chars: u64) -> u8 needs { std.sys.St
     }
     let sq = squeeze_shell_output(body, min_chars)
     if sq.applied {
-        let h = bloodycontext.ledger.hash_str(body)
+        let h = kakera.ledger.hash_str(body)
         let saved_note = ""
         if !save_dir.trim().is_empty() {
             let raw_path = std.path.join(save_dir, "${h.hex[0..16]}.log")
@@ -706,7 +706,7 @@ pub fn run_squeeze_stdin(save_dir: str, min_chars: u64) -> u8 needs { std.sys.St
                 saved_note = " Raw log: $raw_path (use read_slice/grep_workspace for omitted lines)."
             }
         }
-        let footer = "\n[bloodycontext squeeze: ${sq.original_tokens}->${sq.kept_tokens} tok, ${sq.omitted_lines} lines omitted, ${sq.ansi_bytes_stripped}B ANSI stripped.$saved_note]\n"
+        let footer = "\n[kakera squeeze: ${sq.original_tokens}->${sq.kept_tokens} tok, ${sq.omitted_lines} lines omitted, ${sq.ansi_bytes_stripped}B ANSI stripped.$saved_note]\n"
         std.sys.Stdio.write_out("${sq.text}$footer")?
     } else {
         let out_s = if body.ends_with("\n") || body.is_empty() { body } else { "$body\n" }
@@ -735,7 +735,7 @@ test "hooks: PostToolUse, PreToolUse bash squeezer, UserPromptSubmit paste split
     assert ex_out.contains("\"exempt\":true")
 
     // 3. Third-party stdio MCP proxy response compressor shrinks oversized tool results & preserves safety!
-    let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.default())
+    let eng = kakera.engine.Engine.new(kakera.ModelSpec.slm_8k(), kakera.EngineConfig.default())
     let resp_in = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"$log_raw\"}]}}"
     let (resp_out, saved) = compress_mcp_proxy_response(mut eng, "github_ci_logs", resp_in)
     assert saved > 80 && resp_out.contains("SECURITY_WARNING: DROP TABLE sessions") && resp_out.contains("LATTICE_LOG_DRAIN")
@@ -754,12 +754,12 @@ test "hooks: PostToolUse, PreToolUse bash squeezer, UserPromptSubmit paste split
 
     // 5. PreToolUse Bash hook wraps noisy `cargo test` and skips stateful `cd` / exact `git diff`!
     let pre_noisy = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"cargo test --workspace"}}"#
-    let pre_out = process_pre_tool_use_hook(pre_noisy, "/usr/local/bin/bloodycontext")
-    assert pre_out.contains("bloodycontext squeeze") && pre_out.contains("__BC_EXIT=")
+    let pre_out = process_pre_tool_use_hook(pre_noisy, "/usr/local/bin/kakera")
+    assert pre_out.contains("kakera squeeze") && pre_out.contains("__BC_EXIT=")
     let pre_cd = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"cd /tmp && ls"}}"#
-    assert process_pre_tool_use_hook(pre_cd, "bloodycontext") == "{}"
+    assert process_pre_tool_use_hook(pre_cd, "kakera") == "{}"
     let pre_diff = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"git diff src/main.rs"}}"#
-    assert process_pre_tool_use_hook(pre_diff, "bloodycontext") == "{}"
+    assert process_pre_tool_use_hook(pre_diff, "kakera") == "{}"
 
     // 6. UserPromptSubmit hook splits ask vs pasted log without compressing the ask!
     let paste_in = "{\"prompt\":\"Why did the build fail?\\n\\n$log_raw\"}"
@@ -768,11 +768,11 @@ test "hooks: PostToolUse, PreToolUse bash squeezer, UserPromptSubmit paste split
 
     // 7. v16 PreToolUse Read/Grep interception modes (`enrich` | `nudge` | `deny`) while leaving bounded Read untouched!
     let raw_read = r#"{"tool_name":"Read","tool_input":{"file_path":"src/auth/token.rs"}}"#
-    assert process_pre_tool_use_hook_ex(raw_read, "bloodycontext", "enrich").contains("BloodyContext enrich")
-    assert process_pre_tool_use_hook_ex(raw_read, "bloodycontext", "nudge").contains("BloodyContext nudge")
-    assert process_pre_tool_use_hook_ex(raw_read, "bloodycontext", "deny").contains("\"permissionDecision\":\"deny\"")
+    assert process_pre_tool_use_hook_ex(raw_read, "kakera", "enrich").contains("Kakera enrich")
+    assert process_pre_tool_use_hook_ex(raw_read, "kakera", "nudge").contains("Kakera nudge")
+    assert process_pre_tool_use_hook_ex(raw_read, "kakera", "deny").contains("\"permissionDecision\":\"deny\"")
     let bounded_read = r#"{"tool_name":"Read","tool_input":{"file_path":"src/auth/token.rs","offset":10,"limit":40}}"#
-    assert process_pre_tool_use_hook_ex(bounded_read, "bloodycontext", "deny") == "{}"
+    assert process_pre_tool_use_hook_ex(bounded_read, "kakera", "deny") == "{}"
     let raw_grep = r#"{"tool_name":"Grep","tool_input":{"pattern":"verify_token"}}"#
-    assert process_pre_tool_use_hook_ex(raw_grep, "bloodycontext", "deny").contains("bloodycontext_explore_code")
+    assert process_pre_tool_use_hook_ex(raw_grep, "kakera", "deny").contains("kakera_explore_code")
 }

@@ -1,4 +1,4 @@
-namespace bloodycontext.ledger
+namespace kakera.ledger
 
 /// Newline-aligned FastCDC-2020 chunk descriptor.
 @derive(Eq, Show, std.Json)
@@ -6,11 +6,11 @@ pub struct CdcLineChunk {
     pub start_line: u64
     pub end_line: u64
     pub byte_len: u64
-    pub hash: bloodycontext.ArtifactHash
+    pub hash: kakera.ArtifactHash
 }
 
 /// Pure-Blood SHA-256 content-addressed Merkle artifact store (in-memory).
-/// Disk-backed 4 KiB page-aligned persistence lives in `bloodycontext.store.PackfileStore`.
+/// Disk-backed 4 KiB page-aligned persistence lives in `kakera.store.PackfileStore`.
 pub struct MerkleStore {
     priv objects: Map<str, str>
     priv total_bytes: u64
@@ -20,16 +20,16 @@ pub fn MerkleStore.new() -> MerkleStore {
     MerkleStore { objects: Map.new(), total_bytes: 0 }
 }
 
-pub fn hash_bytes(bytes: [u8]) -> bloodycontext.ArtifactHash {
+pub fn hash_bytes(bytes: [u8]) -> kakera.ArtifactHash {
     let digest = std.crypto.sha256(bytes)
-    bloodycontext.ArtifactHash.new(std.enc.hex_32(digest))
+    kakera.ArtifactHash.new(std.enc.hex_32(digest))
 }
 
-pub fn hash_str(text: str) -> bloodycontext.ArtifactHash {
+pub fn hash_str(text: str) -> kakera.ArtifactHash {
     hash_bytes(text)
 }
 
-pub fn MerkleStore.put(mut s: MerkleStore, content: str) -> bloodycontext.ArtifactHash {
+pub fn MerkleStore.put(mut s: MerkleStore, content: str) -> kakera.ArtifactHash {
     let h = hash_str(content)
     if !s.objects.contains(h.hex) {
         s.total_bytes += content.len()
@@ -38,28 +38,28 @@ pub fn MerkleStore.put(mut s: MerkleStore, content: str) -> bloodycontext.Artifa
     h
 }
 
-pub fn MerkleStore.contains(s: MerkleStore, hash: bloodycontext.ArtifactHash) -> bool {
+pub fn MerkleStore.contains(s: MerkleStore, hash: kakera.ArtifactHash) -> bool {
     if !hash.is_valid() { return false }
     s.objects.contains(hash.hex)
 }
 
-pub fn MerkleStore.get(s: MerkleStore, hash: bloodycontext.ArtifactHash) -> str fails { bloodycontext.ContextError } {
+pub fn MerkleStore.get(s: MerkleStore, hash: kakera.ArtifactHash) -> str fails { kakera.ContextError } {
     if !hash.is_valid() {
-        fail bloodycontext.missing_artifact_err(hash.hex)
+        fail kakera.missing_artifact_err(hash.hex)
     }
     match s.objects.get_view(hash.hex) {
         .Some(body) => body.to_owned()
-        .None => fail bloodycontext.missing_artifact_err(hash.hex)
+        .None => fail kakera.missing_artifact_err(hash.hex)
     }
 }
 
 /// 1-based inclusive line-range slice of a Merkle artifact.
 pub fn MerkleStore.get_lines(
     s: MerkleStore,
-    hash: bloodycontext.ArtifactHash,
+    hash: kakera.ArtifactHash,
     start_line: Option<u64>,
     end_line: Option<u64>,
-) -> str fails { bloodycontext.ContextError } {
+) -> str fails { kakera.ContextError } {
     let full = s.get(hash)?
     if start_line is .None && end_line is .None {
         return full
@@ -84,7 +84,7 @@ pub fn MerkleStore.get_lines(
     out.to_str() catch { std.Malformed { .. } => full }
 }
 
-pub fn MerkleStore.purge(mut s: MerkleStore, hash: bloodycontext.ArtifactHash) -> bool {
+pub fn MerkleStore.purge(mut s: MerkleStore, hash: kakera.ArtifactHash) -> bool {
     if !hash.is_valid() { return false }
     match s.objects.remove(hash.hex) {
         .Some(old) => {
@@ -96,13 +96,13 @@ pub fn MerkleStore.purge(mut s: MerkleStore, hash: bloodycontext.ArtifactHash) -
 }
 
 /// Finds all stored artifact hashes whose contents contain `query` (ASCII case-insensitive).
-pub fn MerkleStore.find_hashes_matching(s: MerkleStore, query: str) -> Vec<bloodycontext.ArtifactHash> {
+pub fn MerkleStore.find_hashes_matching(s: MerkleStore, query: str) -> Vec<kakera.ArtifactHash> {
     let needle = std.text.ascii_lower_str(query.trim())
-    let hits: Vec<bloodycontext.ArtifactHash> = []
+    let hits: Vec<kakera.ArtifactHash> = []
     if needle.is_empty() { return hits }
     s.objects.for_each { k, v =>
         if std.text.ascii_lower_str(v).contains(needle) {
-            hits.push(bloodycontext.ArtifactHash.new(k))
+            hits.push(kakera.ArtifactHash.new(k))
         }
     }
     hits.sort()
@@ -113,10 +113,10 @@ pub fn MerkleStore.len(s: MerkleStore) -> u64 {
     s.objects.len()
 }
 
-pub fn MerkleStore.list_hashes(s: MerkleStore) -> Vec<bloodycontext.ArtifactHash> {
-    let out: Vec<bloodycontext.ArtifactHash> = Vec.with_capacity(s.objects.len())
+pub fn MerkleStore.list_hashes(s: MerkleStore) -> Vec<kakera.ArtifactHash> {
+    let out: Vec<kakera.ArtifactHash> = Vec.with_capacity(s.objects.len())
     s.objects.for_each { k, _ =>
-        out.push(bloodycontext.ArtifactHash.new(k))
+        out.push(kakera.ArtifactHash.new(k))
     }
     out.sort()
     out
@@ -200,10 +200,10 @@ pub fn fastcdc_chunk_lines(text: str, min_bytes: u64, avg_bytes: u64, max_bytes:
 /// Emits a lossless FastCDC-2020 delta alias referencing unchanged chunks in `live_node`
 /// when `>= 50%` of bytes are reused and output saves `>= 128` bytes.
 pub fn render_fastcdc_partial_alias(
-    live_node: bloodycontext.NodeId,
+    live_node: kakera.NodeId,
     old_text: str,
     new_text: str,
-    new_hash: bloodycontext.ArtifactHash,
+    new_hash: kakera.ArtifactHash,
 ) -> Option<str> {
     if old_text.len() < 512 || new_text.len() < 512 {
         return .None
@@ -278,24 +278,24 @@ pub fn render_fastcdc_partial_alias(
 /// Typed event-sourced WAL record capturing every DAG mutation (including branch/switch/rewind).
 @derive(Show, std.Json)
 pub enum LedgerEvent {
-    NodeAppended { node: bloodycontext.DagNode }
-    BranchCreated { name: str, anchor: Option<bloodycontext.NodeId> }
+    NodeAppended { node: kakera.DagNode }
+    BranchCreated { name: str, anchor: Option<kakera.NodeId> }
     BranchSwitched { name: str }
-    Rewound { branch: str, target: bloodycontext.NodeId }
-    NodeReplaced { node: bloodycontext.DagNode }
+    Rewound { branch: str, target: kakera.NodeId }
+    NodeReplaced { node: kakera.DagNode }
 }
 
 /// Immutable branching trajectory DAG with event log, LCA, Agent-R, and iterative HLD.
 pub struct DagLedger {
-    priv nodes: std.OrderedMap<u64, bloodycontext.DagNode>
-    priv branches: std.OrderedMap<str, Option<bloodycontext.NodeId>>
+    priv nodes: std.OrderedMap<u64, kakera.DagNode>
+    priv branches: std.OrderedMap<str, Option<kakera.NodeId>>
     priv active_branch: str
     priv next_id: u64
     priv event_log: Vec<LedgerEvent>
 }
 
 pub fn DagLedger.new() -> DagLedger {
-    let branches: std.OrderedMap<str, Option<bloodycontext.NodeId>> = std.OrderedMap.new()
+    let branches: std.OrderedMap<str, Option<kakera.NodeId>> = std.OrderedMap.new()
     branches.insert("main", .None)
     DagLedger {
         nodes: std.OrderedMap.new()
@@ -310,17 +310,17 @@ pub fn DagLedger.active_branch(d: DagLedger) -> str {
     d.active_branch.clone()
 }
 
-pub fn DagLedger.allocate_id(mut d: DagLedger) -> bloodycontext.NodeId {
-    let id = bloodycontext.NodeId.new(d.next_id)
+pub fn DagLedger.allocate_id(mut d: DagLedger) -> kakera.NodeId {
+    let id = kakera.NodeId.new(d.next_id)
     d.next_id += 1
     id
 }
 
-pub fn DagLedger.head(d: DagLedger) -> Option<bloodycontext.NodeId> {
+pub fn DagLedger.head(d: DagLedger) -> Option<kakera.NodeId> {
     d.branches.get_cloned(d.active_branch) ?? .None
 }
 
-pub fn DagLedger.branch_head(d: DagLedger, branch: str) -> Option<bloodycontext.NodeId> {
+pub fn DagLedger.branch_head(d: DagLedger, branch: str) -> Option<kakera.NodeId> {
     d.branches.get_cloned(branch) ?? .None
 }
 
@@ -334,7 +334,7 @@ pub fn DagLedger.events_view(d: DagLedger) -> [LedgerEvent] {
     d.event_log.view_of()
 }
 
-pub fn DagLedger.append(mut d: DagLedger, move node: bloodycontext.DagNode) -> bloodycontext.NodeId fails { bloodycontext.ContextError } {
+pub fn DagLedger.append(mut d: DagLedger, move node: kakera.DagNode) -> kakera.NodeId fails { kakera.ContextError } {
     let n = move node
     if n.id.raw == 0 {
         n.id = d.allocate_id()
@@ -346,7 +346,7 @@ pub fn DagLedger.append(mut d: DagLedger, move node: bloodycontext.DagNode) -> b
     }
     if n.parent_id is .Some(pid) {
         if !d.nodes.contains(pid.raw) {
-            fail bloodycontext.invalid_dag_err("dangling parent ${pid.label()}")
+            fail kakera.invalid_dag_err("dangling parent ${pid.label()}")
         }
     }
     if n.branch_id.is_empty() {
@@ -359,16 +359,16 @@ pub fn DagLedger.append(mut d: DagLedger, move node: bloodycontext.DagNode) -> b
     id
 }
 
-pub fn DagLedger.get_view(d: DagLedger, id: bloodycontext.NodeId) -> Option<view bloodycontext.DagNode> {
+pub fn DagLedger.get_view(d: DagLedger, id: kakera.NodeId) -> Option<view kakera.DagNode> {
     d.nodes.get_view(id.raw)
 }
 
-pub fn DagLedger.get_cloned(d: DagLedger, id: bloodycontext.NodeId) -> Option<bloodycontext.DagNode> {
+pub fn DagLedger.get_cloned(d: DagLedger, id: kakera.NodeId) -> Option<kakera.DagNode> {
     d.nodes.get_cloned(id.raw)
 }
 
 /// Replaces a node's payload/metadata (e.g. certified rewrite or erasure) and records a WAL event.
-pub fn DagLedger.update_node(mut d: DagLedger, move node: bloodycontext.DagNode) -> bool {
+pub fn DagLedger.update_node(mut d: DagLedger, move node: kakera.DagNode) -> bool {
     if !d.nodes.contains(node.id.raw) { return false }
     d.event_log.push(LedgerEvent.NodeReplaced { node: node.clone() })
     d.nodes.insert(node.id.raw, move node)
@@ -378,18 +378,18 @@ pub fn DagLedger.update_node(mut d: DagLedger, move node: bloodycontext.DagNode)
 pub fn DagLedger.create_branch(
     mut d: DagLedger,
     name: str,
-    from_node: Option<bloodycontext.NodeId>,
-) -> () fails { bloodycontext.ContextError } {
+    from_node: Option<kakera.NodeId>,
+) -> () fails { kakera.ContextError } {
     if name.trim().is_empty() {
-        fail bloodycontext.invalid_dag_err("empty branch name")
+        fail kakera.invalid_dag_err("empty branch name")
     }
     if d.branches.contains(name) {
-        fail bloodycontext.invalid_dag_err("branch already exists: $name")
+        fail kakera.invalid_dag_err("branch already exists: $name")
     }
-    let anchor: Option<bloodycontext.NodeId> = match from_node {
+    let anchor: Option<kakera.NodeId> = match from_node {
         .Some(id) => {
             if !d.nodes.contains(id.raw) {
-                fail bloodycontext.invalid_dag_err("unknown branch anchor ${id.label()}")
+                fail kakera.invalid_dag_err("unknown branch anchor ${id.label()}")
             }
             Option.Some(id)
         }
@@ -399,17 +399,17 @@ pub fn DagLedger.create_branch(
     d.event_log.push(LedgerEvent.BranchCreated { name: name.clone(), anchor })
 }
 
-pub fn DagLedger.switch_branch(mut d: DagLedger, name: str) -> () fails { bloodycontext.ContextError } {
+pub fn DagLedger.switch_branch(mut d: DagLedger, name: str) -> () fails { kakera.ContextError } {
     if !d.branches.contains(name) {
-        fail bloodycontext.invalid_dag_err("unknown branch: $name")
+        fail kakera.invalid_dag_err("unknown branch: $name")
     }
     d.active_branch = name.clone()
     d.event_log.push(LedgerEvent.BranchSwitched { name: name.clone() })
 }
 
-pub fn DagLedger.rewind(mut d: DagLedger, target: bloodycontext.NodeId) -> () fails { bloodycontext.ContextError } {
+pub fn DagLedger.rewind(mut d: DagLedger, target: kakera.NodeId) -> () fails { kakera.ContextError } {
     if !d.nodes.contains(target.raw) {
-        fail bloodycontext.invalid_dag_err("unknown rewind target ${target.label()}")
+        fail kakera.invalid_dag_err("unknown rewind target ${target.label()}")
     }
     let lineage = d.active_lineage_ids()
     let found = false
@@ -417,14 +417,14 @@ pub fn DagLedger.rewind(mut d: DagLedger, target: bloodycontext.NodeId) -> () fa
         if id == target { found = true; break }
     }
     if !found {
-        fail bloodycontext.invalid_dag_err("target ${target.label()} is not an ancestor of active branch ${d.active_branch}")
+        fail kakera.invalid_dag_err("target ${target.label()} is not an ancestor of active branch ${d.active_branch}")
     }
     d.branches.insert(d.active_branch.clone(), .Some(target))
     d.event_log.push(LedgerEvent.Rewound { branch: d.active_branch.clone(), target })
 }
 
 /// Replays a single WAL event deterministically (used during restart rehydration).
-pub fn DagLedger.apply_event(mut d: DagLedger, move ev: LedgerEvent) -> () fails { bloodycontext.ContextError } {
+pub fn DagLedger.apply_event(mut d: DagLedger, move ev: LedgerEvent) -> () fails { kakera.ContextError } {
     match move ev {
         .NodeAppended { node } => {
             let id = node.id
@@ -451,10 +451,10 @@ pub fn DagLedger.apply_event(mut d: DagLedger, move ev: LedgerEvent) -> () fails
 }
 
 /// Returns ordered lineage from root to `start` with cycle protection.
-pub fn DagLedger.lineage_ids_from(d: DagLedger, start: bloodycontext.NodeId) -> Vec<bloodycontext.NodeId> {
-    let rev: Vec<bloodycontext.NodeId> = []
+pub fn DagLedger.lineage_ids_from(d: DagLedger, start: kakera.NodeId) -> Vec<kakera.NodeId> {
+    let rev: Vec<kakera.NodeId> = []
     let seen: Set<u64> = Set.new()
-    let cur: Option<bloodycontext.NodeId> = .Some(start)
+    let cur: Option<kakera.NodeId> = .Some(start)
     while cur is .Some(id) {
         if seen.contains(id.raw) { break }
         seen.insert(id.raw)
@@ -464,7 +464,7 @@ pub fn DagLedger.lineage_ids_from(d: DagLedger, start: bloodycontext.NodeId) -> 
             .None => .None
         }
     }
-    let out: Vec<bloodycontext.NodeId> = []
+    let out: Vec<kakera.NodeId> = []
     let i = rev.len()
     while i > 0 {
         i -= 1
@@ -473,16 +473,16 @@ pub fn DagLedger.lineage_ids_from(d: DagLedger, start: bloodycontext.NodeId) -> 
     out
 }
 
-pub fn DagLedger.active_lineage_ids(d: DagLedger) -> Vec<bloodycontext.NodeId> {
+pub fn DagLedger.active_lineage_ids(d: DagLedger) -> Vec<kakera.NodeId> {
     match d.head() {
         .Some(h) => d.lineage_ids_from(h)
         .None => []
     }
 }
 
-pub fn DagLedger.active_nodes(d: DagLedger) -> Vec<bloodycontext.DagNode> {
+pub fn DagLedger.active_nodes(d: DagLedger) -> Vec<kakera.DagNode> {
     let ids = d.active_lineage_ids()
-    let out: Vec<bloodycontext.DagNode> = Vec.with_capacity(ids.len())
+    let out: Vec<kakera.DagNode> = Vec.with_capacity(ids.len())
     for id in ids {
         if d.nodes.get_cloned(id.raw) is .Some(n) {
             out.push(move n)
@@ -492,10 +492,10 @@ pub fn DagLedger.active_nodes(d: DagLedger) -> Vec<bloodycontext.DagNode> {
 }
 
 /// Returns all node IDs across active and inactive branches in sorted ascending order.
-pub fn DagLedger.all_node_ids(d: DagLedger) -> Vec<bloodycontext.NodeId> {
-    let out: Vec<bloodycontext.NodeId> = Vec.with_capacity(d.nodes.len())
+pub fn DagLedger.all_node_ids(d: DagLedger) -> Vec<kakera.NodeId> {
+    let out: Vec<kakera.NodeId> = Vec.with_capacity(d.nodes.len())
     d.nodes.for_each { k, _ =>
-        out.push(bloodycontext.NodeId.new(k))
+        out.push(kakera.NodeId.new(k))
     }
     out.sort()
     out
@@ -508,9 +508,9 @@ pub fn DagLedger.len(d: DagLedger) -> u64 {
 /// Lowest common ancestor of two DAG nodes in O(depth).
 pub fn DagLedger.lowest_common_ancestor(
     d: DagLedger,
-    a: bloodycontext.NodeId,
-    b: bloodycontext.NodeId,
-) -> Option<bloodycontext.NodeId> {
+    a: kakera.NodeId,
+    b: kakera.NodeId,
+) -> Option<kakera.NodeId> {
     let anc_a: Set<u64> = Set.new()
     for id in d.lineage_ids_from(a) {
         anc_a.insert(id.raw)
@@ -530,7 +530,7 @@ pub fn DagLedger.lowest_common_ancestor(
 pub fn DagLedger.lowest_clean_ancestor(
     d: DagLedger,
     unresolved_errors: Set<u64>,
-) -> Option<bloodycontext.NodeId> {
+) -> Option<kakera.NodeId> {
     let lineage = d.active_lineage_ids()
     if lineage.is_empty() { return .None }
     for i in 0..lineage.len() {
@@ -566,13 +566,13 @@ pub fn DagLedger.full_span_count(d: DagLedger) -> u64 {
 
 /// Tree-MSA Heavy-Light Decomposition (iterative post-order mass + pre-order heavy-path-first DFS)
 /// maximizing contiguous KV prefix sharing across multi-branch trajectories.
-pub fn DagLedger.heavy_path_order(d: DagLedger) -> Vec<bloodycontext.NodeId> {
+pub fn DagLedger.heavy_path_order(d: DagLedger) -> Vec<kakera.NodeId> {
     let all_ids = d.all_node_ids()
     if all_ids.is_empty() { return [] }
     let children: Map<u64, Vec<u64>> = Map.new()
     let roots: Vec<u64> = []
     for id in all_ids {
-        let p_opt: Option<bloodycontext.NodeId> = match d.nodes.get_view(id.raw) {
+        let p_opt: Option<kakera.NodeId> = match d.nodes.get_view(id.raw) {
             .Some(n) => n.parent_id
             .None => Option.None
         }
@@ -632,7 +632,7 @@ pub fn DagLedger.heavy_path_order(d: DagLedger) -> Vec<bloodycontext.NodeId> {
     }
 
     // Iterative heavy-path-first pre-order DFS.
-    let out: Vec<bloodycontext.NodeId> = Vec.with_capacity(all_ids.len())
+    let out: Vec<kakera.NodeId> = Vec.with_capacity(all_ids.len())
     let dfs: Vec<u64> = []
     let ri = roots.len()
     while ri > 0 {
@@ -641,7 +641,7 @@ pub fn DagLedger.heavy_path_order(d: DagLedger) -> Vec<bloodycontext.NodeId> {
     }
     while dfs.len() > 0 {
         let u = dfs.pop() catch { std.NotFound { .. } => break }
-        out.push(bloodycontext.NodeId.new(u))
+        out.push(kakera.NodeId.new(u))
         if children.get_cloned(u) is .Some(mut_ch) {
             let sorted_ch = move mut_ch
             sorted_ch.sort_by { a, b =>
@@ -675,14 +675,14 @@ pub struct CatalogEntry {
 /// Scored search result returned by `InvertedIndex.search_session`.
 @derive(Show, std.Json)
 pub struct SessionSearchHit {
-    pub node_id: bloodycontext.NodeId
+    pub node_id: kakera.NodeId
     pub score: f64
     pub snippet: str
 }
 
 /// Pure-Blood indexed document record for cold session search.
 priv struct IndexedDoc {
-    pub node_id: bloodycontext.NodeId
+    pub node_id: kakera.NodeId
     pub symbols_text: str
     pub body_text: str
     pub sym_tf: Map<str, u64>
@@ -712,7 +712,7 @@ pub fn InvertedIndex.new() -> InvertedIndex {
 }
 
 priv fn is_path_token_char(b: u8) -> bool {
-    bloodycontext.is_ascii_alnum(b) || b == '_' || b == '-' || b == ':' || b == '/' || b == '.'
+    kakera.is_ascii_alnum(b) || b == '_' || b == '-' || b == ':' || b == '/' || b == '.'
 }
 
 /// Tokenizes preserving path/identifier characters (`keep_path = true`) or splitting sub-tokens (`keep_path = false`).
@@ -722,11 +722,11 @@ pub fn tokenize_search_terms(text: str, keep_path: bool) -> Vec<str> {
     let n = bytes.len()
     let i: u64 = 0
     while i < n {
-        while i < n && !(if keep_path { is_path_token_char(bytes[i]) } else { bloodycontext.is_ascii_alnum(bytes[i]) }) {
+        while i < n && !(if keep_path { is_path_token_char(bytes[i]) } else { kakera.is_ascii_alnum(bytes[i]) }) {
             i += 1
         }
         let start = i
-        while i < n && (if keep_path { is_path_token_char(bytes[i]) } else { bloodycontext.is_ascii_alnum(bytes[i]) }) {
+        while i < n && (if keep_path { is_path_token_char(bytes[i]) } else { kakera.is_ascii_alnum(bytes[i]) }) {
             i += 1
         }
         if i > start {
@@ -760,7 +760,7 @@ priv fn count_dual_terms(text: str) -> (Map<str, u64>, u64) {
 
 pub fn InvertedIndex.index_node(
     mut idx: InvertedIndex,
-    node_id: bloodycontext.NodeId,
+    node_id: kakera.NodeId,
     symbols_text: str,
     body_text: str,
 ) {
@@ -809,7 +809,7 @@ priv fn remove_posting(mut postings: Map<str, Set<u64>>, term: str, raw_id: u64)
     }
 }
 
-pub fn InvertedIndex.remove_node(mut idx: InvertedIndex, node_id: bloodycontext.NodeId) -> bool {
+pub fn InvertedIndex.remove_node(mut idx: InvertedIndex, node_id: kakera.NodeId) -> bool {
     match idx.docs.remove(node_id.raw) {
         .Some(doc) => {
             idx.total_doc_len = idx.total_doc_len.saturating_sub(doc.doc_len)
@@ -904,7 +904,7 @@ pub fn InvertedIndex.search_session(
                 let sc = score_doc_bm25(idx, doc, path_terms, false)
                 if sc > 0.0 {
                     stage1.push(SessionSearchHit {
-                        node_id: bloodycontext.NodeId.new(nid)
+                        node_id: kakera.NodeId.new(nid)
                         score: sc
                         snippet: build_snippet(doc.body_text, path_terms)
                     })
@@ -912,7 +912,7 @@ pub fn InvertedIndex.search_session(
             }
         }
         stage1.sort_by { a, b =>
-            let c = bloodycontext.cmp_f64_desc(a.score, b.score)
+            let c = kakera.cmp_f64_desc(a.score, b.score)
             if c != .Equal { c } else { a.node_id.cmp(b.node_id) }
         }
         for h in move stage1 {
@@ -944,7 +944,7 @@ pub fn InvertedIndex.search_session(
                 let sc = score_doc_bm25(idx, doc, path_terms, true)
                 if sc > 0.0 {
                     stage2.push(SessionSearchHit {
-                        node_id: bloodycontext.NodeId.new(nid)
+                        node_id: kakera.NodeId.new(nid)
                         score: sc
                         snippet: build_snippet(doc.body_text, path_terms)
                     })
@@ -952,7 +952,7 @@ pub fn InvertedIndex.search_session(
             }
         }
         stage2.sort_by { a, b =>
-            let c = bloodycontext.cmp_f64_desc(a.score, b.score)
+            let c = kakera.cmp_f64_desc(a.score, b.score)
             if c != .Equal { c } else { a.node_id.cmp(b.node_id) }
         }
         for h in move stage2 {
@@ -986,14 +986,14 @@ pub fn InvertedIndex.search_session(
             let sc = score_doc_bm25(idx, doc, or_terms, true)
             if sc > 0.0 {
                 stage3.push(SessionSearchHit {
-                    node_id: bloodycontext.NodeId.new(nid)
+                    node_id: kakera.NodeId.new(nid)
                     score: sc
                     snippet: build_snippet(doc.body_text, or_terms)
                 })
             }
         }
         stage3.sort_by { a, b =>
-            let c = bloodycontext.cmp_f64_desc(a.score, b.score)
+            let c = kakera.cmp_f64_desc(a.score, b.score)
             if c != .Equal { c } else { a.node_id.cmp(b.node_id) }
         }
         for h in move stage3 {
@@ -1053,7 +1053,7 @@ pub fn InvertedIndex.discover_catalog(
         }
     }
     scored.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { a.0.id.cmp(b.0.id) }
     }
     let out: Vec<(CatalogEntry, f64)> = []
@@ -1064,14 +1064,14 @@ pub fn InvertedIndex.discover_catalog(
     out
 }
 
-priv fn test_user_node(turn: u64, toks: u64, txt: str) -> bloodycontext.DagNode {
-    bloodycontext.DagNode {
-        id: bloodycontext.NodeId.new(0), parent_id: .None, branch_id: "",
+priv fn test_user_node(turn: u64, toks: u64, txt: str) -> kakera.DagNode {
+    kakera.DagNode {
+        id: kakera.NodeId.new(0), parent_id: .None, branch_id: "",
         turn_index: turn, user_turn_epoch: 1,
-        kind: bloodycontext.NodeKind.User { text: txt.clone(), constraints: [], is_pinned_constraint: false },
+        kind: kakera.NodeKind.User { text: txt.clone(), constraints: [], is_pinned_constraint: false },
         token_count: toks, raw_bytes: txt.len(), density_rho: 0.5,
         causal_parents: [], pinned_override: false,
-        stability_zone: bloodycontext.StabilityZone.Zone1Stable,
+        stability_zone: kakera.StabilityZone.Zone1Stable,
         extracted_symbols: [], referenced_resources: [], marked_dead: false
     }
 }
@@ -1093,7 +1093,7 @@ test "ledger: MerkleStore, FastCDC partial alias, DagLedger HLD/LCA, and Inverte
     }
     let edited = base.replace("fn handler_40(x: u64) -> u64 { x + 40 }", "fn handler_40(x: u64) -> u64 { x * 999 }")
     let eh = hash_str(edited)
-    let alias = render_fastcdc_partial_alias(bloodycontext.NodeId.new(7), base, edited, eh)
+    let alias = render_fastcdc_partial_alias(kakera.NodeId.new(7), base, edited, eh)
     assert alias is .Some(body) && body.contains("LATTICE_CDC_PARTIAL_ALIAS") && body.contains("999")
 
     // DagLedger branching + LCA + HLD

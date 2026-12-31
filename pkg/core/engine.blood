@@ -1,4 +1,4 @@
-namespace bloodycontext.engine
+namespace kakera.engine
 
 // Layer 8: Thin `Engine` Orchestrator Composing 5 Clean Coordinators (`caps: []`, zero FFI!)
 //   1. `LedgerCoordinator`     (DagLedger, MerkleStore, InvertedIndex)
@@ -12,58 +12,58 @@ namespace bloodycontext.engine
 // ============================================================================
 
 pub struct LedgerCoordinator {
-    pub ledger: bloodycontext.ledger.DagLedger
-    pub merkle: bloodycontext.ledger.MerkleStore
-    pub search: bloodycontext.ledger.InvertedIndex
+    pub ledger: kakera.ledger.DagLedger
+    pub merkle: kakera.ledger.MerkleStore
+    pub search: kakera.ledger.InvertedIndex
 }
 
 pub struct AnalysisCoordinator {
-    pub ssa: bloodycontext.compiler.SsaTracker
-    pub pdg: bloodycontext.compiler.Pdg
-    pub tms: bloodycontext.compiler.TruthMaintenanceGraph
-    pub glossary: bloodycontext.compiler.GlossaryGraph
-    pub bitemporal: bloodycontext.compiler.BitemporalIndex
-    pub phase_detector: bloodycontext.info.PhaseBoundaryDetector
+    pub ssa: kakera.compiler.SsaTracker
+    pub pdg: kakera.compiler.Pdg
+    pub tms: kakera.compiler.TruthMaintenanceGraph
+    pub glossary: kakera.compiler.GlossaryGraph
+    pub bitemporal: kakera.compiler.BitemporalIndex
+    pub phase_detector: kakera.info.PhaseBoundaryDetector
 }
 
 pub struct GovernanceCoordinator {
-    pub guard: bloodycontext.governance.InvariantGuard
-    pub dox: bloodycontext.governance.ContractLattice
-    pub trust: bloodycontext.governance.TrustLattice
-    pub decisions: bloodycontext.governance.DecisionLedger
-    pub memory_bank: bloodycontext.governance.MemoryBank
-    pub concepts: bloodycontext.governance.ConceptGraph
-    pub change_contracts: bloodycontext.governance.ChangeContractLedger
-    pub observations: bloodycontext.governance.ObservationalMemoryLog
-    pub temporal: bloodycontext.governance.TemporalCouplingGraph
-    pub ttsr: bloodycontext.adapters.TtsrEngine
-    pub subagents: bloodycontext.adapters.SubagentCoordinator
-    pub profile: bloodycontext.adapters.DualTimescaleProfile
+    pub guard: kakera.governance.InvariantGuard
+    pub dox: kakera.governance.ContractLattice
+    pub trust: kakera.governance.TrustLattice
+    pub decisions: kakera.governance.DecisionLedger
+    pub memory_bank: kakera.governance.MemoryBank
+    pub concepts: kakera.governance.ConceptGraph
+    pub change_contracts: kakera.governance.ChangeContractLedger
+    pub observations: kakera.governance.ObservationalMemoryLog
+    pub temporal: kakera.governance.TemporalCouplingGraph
+    pub ttsr: kakera.adapters.TtsrEngine
+    pub subagents: kakera.adapters.SubagentCoordinator
+    pub profile: kakera.adapters.DualTimescaleProfile
 }
 
 pub struct IndexCoordinator {
-    pub bm25: bloodycontext.info.CorpusBm25
-    pub ppmi: bloodycontext.info.PpmiAssociationIndex
-    pub engram: bloodycontext.info.EngramPhraseIndex
-    pub graph: bloodycontext.graph.ContextGraph
-    pub hypermem: bloodycontext.graph.HyperMemIndex
-    pub repo_map: bloodycontext.graph.RepoMap
-    pub ward_tree: bloodycontext.graph.ClosedBlockWardTree
-    pub tool_router: bloodycontext.adapters.ToolSkillRouter
+    pub bm25: kakera.info.CorpusBm25
+    pub ppmi: kakera.info.PpmiAssociationIndex
+    pub engram: kakera.info.EngramPhraseIndex
+    pub graph: kakera.graph.ContextGraph
+    pub hypermem: kakera.graph.HyperMemIndex
+    pub repo_map: kakera.graph.RepoMap
+    pub ward_tree: kakera.graph.ClosedBlockWardTree
+    pub tool_router: kakera.adapters.ToolSkillRouter
 }
 
 pub struct ScheduleCoordinator {
-    pub ingress: bloodycontext.IngressGate
-    pub cache: bloodycontext.cache.AdaptiveCachePrior
-    pub lookahead: bloodycontext.cache.TransitionLookaheadTable
-    pub survival: bloodycontext.cache.CacheScoutSurvivalTracker
-    pub lazy_sweep: bloodycontext.cache.LazySweepScheduler
-    pub controller: bloodycontext.control.OnlineController
-    pub loop_guard: bloodycontext.control.LoopGuard
-    pub telemetry: bloodycontext.control.ToolTelemetryMatrix
-    pub task_classifier: bloodycontext.control.TaskDifficultyClassifier
-    pub tito: bloodycontext.adapters.TitoWireCache
-    pub aligner: bloodycontext.adapters.PrefixCacheAligner
+    pub ingress: kakera.IngressGate
+    pub cache: kakera.cache.AdaptiveCachePrior
+    pub lookahead: kakera.cache.TransitionLookaheadTable
+    pub survival: kakera.cache.CacheScoutSurvivalTracker
+    pub lazy_sweep: kakera.cache.LazySweepScheduler
+    pub controller: kakera.control.OnlineController
+    pub loop_guard: kakera.control.LoopGuard
+    pub telemetry: kakera.control.ToolTelemetryMatrix
+    pub task_classifier: kakera.control.TaskDifficultyClassifier
+    pub tito: kakera.adapters.TitoWireCache
+    pub aligner: kakera.adapters.PrefixCacheAligner
 }
 
 // ============================================================================
@@ -72,7 +72,7 @@ pub struct ScheduleCoordinator {
 
 @derive(Show, std.Json)
 pub struct IngestResult {
-    pub node_id: bloodycontext.NodeId
+    pub node_id: kakera.NodeId
     pub turn_index: u64
     pub token_count: u64
     pub was_crushed: bool
@@ -81,12 +81,12 @@ pub struct IngestResult {
     pub phase_shifted: bool
     pub fault_detected: bool
     pub ssa_kills: u64
-    pub loop_verdict: bloodycontext.control.LoopVerdict
+    pub loop_verdict: kakera.control.LoopVerdict
 }
 
 @derive(Show, std.Json)
 pub struct MaterializedPrompt {
-    pub wire: bloodycontext.adapters.ProviderWirePayload
+    pub wire: kakera.adapters.ProviderWirePayload
     pub selected_node_ids: Vec<u64>
     pub evicted_node_ids: Vec<u64>
     pub ssd_tier_node_ids: Vec<u64>
@@ -97,7 +97,7 @@ pub struct MaterializedPrompt {
     pub est_turn_cost_usd: f64
     pub sweep_executed: bool
     pub rewrite_stage_reached: u64
-    pub attributions: Vec<bloodycontext.optimizer.NodeAttribution>
+    pub attributions: Vec<kakera.optimizer.NodeAttribution>
 }
 
 @derive(Show, std.Json)
@@ -136,8 +136,8 @@ pub struct SubtaskFrame {
 }
 
 pub struct Engine {
-    pub model: bloodycontext.ModelSpec
-    pub config: bloodycontext.EngineConfig
+    pub model: kakera.ModelSpec
+    pub config: kakera.EngineConfig
     pub namespace_id: str
     pub cache_salt_secret: str
     pub system_prompt: str
@@ -151,17 +151,17 @@ pub struct Engine {
     pub live_set: Set<u64>
     pub evicted_set: Set<u64>
     pub ssd_set: Set<u64>
-    pub last_attributions: Vec<bloodycontext.optimizer.NodeAttribution>
+    pub last_attributions: Vec<kakera.optimizer.NodeAttribution>
     pub cumulative_cost_usd: f64
     pub total_kv_hit_tokens: u64
     pub total_prompt_tokens: u64
     pub last_prompt_bytes: u64
     pub last_query_hint: str
     pub active_paths: Vec<str>
-    pub active_goal_node: Option<bloodycontext.NodeId>
-    pub active_skill_nodes: std.OrderedMap<str, bloodycontext.NodeId>
-    pub active_spec_nodes: std.OrderedMap<str, bloodycontext.NodeId>
-    pub shared_context: std.OrderedMap<str, bloodycontext.governance.SharedContextEntry>
+    pub active_goal_node: Option<kakera.NodeId>
+    pub active_skill_nodes: std.OrderedMap<str, kakera.NodeId>
+    pub active_spec_nodes: std.OrderedMap<str, kakera.NodeId>
+    pub shared_context: std.OrderedMap<str, kakera.governance.SharedContextEntry>
     pub subtask_stack: Vec<SubtaskFrame>
     priv skill_unloaded_epoch: Map<u64, u64>
     priv spec_shipped_epoch: Map<u64, u64>
@@ -175,7 +175,7 @@ pub struct Engine {
     priv obs_zone1_reflected_epoch: u64
 }
 
-pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineConfig) -> Engine {
+pub fn Engine.new(model: kakera.ModelSpec, config: kakera.EngineConfig) -> Engine {
     let sweet = std.num.min(model.effective_window, model.usable_window())
     Engine {
         model: model.clone()
@@ -186,54 +186,54 @@ pub fn Engine.new(model: bloodycontext.ModelSpec, config: bloodycontext.EngineCo
         turn_index: 0
         user_turn_epoch: 0
         ledger_c: LedgerCoordinator {
-            ledger: bloodycontext.ledger.DagLedger.new()
-            merkle: bloodycontext.ledger.MerkleStore.new()
-            search: bloodycontext.ledger.InvertedIndex.new()
+            ledger: kakera.ledger.DagLedger.new()
+            merkle: kakera.ledger.MerkleStore.new()
+            search: kakera.ledger.InvertedIndex.new()
         }
         analysis: AnalysisCoordinator {
-            ssa: bloodycontext.compiler.SsaTracker.new()
-            pdg: bloodycontext.compiler.Pdg.new()
-            tms: bloodycontext.compiler.TruthMaintenanceGraph.new()
-            glossary: bloodycontext.compiler.GlossaryGraph.new()
-            bitemporal: bloodycontext.compiler.BitemporalIndex.new()
-            phase_detector: bloodycontext.info.PhaseBoundaryDetector.new()
+            ssa: kakera.compiler.SsaTracker.new()
+            pdg: kakera.compiler.Pdg.new()
+            tms: kakera.compiler.TruthMaintenanceGraph.new()
+            glossary: kakera.compiler.GlossaryGraph.new()
+            bitemporal: kakera.compiler.BitemporalIndex.new()
+            phase_detector: kakera.info.PhaseBoundaryDetector.new()
         }
         gov: GovernanceCoordinator {
-            guard: bloodycontext.governance.InvariantGuard.new()
-            dox: bloodycontext.governance.ContractLattice.new()
-            trust: bloodycontext.governance.TrustLattice.new()
-            decisions: bloodycontext.governance.DecisionLedger.new()
-            memory_bank: bloodycontext.governance.MemoryBank.new()
-            concepts: bloodycontext.governance.ConceptGraph.new()
-            change_contracts: bloodycontext.governance.ChangeContractLedger.new()
-            observations: bloodycontext.governance.ObservationalMemoryLog.new()
-            temporal: bloodycontext.governance.TemporalCouplingGraph.new()
-            ttsr: bloodycontext.adapters.TtsrEngine.new()
-            subagents: bloodycontext.adapters.SubagentCoordinator.new()
-            profile: bloodycontext.adapters.DualTimescaleProfile.new()
+            guard: kakera.governance.InvariantGuard.new()
+            dox: kakera.governance.ContractLattice.new()
+            trust: kakera.governance.TrustLattice.new()
+            decisions: kakera.governance.DecisionLedger.new()
+            memory_bank: kakera.governance.MemoryBank.new()
+            concepts: kakera.governance.ConceptGraph.new()
+            change_contracts: kakera.governance.ChangeContractLedger.new()
+            observations: kakera.governance.ObservationalMemoryLog.new()
+            temporal: kakera.governance.TemporalCouplingGraph.new()
+            ttsr: kakera.adapters.TtsrEngine.new()
+            subagents: kakera.adapters.SubagentCoordinator.new()
+            profile: kakera.adapters.DualTimescaleProfile.new()
         }
         index: IndexCoordinator {
-            bm25: bloodycontext.info.CorpusBm25.new()
-            ppmi: bloodycontext.info.PpmiAssociationIndex.new()
-            engram: bloodycontext.info.EngramPhraseIndex.new()
-            graph: bloodycontext.graph.ContextGraph.new()
-            hypermem: bloodycontext.graph.HyperMemIndex.new()
-            repo_map: bloodycontext.graph.RepoMap.new()
-            ward_tree: bloodycontext.graph.ClosedBlockWardTree.new_with_mode(4, 8, 6, config.flags.graph.basinkv_dual_sphere)
-            tool_router: bloodycontext.adapters.ToolSkillRouter.new()
+            bm25: kakera.info.CorpusBm25.new()
+            ppmi: kakera.info.PpmiAssociationIndex.new()
+            engram: kakera.info.EngramPhraseIndex.new()
+            graph: kakera.graph.ContextGraph.new()
+            hypermem: kakera.graph.HyperMemIndex.new()
+            repo_map: kakera.graph.RepoMap.new()
+            ward_tree: kakera.graph.ClosedBlockWardTree.new_with_mode(4, 8, 6, config.flags.graph.basinkv_dual_sphere)
+            tool_router: kakera.adapters.ToolSkillRouter.new()
         }
         sched: ScheduleCoordinator {
-            ingress: bloodycontext.IngressGate.new()
-            cache: bloodycontext.cache.AdaptiveCachePrior.new(sweet)
-            lookahead: bloodycontext.cache.TransitionLookaheadTable.new()
-            survival: bloodycontext.cache.CacheScoutSurvivalTracker.new(.Auto)
-            lazy_sweep: bloodycontext.cache.LazySweepScheduler.new()
-            controller: bloodycontext.control.OnlineController.new()
-            loop_guard: bloodycontext.control.LoopGuard.new()
-            telemetry: bloodycontext.control.ToolTelemetryMatrix.new()
-            task_classifier: bloodycontext.control.TaskDifficultyClassifier.new()
-            tito: bloodycontext.adapters.TitoWireCache.new()
-            aligner: bloodycontext.adapters.PrefixCacheAligner.new()
+            ingress: kakera.IngressGate.new()
+            cache: kakera.cache.AdaptiveCachePrior.new(sweet)
+            lookahead: kakera.cache.TransitionLookaheadTable.new()
+            survival: kakera.cache.CacheScoutSurvivalTracker.new(.Auto)
+            lazy_sweep: kakera.cache.LazySweepScheduler.new()
+            controller: kakera.control.OnlineController.new()
+            loop_guard: kakera.control.LoopGuard.new()
+            telemetry: kakera.control.ToolTelemetryMatrix.new()
+            task_classifier: kakera.control.TaskDifficultyClassifier.new()
+            tito: kakera.adapters.TitoWireCache.new()
+            aligner: kakera.adapters.PrefixCacheAligner.new()
         }
         live_set: Set.new()
         evicted_set: Set.new()
@@ -269,12 +269,12 @@ pub fn Engine.with_namespace(mut e: Engine, ns: str, salt_secret: str) {
 }
 
 pub fn Engine.set_system_prompt(mut e: Engine, prompt: str) {
-    e.system_prompt = bloodycontext.sanitize_utf8(prompt)
+    e.system_prompt = kakera.sanitize_utf8(prompt)
     // Also persist as Zone0Immutable root node if DAG is empty.
     if e.ledger_c.ledger.len() == 0 && !e.system_prompt.is_empty() {
         let toks = e.sched.ingress.estimate_tokens(e.system_prompt)
-        let n = bloodycontext.DagNode {
-            id: bloodycontext.NodeId.new(0)
+        let n = kakera.DagNode {
+            id: kakera.NodeId.new(0)
             parent_id: .None
             branch_id: e.ledger_c.ledger.active_branch()
             turn_index: 0
@@ -295,14 +295,14 @@ pub fn Engine.set_system_prompt(mut e: Engine, prompt: str) {
         }
         if (try e.ledger_c.ledger.append(move n)).ok() is .Some(nid) {
             let _ = e.live_set.insert(nid.raw)
-            let _ = e.gov.trust.register_node(nid, e.system_prompt, bloodycontext.governance.IfcLabel.system())
+            let _ = e.gov.trust.register_node(nid, e.system_prompt, kakera.governance.IfcLabel.system())
             e.gov.guard.pin(nid, "system_zone0", "", 0, 1_000_000, true)
             e.index.graph.register_typed_node(nid.raw, .System, [.Pinned], "system_prompt", 0, 0)
         }
     }
 }
 
-priv fn parse_optional_span(args_json: str) -> Option<bloodycontext.LineSpan> {
+priv fn parse_optional_span(args_json: str) -> Option<kakera.LineSpan> {
     let parsed = try { std.json.Value.parse(args_json)? } catch { std.json.Bad { .. } => return .None }
     let start_opt: Option<u64> = match parsed.get_view("start_line") {
         .Some(v) => v.as_u64()
@@ -313,7 +313,7 @@ priv fn parse_optional_span(args_json: str) -> Option<bloodycontext.LineSpan> {
         .None => match parsed.get_view("EndLine") { .Some(v2) => v2.as_u64(), .None => .None }
     }
     match (start_opt, end_opt) {
-        (.Some(s), .Some(e)) => .Some(bloodycontext.LineSpan.new(s, e))
+        (.Some(s), .Some(e)) => .Some(kakera.LineSpan.new(s, e))
         _ => .None
     }
 }
@@ -321,12 +321,12 @@ priv fn parse_optional_span(args_json: str) -> Option<bloodycontext.LineSpan> {
 priv fn fast_density(mut e: Engine, text: str) -> f64 {
     // Fast-path: skip Zstd frame setup on tiny < 256B conversational turns; reuse Engine's persistent ZstdScratch!
     if text.len() < 256 {
-        return std.f64.clamp(bloodycontext.info.shannon_entropy_ratio(text), 0.15, 1.0)
+        return std.f64.clamp(kakera.info.shannon_entropy_ratio(text), 0.15, 1.0)
     }
     e.sched.ingress.measure_density(text)
 }
 
-priv fn index_dag_node(mut e: Engine, node: bloodycontext.DagNode) {
+priv fn index_dag_node(mut e: Engine, node: kakera.DagNode) {
     let nid = node.id
     let text = node.searchable_text()
     let sym_str = std.text.join(node.extracted_symbols, " ")
@@ -390,7 +390,7 @@ priv fn bounded_prefix_str(s: str, max_bytes: u64) -> str {
 
 priv fn track_active_paths(mut e: Engine, text: str) {
     let sample = bounded_prefix_str(text, 4_096)
-    for p in bloodycontext.transform.extract_file_paths(sample) {
+    for p in kakera.transform.extract_file_paths(sample) {
         if !e.active_paths.contains(p) {
             e.active_paths.push(p.clone())
         }
@@ -438,11 +438,11 @@ priv fn is_distinctive_camel_entity(s: str) -> bool {
 /// `MentionsEntity`, `DecidedBecause`) during live ingestion!
 priv fn wire_v9_typed_edges(
     mut e: Engine,
-    nid: bloodycontext.NodeId,
+    nid: kakera.NodeId,
     turn: u64,
     text: str,
     syms: [str],
-    ref_res: [bloodycontext.ResourceKey],
+    ref_res: [kakera.ResourceKey],
     is_error: bool,
     is_decision: bool,
 ) {
@@ -504,7 +504,7 @@ priv fn wire_v9_typed_edges(
     }
     // 2b. LazyGraphRAG (v12) multi-word technical noun-phrase co-occurrence edges (`"clock skew"`, `"connection pool"`):
     if e.config.flags.graph.graphrag_drift_claims {
-        let phrs = bloodycontext.graph.extract_noun_phrases(text)
+        let phrs = kakera.graph.extract_noun_phrases(text)
         let phr_lim = std.num.min(phrs.len(), 8)
         for pi in 0..phr_lim {
             let pk = "np:${phrs[pi]}"
@@ -598,12 +598,12 @@ priv fn is_upper_const_ident(s: str) -> bool {
 /// lose security/invariant tokens to boilerplate header keys!
 priv fn synthesize_v14_hyperedge(
     mut e: Engine,
-    nid: bloodycontext.NodeId,
+    nid: kakera.NodeId,
     turn: u64,
     kind: str,
     text: str,
     syms: [str],
-    ref_res: [bloodycontext.ResourceKey],
+    ref_res: [kakera.ResourceKey],
     extra_nodes: [u64],
     confidence: f64,
 ) {
@@ -619,7 +619,7 @@ priv fn synthesize_v14_hyperedge(
             if pl.len() >= 3 && seen.insert(pl.clone()) { ents.push(move pl) }
         }
     }
-    for fp in bloodycontext.transform.extract_file_paths(text) {
+    for fp in kakera.transform.extract_file_paths(text) {
         let pl = std.text.ascii_lower_str(fp.trim().replace("\\", "/"))
         if pl.len() >= 3 && seen.insert(pl.clone()) { ents.push(move pl) }
         if ents.len() >= 8 { break }
@@ -640,7 +640,7 @@ priv fn synthesize_v14_hyperedge(
     }
 
     // Tier 3: LazyGraphRAG multi-word technical noun phrases ("clock skew", "connection pool", etc.)
-    for phr in bloodycontext.graph.extract_noun_phrases(text) {
+    for phr in kakera.graph.extract_noun_phrases(text) {
         if phr.len() >= 5 && seen.insert(phr.clone()) {
             priority_markers.push(phr.clone())
             ents.push(phr.clone())
@@ -662,7 +662,7 @@ priv fn synthesize_v14_hyperedge(
         }
     }
     if ents.len() < 2 {
-        for (fk, fv, _) in bloodycontext.graph.extract_declarative_facts_ex(text, true) {
+        for (fk, fv, _) in kakera.graph.extract_declarative_facts_ex(text, true) {
             let kl = std.text.ascii_lower_str(fk)
             let vl = std.text.ascii_lower_str(fv)
             if kl.len() >= 3 && seen.insert(kl.clone()) { ents.push(move kl) }
@@ -704,7 +704,7 @@ priv fn synthesize_v14_hyperedge(
 }
 
 /// Applies Graphiti bi-temporal declarative fact resolution & non-destructive supersession!
-priv fn apply_graphiti_fact_resolution(mut e: Engine, nid: bloodycontext.NodeId, turn: u64, text: str) {
+priv fn apply_graphiti_fact_resolution(mut e: Engine, nid: kakera.NodeId, turn: u64, text: str) {
     if !e.config.flags.graph.graphiti_fact_supersession { return }
     let fres = e.index.graph.record_facts_from_text_ex(nid.raw, turn, text, e.config.flags.graph.indexed_project_graph)
     if fres.superseded_nodes.is_empty() { return }
@@ -713,7 +713,7 @@ priv fn apply_graphiti_fact_resolution(mut e: Engine, nid: bloodycontext.NodeId,
         e.sched.tito.invalidate(old_nid)
     }
     for old_nid in fres.fully_superseded_nodes {
-        if e.ledger_c.ledger.get_cloned(bloodycontext.NodeId.new(old_nid)) is .Some(on) {
+        if e.ledger_c.ledger.get_cloned(kakera.NodeId.new(old_nid)) is .Some(on) {
             on.add_badge(.Superseded)
             let is_protected_pin = on.pinned_override || on.stability_zone == .Zone0Immutable
                 || on.stability_zone == .Zone1Stable || on.has_badge(.Turn1Anchor)
@@ -728,7 +728,7 @@ priv fn apply_graphiti_fact_resolution(mut e: Engine, nid: bloodycontext.NodeId,
 
 /// Primary ingestion pipeline: accepts any `TurnEvent`, runs UTF-8 sanitize, Reverse CAPTCHA / IFC,
 /// IngressGate + live-zone structural crush, SSA / PDG / Graph / Info / Cache / LoopGuard / PhaseDetector!
-pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestResult {
+pub fn Engine.ingest(mut e: Engine, event: kakera.TurnEvent) -> IngestResult {
     e.turn_index += 1
     let turn = e.turn_index
     let mut_fault = false
@@ -737,12 +737,12 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
     let mut_spilled = false
     let mut_quar = false
     let mut_phase = false
-    let mut_loop = bloodycontext.control.LoopVerdict.Healthy
+    let mut_loop = kakera.control.LoopVerdict.Healthy
 
     match event {
         .SystemPromptRefresh { new_system_prompt } => {
             e.set_system_prompt(new_system_prompt)
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: e.sched.ingress.estimate_tokens(e.system_prompt),
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -753,7 +753,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             e.model = new_spec.clone()
             let sweet = std.num.min(new_spec.effective_window, new_spec.usable_window())
             e.sched.cache.target_tokens = std.num.max(sweet, 1_024)
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -762,7 +762,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         }
         .RegisterContract { scope_path, markdown } => {
             let _ = e.gov.dox.register_file(scope_path, markdown)
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -794,7 +794,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
         }
         .RecordDecision { scenario, choice, rationale, premises, .. } => {
-            let src = if premises.is_empty() { e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0) } else { premises[0] }
+            let src = if premises.is_empty() { e.ledger_c.ledger.head() ?? kakera.NodeId.new(0) } else { premises[0] }
             let _ = e.gov.decisions.record_decision(scenario, choice, rationale, turn, src, [])
             if e.config.flags.graph.unified_typed_context_graph && src.raw > 0 {
                 e.index.graph.add_badge(src.raw, .Verified)
@@ -820,17 +820,17 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         }
         .SkillLoaded { skill_name, summary, instructions, triggers } => {
             let clean_name = skill_name.trim()
-            let clean_sum = bloodycontext.sanitize_utf8(summary)
-            let clean_inst = bloodycontext.sanitize_utf8(instructions)
+            let clean_sum = kakera.sanitize_utf8(summary)
+            let clean_inst = kakera.sanitize_utf8(instructions)
             let mh = e.ledger_c.merkle.put(clean_inst)
             let full_txt = "[SKILL_ACTIVE name=$clean_name ref=${mh.uri()}] $clean_sum\n$clean_inst"
             let toks = e.sched.ingress.estimate_tokens(full_txt)
-            let syms = bloodycontext.transform.extract_code_identifiers(bounded_prefix_str(clean_inst, 4_096))
+            let syms = kakera.transform.extract_code_identifiers(bounded_prefix_str(clean_inst, 4_096))
             for tr in triggers {
                 if !syms.contains(tr) { syms.push(tr.clone()) }
             }
-            let node = bloodycontext.DagNode {
-                id: bloodycontext.NodeId.new(0)
+            let node = kakera.DagNode {
+                id: kakera.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
                 branch_id: e.ledger_c.ledger.active_branch()
                 turn_index: turn
@@ -857,8 +857,8 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 badges: [.ActiveSkill]
                 resolution: .L3Full
             }
-            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
-            let _ = e.gov.trust.register_node(nid, full_txt, bloodycontext.governance.IfcLabel.verified_tool())
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? kakera.NodeId.new(0)
+            let _ = e.gov.trust.register_node(nid, full_txt, kakera.governance.IfcLabel.verified_tool())
             let _ = e.live_set.insert(nid.raw)
             e.active_skill_nodes.insert(clean_name.clone(), nid)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
@@ -878,11 +878,11 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         }
         .SkillUnloaded { skill_name, .. } => {
             let clean_name = skill_name.trim()
-            let target_id: Option<bloodycontext.NodeId> = e.active_skill_nodes.remove(clean_name)
+            let target_id: Option<kakera.NodeId> = e.active_skill_nodes.remove(clean_name)
             let found_id = match target_id {
                 .Some(id) => id
                 .None => {
-                    let scan_id = bloodycontext.NodeId.new(0)
+                    let scan_id = kakera.NodeId.new(0)
                     for n in e.ledger_c.ledger.active_nodes() {
                         if n.kind is .Skill { skill_name: sn, active: true, .. } {
                             if sn == clean_name { scan_id = n.id; break }
@@ -919,7 +919,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     }
                 }
             }
-            let ret_id = if found_id.raw > 0 { found_id } else { e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0) }
+            let ret_id = if found_id.raw > 0 { found_id } else { e.ledger_c.ledger.head() ?? kakera.NodeId.new(0) }
             return IngestResult {
                 node_id: ret_id, turn_index: turn, token_count: 0,
                 was_crushed: true, was_spilled: true, quarantined: false, phase_shifted: false,
@@ -927,21 +927,21 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
         }
         .SpecUpdated { spec_id, title, body, status, acceptance_criteria } => {
-            let clean_id = bloodycontext.sanitize_utf8(spec_id.trim())
-            let clean_title = bloodycontext.sanitize_utf8(title.trim())
-            let clean_body = bloodycontext.sanitize_utf8(body)
+            let clean_id = kakera.sanitize_utf8(spec_id.trim())
+            let clean_title = kakera.sanitize_utf8(title.trim())
+            let clean_body = kakera.sanitize_utf8(body)
             let ac_txt = if acceptance_criteria.is_empty() { "" } else { "\nACCEPTANCE: ${std.text.join(acceptance_criteria, "; ")}" }
             let full_txt = "[SPEC_${status.tag()} id=$clean_id] $clean_title\n$clean_body$ac_txt"
             let mh = if !clean_body.is_empty() || !acceptance_criteria.is_empty() {
                 e.ledger_c.merkle.put(full_txt)
             } else {
-                bloodycontext.ArtifactHash.new("")
+                kakera.ArtifactHash.new("")
             }
             let collapse_done = e.config.flags.graph.spec_lifecycle && (status == .Shipped || status == .Archived)
-            let existing_id: Option<bloodycontext.NodeId> = match e.active_spec_nodes.get_cloned(clean_id) {
+            let existing_id: Option<kakera.NodeId> = match e.active_spec_nodes.get_cloned(clean_id) {
                 .Some(id) => .Some(id)
                 .None => {
-                    let found: Option<bloodycontext.NodeId> = .None
+                    let found: Option<kakera.NodeId> = .None
                     for n in e.ledger_c.ledger.active_nodes() {
                         if n.kind is .Spec { spec_id: sid, .. } {
                             if sid == clean_id { found = .Some(n.id); break }
@@ -1017,14 +1017,14 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             } else {
                 std.num.max(e.sched.ingress.estimate_tokens(full_txt), 16)
             }
-            let syms = bloodycontext.transform.extract_code_identifiers("$clean_id $clean_title $clean_body")
-            let sp_badges: Vec<bloodycontext.ContextBadge> = if collapse_done {
+            let syms = kakera.transform.extract_code_identifiers("$clean_id $clean_title $clean_body")
+            let sp_badges: Vec<kakera.ContextBadge> = if collapse_done {
                 [.ShippedSpec, .Distilled]
             } else {
                 [.ActiveSpec]
             }
-            let node = bloodycontext.DagNode {
-                id: bloodycontext.NodeId.new(0)
+            let node = kakera.DagNode {
+                id: kakera.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
                 branch_id: e.ledger_c.ledger.active_branch()
                 turn_index: turn
@@ -1046,8 +1046,8 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 badges: move sp_badges
                 resolution: if collapse_done { if status == .Archived { .L0Archived } else { .L1BadgeAnchor } } else { .L3Full }
             }
-            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
-            let _ = e.gov.trust.register_node(nid, full_txt, bloodycontext.governance.IfcLabel.verified_tool())
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? kakera.NodeId.new(0)
+            let _ = e.gov.trust.register_node(nid, full_txt, kakera.governance.IfcLabel.verified_tool())
             let _ = e.live_set.insert(nid.raw)
             if !collapse_done {
                 e.active_spec_nodes.insert(clean_id.clone(), nid)
@@ -1070,12 +1070,12 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
         }
         .BeginSubtask { subtask_id, goal } => {
-            let sid = bloodycontext.sanitize_utf8(subtask_id.trim())
-            let gtxt = bloodycontext.sanitize_utf8(goal.trim())
+            let sid = kakera.sanitize_utf8(subtask_id.trim())
+            let gtxt = kakera.sanitize_utf8(goal.trim())
             let txt = "[SUBTASK_BEGIN id=$sid] $gtxt"
             let toks = std.num.max(e.sched.ingress.estimate_tokens(txt), 8)
-            let node = bloodycontext.DagNode {
-                id: bloodycontext.NodeId.new(0)
+            let node = kakera.DagNode {
+                id: kakera.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
                 branch_id: e.ledger_c.ledger.active_branch()
                 turn_index: turn
@@ -1087,14 +1087,14 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 causal_parents: []
                 pinned_override: false
                 stability_zone: .Zone2Volatile
-                extracted_symbols: bloodycontext.transform.extract_code_identifiers(gtxt)
+                extracted_symbols: kakera.transform.extract_code_identifiers(gtxt)
                 referenced_resources: []
                 marked_dead: false
                 category: .Observation
                 badges: [.SubtaskFrame]
                 resolution: .L3Full
             }
-            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? kakera.NodeId.new(0)
             let _ = e.live_set.insert(nid.raw)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) { index_dag_node(mut e, stored) }
             e.subtask_stack.push(SubtaskFrame {
@@ -1111,8 +1111,8 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
         }
         .FinishSubtask { subtask_id, outcome, keep_resources } => {
-            let sid = bloodycontext.sanitize_utf8(subtask_id.trim())
-            let clean_out = bloodycontext.sanitize_utf8(outcome.trim())
+            let sid = kakera.sanitize_utf8(subtask_id.trim())
+            let clean_out = kakera.sanitize_utf8(outcome.trim())
             let frame_opt: Option<SubtaskFrame> = .None
             if !e.subtask_stack.is_empty() {
                 let match_idx = e.subtask_stack.len()
@@ -1142,7 +1142,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                         let kl = std.text.ascii_lower_str(kr.trim().replace("\\", "/"))
                         if !kl.is_empty() { keep_low.push(move kl) }
                     }
-                    let fold_ids: Vec<bloodycontext.NodeId> = []
+                    let fold_ids: Vec<kakera.NodeId> = []
                     let kept_nids: Vec<u64> = []
                     for n in e.ledger_c.ledger.active_nodes() {
                         if n.id.raw < fr.start_node_id || n.marked_dead { continue }
@@ -1167,7 +1167,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     }
                     let sum_line = "[SUBTASK_OBSERVATION id=${fr.subtask_id} goal=${fr.goal}] Outcome: $clean_out"
                     if !fold_ids.is_empty() {
-                        let (fid_opt, _) = bloodycontext.rewrite.apply_deep_fold(
+                        let (fid_opt, _) = kakera.rewrite.apply_deep_fold(
                             mut e.ledger_c.ledger, mut e.ledger_c.merkle, fold_ids.clone(),
                             fr.start_turn, turn, e.user_turn_epoch, sum_line.clone(), [], bpt
                         )
@@ -1194,7 +1194,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                                     }
                                     fnod.kind = .Fold(move uf)
                                 }
-                                let syms_o = bloodycontext.transform.extract_code_identifiers(sum_line)
+                                let syms_o = kakera.transform.extract_code_identifiers(sum_line)
                                 fnod.extracted_symbols = syms_o.clone()
                                 let _ = e.ledger_c.ledger.update_node(move fnod)
                                 if e.ledger_c.ledger.get_cloned(fid) is .Some(stored) {
@@ -1211,11 +1211,11 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                                 }
                                 if e.config.flags.graph.hypergraph_nary_and_stack_scope {
                                     let _ = e.index.graph.retract_hyperedges_for_nodes(fold_raws)
-                                    let obs_res: Vec<bloodycontext.ResourceKey> = []
-                                    for kr in keep_resources { obs_res.push(bloodycontext.ResourceKey.file(kr.clone())) }
+                                    let obs_res: Vec<kakera.ResourceKey> = []
+                                    for kr in keep_resources { obs_res.push(kakera.ResourceKey.file(kr.clone())) }
                                     synthesize_v14_hyperedge(
                                         mut e, fid, turn, "observation", sum_line,
-                                        bloodycontext.transform.extract_code_identifiers(sum_line), obs_res, [], 0.85
+                                        kakera.transform.extract_code_identifiers(sum_line), obs_res, [], 0.85
                                     )
                                 }
                             }
@@ -1230,7 +1230,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                             }
                             if e.config.flags.governance.episodic_memory_bank {
                                 let sc = if !keep_resources.is_empty() { keep_resources[0].clone() } else { "." }
-                                let ents = bloodycontext.transform.extract_code_identifiers("$clean_out ${fr.goal}")
+                                let ents = kakera.transform.extract_code_identifiers("$clean_out ${fr.goal}")
                                 let _ = e.gov.memory_bank.record_episode(
                                     e.namespace_id, "observation", sc, fr.goal, clean_out, ents, "", e.user_turn_epoch, 0.80
                                 )
@@ -1251,8 +1251,8 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             // Fallback when scoped_context_folding is disabled or stack empty: append normal assistant observation.
             let fb_txt = "[SUBTASK_OBSERVATION id=$sid] Outcome: $clean_out"
             let toks = std.num.max(e.sched.ingress.estimate_tokens(fb_txt), 8)
-            let node = bloodycontext.DagNode {
-                id: bloodycontext.NodeId.new(0)
+            let node = kakera.DagNode {
+                id: kakera.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
                 branch_id: e.ledger_c.ledger.active_branch()
                 turn_index: turn
@@ -1264,14 +1264,14 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 causal_parents: []
                 pinned_override: false
                 stability_zone: .Zone2Volatile
-                extracted_symbols: bloodycontext.transform.extract_code_identifiers(fb_txt)
+                extracted_symbols: kakera.transform.extract_code_identifiers(fb_txt)
                 referenced_resources: []
                 marked_dead: false
                 category: .Observation
                 badges: [.Verified]
                 resolution: .L3Full
             }
-            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? kakera.NodeId.new(0)
             let _ = e.live_set.insert(nid.raw)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) { index_dag_node(mut e, stored) }
             return IngestResult {
@@ -1284,7 +1284,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             if e.config.flags.governance.episodic_memory_bank {
                 let _ = e.gov.memory_bank.load_items(items)
             }
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -1342,7 +1342,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 }
                 let _ = symbol
             }
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -1351,7 +1351,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         }
         .DiffImpactSynced { modified_paths, impacted_paths, test_paths, risk_level, summary } => {
             if !e.config.flags.graph.codegraph_explore_and_diff {
-                let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+                let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
                 return IngestResult {
                     node_id: head, turn_index: turn, token_count: 0,
                     was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -1412,11 +1412,11 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             let tst_s = std.text.join(test_paths, ", ")
             let obs_txt = "[DIFF_IMPACT risk=$risk_up modified=$mod_s impacted=$imp_s tests=$tst_s] $summary"
             let toks = std.num.max(e.sched.ingress.estimate_tokens(obs_txt), 16)
-            let syms = bloodycontext.transform.extract_code_identifiers(obs_txt)
-            let rkeys: Vec<bloodycontext.ResourceKey> = []
-            for mp in modified_paths { rkeys.push(bloodycontext.ResourceKey.file(mp.clone())) }
-            let node = bloodycontext.DagNode {
-                id: bloodycontext.NodeId.new(0)
+            let syms = kakera.transform.extract_code_identifiers(obs_txt)
+            let rkeys: Vec<kakera.ResourceKey> = []
+            for mp in modified_paths { rkeys.push(kakera.ResourceKey.file(mp.clone())) }
+            let node = kakera.DagNode {
+                id: kakera.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
                 branch_id: e.ledger_c.ledger.active_branch()
                 turn_index: turn
@@ -1435,7 +1435,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 badges: [.Verified]
                 resolution: .L3Full
             }
-            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? kakera.NodeId.new(0)
             let _ = e.live_set.insert(nid.raw)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
                 index_dag_node(mut e, stored)
@@ -1468,7 +1468,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             if e.config.flags.graph.concept_graph_and_arch_metrics {
                 let _ = e.gov.concepts.upsert_concept(concept_id, kind, parent_id, summary, why, file_refs, links, turn)
             }
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -1482,7 +1482,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     affected_flows, broken_contracts, summary, turn
                 )
             }
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -1501,7 +1501,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 }
                 let _ = e.gov.observations.observe(turn, priority, category, scope, text, seal_now)
             }
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -1512,7 +1512,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             if e.config.flags.graph.observational_and_temporal {
                 e.gov.temporal.record_alert(target_path, hidden_partners, churn_risk, summary, turn)
             }
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -1521,7 +1521,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         }
         .ForgetSemantic { query, reason, dry_run } => {
             let _ = e.forget_semantic(query, reason, dry_run)
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             return IngestResult {
                 node_id: head, turn_index: turn, token_count: 0,
                 was_crushed: false, was_spilled: false, quarantined: false, phase_shifted: false,
@@ -1530,7 +1530,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         }
         .ExternalFileMutation { key, new_content } => {
             let h = e.ledger_c.merkle.put(new_content)
-            let head = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let head = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             let wo = e.analysis.ssa.record_write(head, turn, key, .None, h)
             for kid in wo.killed_nodes {
                 mut_kills += 1
@@ -1551,7 +1551,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
         }
         .UserMessage { text, constraints, pin } => {
             e.user_turn_epoch += 1
-            let clean_raw = bloodycontext.sanitize_utf8(text)
+            let clean_raw = kakera.sanitize_utf8(text)
             let clean = if e.config.flags.opt.task_tier_adaptive_fidelity {
                 let tc = e.sched.task_classifier.classify_user_turn(clean_raw)
                 if !tc.effective_query.is_empty() {
@@ -1578,13 +1578,13 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 e.sched.cache.on_phase_boundary(e.analysis.phase_detector.current_phase)
             }
             let toks = e.sched.ingress.estimate_tokens(clean)
-            let syms = bloodycontext.transform.extract_code_identifiers(clean)
-            let u_cat: bloodycontext.ContextCategory = if pin || !constraints.is_empty() { .Constraint } else { .Goal }
-            let u_badges: Vec<bloodycontext.ContextBadge> = []
+            let syms = kakera.transform.extract_code_identifiers(clean)
+            let u_cat: kakera.ContextCategory = if pin || !constraints.is_empty() { .Constraint } else { .Goal }
+            let u_badges: Vec<kakera.ContextBadge> = []
             if e.user_turn_epoch == 1 { u_badges.push(.Turn1Anchor) }
             if pin || !constraints.is_empty() { u_badges.push(.Pinned) }
-            let node = bloodycontext.DagNode {
-                id: bloodycontext.NodeId.new(0)
+            let node = kakera.DagNode {
+                id: kakera.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
                 branch_id: e.ledger_c.ledger.active_branch()
                 turn_index: turn
@@ -1603,8 +1603,8 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 badges: move u_badges
                 resolution: .L3Full
             }
-            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
-            let scan = e.gov.trust.register_node(nid, clean, bloodycontext.governance.IfcLabel.user())
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? kakera.NodeId.new(0)
+            let scan = e.gov.trust.register_node(nid, clean, kakera.governance.IfcLabel.user())
             mut_quar = scan.quarantined
             let _ = e.live_set.insert(nid.raw)
             e.gov.guard.record_user_ask(clean, turn, nid)
@@ -1627,7 +1627,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
             apply_graphiti_fact_resolution(mut e, nid, turn, clean)
             if e.config.flags.graph.hypergraph_nary_and_stack_scope && (pin || !constraints.is_empty()) {
-                let c_syms = bloodycontext.transform.extract_code_identifiers(clean)
+                let c_syms = kakera.transform.extract_code_identifiers(clean)
                 synthesize_v14_hyperedge(mut e, nid, turn, "constraint", clean, c_syms, [], [], 0.94)
             }
             return IngestResult {
@@ -1637,7 +1637,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
         }
         .AssistantMessage { text, reasoning, is_hypothesis } => {
-            let clean = bloodycontext.sanitize_utf8(text)
+            let clean = kakera.sanitize_utf8(text)
             e.sched.telemetry.observe_downstream_text(clean)
             track_active_paths(mut e, clean)
             // Bug #11 fix: feed AssistantMessage into PhaseBoundaryDetector + LoopGuard!
@@ -1651,16 +1651,16 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 if think_v != .Healthy { mut_loop = think_v }
             }
             let toks = e.sched.ingress.estimate_tokens(clean)
-            let syms = bloodycontext.transform.extract_code_identifiers(clean)
+            let syms = kakera.transform.extract_code_identifiers(clean)
             let v9_dec_on = e.config.flags.graph.magma_multiview_routing
                 || e.config.flags.graph.pathrag_hub_dampened_flow
                 || e.config.flags.graph.pcst_connected_subgraph
                 || e.config.flags.graph.gmemory_community_insights
             let is_dec = v9_dec_on && looks_like_decision_text(clean)
-            let a_cat: bloodycontext.ContextCategory = if is_dec { .Decision } else { .Thought }
-            let a_badges: Vec<bloodycontext.ContextBadge> = if is_dec { [.Verified] } else { [] }
-            let node = bloodycontext.DagNode {
-                id: bloodycontext.NodeId.new(0)
+            let a_cat: kakera.ContextCategory = if is_dec { .Decision } else { .Thought }
+            let a_badges: Vec<kakera.ContextBadge> = if is_dec { [.Verified] } else { [] }
+            let node = kakera.DagNode {
+                id: kakera.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
                 branch_id: e.ledger_c.ledger.active_branch()
                 turn_index: turn
@@ -1679,8 +1679,8 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 badges: move a_badges
                 resolution: .L3Full
             }
-            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
-            let _ = e.gov.trust.register_node(nid, clean, bloodycontext.governance.IfcLabel.verified_tool())
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? kakera.NodeId.new(0)
+            let _ = e.gov.trust.register_node(nid, clean, kakera.governance.IfcLabel.verified_tool())
             let _ = e.live_set.insert(nid.raw)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) {
                 let syms_v9 = stored.extracted_symbols.clone()
@@ -1703,8 +1703,8 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             let h = e.ledger_c.merkle.put(raw_payload)
             let desc = "[MEDIA $media_type ${width}x${height} ref=${h.uri()}] $description"
             let toks = e.sched.ingress.estimate_tokens(desc)
-            let node = bloodycontext.DagNode {
-                id: bloodycontext.NodeId.new(0)
+            let node = kakera.DagNode {
+                id: kakera.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
                 branch_id: e.ledger_c.ledger.active_branch()
                 turn_index: turn
@@ -1720,7 +1720,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 referenced_resources: []
                 marked_dead: false
             }
-            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? kakera.NodeId.new(0)
             let _ = e.live_set.insert(nid.raw)
             e.gov.guard.record_tail_artifact(nid, h, media_type, raw_payload.len(), turn)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(stored) { index_dag_node(mut e, stored) }
@@ -1731,7 +1731,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
         }
         .ToolExecution { call_id, tool_name, args_json, raw_output, effects, is_error, error_signature, reasoning } => {
-            let canon_args = bloodycontext.canonical_json_str(args_json)
+            let canon_args = kakera.canonical_json_str(args_json)
             let args_h = e.ledger_c.merkle.put(canon_args)
             let args_toks = e.sched.ingress.estimate_tokens(canon_args)
             mut_loop = e.sched.loop_guard.observe_action(tool_name, canon_args, is_error, turn)
@@ -1742,28 +1742,28 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             track_active_paths(mut e, raw_output)
 
             // 1. Reverse CAPTCHA + 2D Product IFC security scan.
-            let caps = bloodycontext.ToolCapabilities.classify(tool_name, effects)
+            let caps = kakera.ToolCapabilities.classify(tool_name, effects)
             let base_lbl = if caps.network_untrusted {
-                bloodycontext.governance.IfcLabel.untrusted()
+                kakera.governance.IfcLabel.untrusted()
             } else {
-                bloodycontext.governance.IfcLabel.verified_tool()
+                kakera.governance.IfcLabel.verified_tool()
             }
-            let scan = bloodycontext.governance.scan_and_label_payload(raw_output, base_lbl)
+            let scan = kakera.governance.scan_and_label_payload(raw_output, base_lbl)
             mut_quar = scan.quarantined
             let working_body = if scan.quarantined { scan.sanitized.clone() } else { raw_output.clone() }
 
             // 2. Store lossless raw artifact in MerkleStore + run UTF-8-safe IngressGate with TOIN forward_ref_keys!
             let raw_h = e.ledger_c.merkle.put(working_body)
             let qterms: Set<str> = Set.new()
-            for qt in bloodycontext.info.tokenize_info_terms(e.last_query_hint) { let _ = qterms.insert(qt.clone()) }
+            for qt in kakera.info.tokenize_info_terms(e.last_query_hint) { let _ = qterms.insert(qt.clone()) }
             let fwd_keys = e.sched.telemetry.forward_ref_map(tool_name)
             let sweet = std.num.min(e.model.effective_window, e.model.usable_window())
             let is_direct_read = caps.reads_workspace && !caps.writes_workspace && !caps.exec_shell
-            let syms_pre = bloodycontext.transform.extract_code_identifiers(bounded_prefix_str(working_body, 4_096))
+            let syms_pre = kakera.transform.extract_code_identifiers(bounded_prefix_str(working_body, 4_096))
             let cur_toks: u64 = 0
             for an in e.ledger_c.ledger.active_nodes() { cur_toks += an.active_token_count() }
             let st_flags = if scan.quarantined {
-                bloodycontext.StorageFlags { structural_crushing: false, ..e.config.flags.storage }
+                kakera.StorageFlags { structural_crushing: false, ..e.config.flags.storage }
             } else {
                 e.config.flags.storage
             }
@@ -1777,7 +1777,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 e.sched.controller.compaction_fidelity
             }
             let ing = e.sched.ingress.evaluate(
-                bloodycontext.IngressRequest {
+                kakera.IngressRequest {
                     hash: raw_h.clone()
                     kind: tool_name.clone()
                     resource: .None
@@ -1805,7 +1805,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             // 3. Build & append atomic ToolSpan node.
             let span_opt = parse_optional_span(canon_args)
             let syms = move syms_pre
-            let ref_res: Vec<bloodycontext.ResourceKey> = []
+            let ref_res: Vec<kakera.ResourceKey> = []
             for ef in effects {
                 match ef {
                     .Read { key, .. } => ref_res.push(key.clone())
@@ -1814,7 +1814,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                     _ => {}
                 }
             }
-            let ts = bloodycontext.ToolSpan {
+            let ts = kakera.ToolSpan {
                 call_id: call_id.clone()
                 tool_name: tool_name.clone()
                 canonical_args_json: move canon_args
@@ -1828,7 +1828,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 reasoning: reasoning.clone()
             }
             let total_t = ts.total_tokens()
-            let t_cat: bloodycontext.ContextCategory = if is_error {
+            let t_cat: kakera.ContextCategory = if is_error {
                 .Error
             } else {
                 let has_test = for ef in effects {
@@ -1836,12 +1836,12 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 } else { false }
                 if has_test { .TestOutcome } else if !ref_res.is_empty() { .CodeArtifact } else { .ToolAction }
             }
-            let t_badges: Vec<bloodycontext.ContextBadge> = []
+            let t_badges: Vec<kakera.ContextBadge> = []
             if is_error { t_badges.push(.ActiveError) }
             if mut_quar { t_badges.push(.Quarantined) }
             if t_cat == .TestOutcome && !is_error { t_badges.push(.Verified) }
-            let node = bloodycontext.DagNode {
-                id: bloodycontext.NodeId.new(0)
+            let node = kakera.DagNode {
+                id: kakera.NodeId.new(0)
                 parent_id: e.ledger_c.ledger.head()
                 branch_id: e.ledger_c.ledger.active_branch()
                 turn_index: turn
@@ -1860,7 +1860,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 badges: move t_badges
                 resolution: if mut_spilled { .L2Distilled } else { .L3Full }
             }
-            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? bloodycontext.NodeId.new(0)
+            let nid = (try e.ledger_c.ledger.append(move node)).ok() ?? kakera.NodeId.new(0)
             // Lever 4: Reuse already-computed `scan` instead of scanning raw_output a second time!
             e.gov.trust.record_scan_result(nid, scan)
             let _ = e.live_set.insert(nid.raw)
@@ -1869,7 +1869,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
             }
 
             // 4. Per-Span SSA liveness, TrueControllerFault -> EXP3-IX + Denning WS shield, RepoMap & Lookahead!
-            let killed_ids: Vec<bloodycontext.NodeId> = []
+            let killed_ids: Vec<kakera.NodeId> = []
             for ef in effects {
                 match ef {
                     .Read { key, content_hash } => {
@@ -1896,7 +1896,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                             e.sched.cache.record_verified_fault(nid.raw, turn)
                         }
                         if ro.live_alias_of is .Some(live_n) && e.config.flags.compiler.ssa_read_alias {
-                            let _ = bloodycontext.rewrite.stub_tool_node(
+                            let _ = kakera.rewrite.stub_tool_node(
                                 mut e.ledger_c.ledger, mut e.ledger_c.merkle, nid,
                                 .LiveAlias { live_node: live_n }, e.sched.controller.bytes_per_token_ema
                             )
@@ -1923,7 +1923,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                             }
                             if e.config.flags.governance.dox_monotonic_drift {
                                 let p_parts = path.trim().replace("\\", "/").split("/")
-                                if !p_parts.is_empty() && bloodycontext.governance.is_dox_filename(p_parts[p_parts.len() - 1]) {
+                                if !p_parts.is_empty() && kakera.governance.is_dox_filename(p_parts[p_parts.len() - 1]) {
                                     let _ = e.gov.dox.register_file(path, raw_output)
                                     e.gov.dox.mark_dox_updated(path, turn)
                                 } else {
@@ -1971,7 +1971,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                         }
                         if e.config.flags.graph.hypergraph_nary_and_stack_scope && !fixed_err_nodes.is_empty() {
                             let fix_txt = "Fixed $target: ${bounded_prefix_str(working_body, 160)}"
-                            let fix_syms = bloodycontext.transform.extract_code_identifiers("$target $working_body")
+                            let fix_syms = kakera.transform.extract_code_identifiers("$target $working_body")
                             synthesize_v14_hyperedge(mut e, nid, turn, "error_fix", fix_txt, fix_syms, [], [], 0.92)
                         }
                     }
@@ -2069,7 +2069,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
                 }
             }
             if (e.config.flags.graph.graphiti_fact_supersession || e.config.flags.graph.hypergraph_nary_and_stack_scope) && !is_error {
-                let ckind = bloodycontext.transform.classify_content(working_body, tool_name)
+                let ckind = kakera.transform.classify_content(working_body, tool_name)
                 if ckind == .Config {
                     apply_graphiti_fact_resolution(mut e, nid, turn, working_body)
                     if e.config.flags.graph.hypergraph_nary_and_stack_scope {
@@ -2101,7 +2101,7 @@ pub fn Engine.ingest(mut e: Engine, event: bloodycontext.TurnEvent) -> IngestRes
     }
 }
 
-priv fn node_role(n: bloodycontext.DagNode) -> str {
+priv fn node_role(n: kakera.DagNode) -> str {
     match n.kind {
         .System(_) => "system"
         .User { .. } => "user"
@@ -2114,7 +2114,7 @@ priv fn node_role(n: bloodycontext.DagNode) -> str {
 }
 
 /// Computes continuous badge priority boost for Unified ContextGraph nodes (`v5`/`v7`).
-priv fn compute_badge_priority(n: bloodycontext.DagNode) -> f64 {
+priv fn compute_badge_priority(n: kakera.DagNode) -> f64 {
     let p: f64 = match n.category {
         .Goal => 0.14
         .Constraint => 0.22
@@ -2144,8 +2144,8 @@ priv fn compute_badge_priority(n: bloodycontext.DagNode) -> f64 {
 /// rule lines, query-matched lines, and head/tail anchors (full text remains lossless in `MerkleStore`).
 priv fn distill_skill_instructions(raw_inst: str, q_terms: Set<str>, bpt: f64) -> str {
     if raw_inst.len() <= 600 { return raw_inst.clone() }
-    let h = bloodycontext.ledger.hash_str(raw_inst)
-    let ctx = bloodycontext.transform.CrushContext {
+    let h = kakera.ledger.hash_str(raw_inst)
+    let ctx = kakera.transform.CrushContext {
         hash: move h
         tool_name: "skill_reload"
         query_terms: q_terms.clone()
@@ -2157,7 +2157,7 @@ priv fn distill_skill_instructions(raw_inst: str, q_terms: Set<str>, bpt: f64) -
         is_direct_resource_read: false
         density_rho: .None
     }
-    match bloodycontext.transform.compress_log(raw_inst, ctx) {
+    match kakera.transform.compress_log(raw_inst, ctx) {
         .Some(c) if c.body.len() < raw_inst.len() => c.body
         _ => raw_inst.clone()
     }
@@ -2166,9 +2166,9 @@ priv fn distill_skill_instructions(raw_inst: str, q_terms: Set<str>, bpt: f64) -
 /// Restores an unloaded `.Skill` node losslessly from `MerkleStore` back to `L2Distilled`/`L3Full` when activated
 /// by the Unified ContextGraph (either by trigger/name match OR via a `SkillGuides` typed edge!).
 priv fn reload_skill_node(
-    mut ledger: bloodycontext.ledger.DagLedger,
-    merkle: bloodycontext.ledger.MerkleStore,
-    node_id: bloodycontext.NodeId,
+    mut ledger: kakera.ledger.DagLedger,
+    merkle: kakera.ledger.MerkleStore,
+    node_id: kakera.NodeId,
     q_terms: Set<str>,
     bpt: f64,
 ) -> bool {
@@ -2200,8 +2200,8 @@ priv fn reload_skill_node(
 
 /// Re-collapses an auto-reloaded unloaded skill back to its compact ~20-token L1 badge when no longer demanded.
 priv fn collapse_skill_node(
-    mut ledger: bloodycontext.ledger.DagLedger,
-    node_id: bloodycontext.NodeId,
+    mut ledger: kakera.ledger.DagLedger,
+    node_id: kakera.NodeId,
     bpt: f64,
 ) -> bool {
     let .Some(n) = ledger.get_cloned(node_id) else { return false }
@@ -2234,7 +2234,7 @@ priv fn collapse_skill_node(
 /// (`n.user_turn_epoch + 2 <= current_epoch`), OR (when `include_cold_resources` is enabled on zero-invalidation
 /// Uncached regimes with lossless Merkle demand-paging!) cold completed-epoch file snapshots!
 priv fn is_distillable_completed_chunk(
-    n: bloodycontext.DagNode,
+    n: kakera.DagNode,
     current_epoch: u64,
     active_pins: Set<u64>,
     active_err_epochs: Set<u64>,
@@ -2268,7 +2268,7 @@ priv fn distill_completed_epoch_scratchpad(
     for n in nodes {
         if protected_ids.contains(n.id.raw) { continue }
         if !is_distillable_completed_chunk(n, e.user_turn_epoch, active_pins, active_err_epochs, include_cold_resources) { continue }
-        let saved = bloodycontext.rewrite.stub_tool_node(
+        let saved = kakera.rewrite.stub_tool_node(
             mut e.ledger_c.ledger, mut e.ledger_c.merkle, n.id,
             .Folded { region_id: n.user_turn_epoch }, bpt
         )
@@ -2282,7 +2282,7 @@ priv fn distill_completed_epoch_scratchpad(
 
 /// Runs the full 6-signal optimizer, Ski-Rental LazySweep, S1-S5 hard budget guard, real TITO freeze,
 /// UTF-8 PrefixCacheAligner, and 14-provider wire rendering!
-pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> MaterializedPrompt needs { bloodycontext.adapters.PatternMatcher } {
+pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> MaterializedPrompt needs { kakera.adapters.PatternMatcher } {
     let q = if query_hint.trim().is_empty() { e.last_query_hint.clone() } else { query_hint.trim() }
     let turn = e.turn_index
     let _ = e.gov.guard.expire_leases(turn, "")
@@ -2426,7 +2426,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 if rec.archived || rec.superseded_by is .Some(_) { continue }
                 if rec.negative_outcomes > rec.positive_outcomes { continue }
                 cross_depth_seeds.push(rec.source_node.raw)
-                for t in bloodycontext.info.tokenize_info_terms("${rec.topic} ${rec.choice}") {
+                for t in kakera.info.tokenize_info_terms("${rec.topic} ${rec.choice}") {
                     if cross_depth_terms.len() < 8 && !cross_depth_terms.contains(t) {
                         cross_depth_terms.push(t.clone())
                     }
@@ -2460,9 +2460,9 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
 
     // 1. Compute 6 orthogonal relevance signals (only when under pressure or dead nodes present!).
     let q_intent = if e.config.flags.graph.magma_multiview_routing {
-        bloodycontext.graph.classify_query_intent(q)
+        kakera.graph.classify_query_intent(q)
     } else {
-        bloodycontext.graph.QueryIntent.Balanced
+        kakera.graph.QueryIntent.Balanced
     }
     let bm25_s: std.OrderedMap<u64, f64> = if !zero_pressure {
         if e.config.flags.info.rrf_concept_fusion {
@@ -2486,7 +2486,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     if use_cached_vg {
         e.index.graph.ensure_view_graph(q_intent)
     }
-    let vg_opt: Option<bloodycontext.graph.ViewGraph> = if need_v9_view && !use_cached_vg {
+    let vg_opt: Option<kakera.graph.ViewGraph> = if need_v9_view && !use_cached_vg {
         .Some(e.index.graph.build_view_graph(q_intent))
     } else {
         .None
@@ -2496,7 +2496,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         let tail_start = n_count.saturating_sub(3)
         for i in tail_start..n_count { seeds.push(active_nodes[i].id.raw) }
         if e.config.flags.graph.magma_multiview_routing {
-            let qt_ppr = bloodycontext.info.tokenize_info_terms(q)
+            let qt_ppr = kakera.info.tokenize_info_terms(q)
             if use_cached_vg {
                 match e.index.graph.view_cache.get_view(q_intent) {
                     .Some(entry) => e.index.graph.magma_multiview_ppr_with_view(entry.1, seeds, qt_ppr, q_intent)
@@ -2509,7 +2509,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 }
             }
         } else if e.config.flags.graph.unified_typed_context_graph {
-            let qt_ppr = bloodycontext.info.tokenize_info_terms(q)
+            let qt_ppr = kakera.info.tokenize_info_terms(q)
             e.index.graph.hipporag2_associative_ppr(seeds, qt_ppr)
         } else {
             e.index.graph.acl_local_push_ppr(seeds, 0.20, 1e-4, 1_500)
@@ -2592,14 +2592,14 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         let t_st = n_count.saturating_sub(3)
         for i in t_st..n_count { hseeds.push(active_nodes[i].id.raw) }
         for ds in cross_depth_seeds { hseeds.push(ds) }
-        let q_toks = bloodycontext.info.tokenize_info_terms(q)
-        for fp in bloodycontext.transform.extract_file_paths(q) { q_toks.push(fp.clone()) }
+        let q_toks = kakera.info.tokenize_info_terms(q)
+        for fp in kakera.transform.extract_file_paths(q) { q_toks.push(fp.clone()) }
         for ct in cross_depth_terms { q_toks.push(ct.clone()) }
         e.index.hypermem.query_scores(hseeds, q_toks)
     } else { std.OrderedMap.new() }
     // v10 Scale-Invariant Reciprocal Rank Fusion (RRF k=12) across all active retrieval channels:
     let rrf_s: std.OrderedMap<u64, f64> = if !zero_pressure && e.config.flags.info.rrf_concept_fusion && n_count > 3 {
-        bloodycontext.info.reciprocal_rank_fusion_6(bm25_s, ppr_s, pathrag_s, hyper_s, engram_s, ward_s, 12.0)
+        kakera.info.reciprocal_rank_fusion_6(bm25_s, ppr_s, pathrag_s, hyper_s, engram_s, ward_s, 12.0)
     } else { std.OrderedMap.new() }
     // v3 Upgrade (HorizonKV + CacheScout): staggered 1-step-ahead reuse-hazard prefetch map!
     let prefetch_map: Map<str, f64> = Map.new()
@@ -2625,8 +2625,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     // v12 GraphRAG Dynamic Community Selection + Zero-LLM DRIFT Search on Global/Cross-Subsystem queries!
     // Computed BEFORE demand-paging so offloaded stubs discovered via LazyGraphRAG noun-phrase co-occurrence
     // + DRIFT multi-hop bridging can be transparently unfolded from MerkleStore!
-    let gmem_insights: Vec<bloodycontext.graph.CommunityInsight> = []
-    let drift_selected_comms: Vec<bloodycontext.graph.CommunityTreeNode> = []
+    let gmem_insights: Vec<kakera.graph.CommunityInsight> = []
+    let drift_selected_comms: Vec<kakera.graph.CommunityTreeNode> = []
     let gmem_exemplar_boost: Map<u64, f64> = Map.new()
     let drift_node_scores: Map<u64, f64> = Map.new()
     let q_low_drift = std.text.ascii_lower_str(q)
@@ -2674,7 +2674,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     // v14 HyperGraphRAG Dual-Path Bipartite Retrieval ($R_V$ Entity Path via $M$ + $R_H$ Fact Path via $M^\top$):
     // Strict Multi-Entity Synergy Gate (`matched_entities >= 2 && score >= 0.55`) + live-node provenance check
     // eliminates single-entity distractor noise & dead-node resurrection while surgically unfolding offloaded stubs!
-    let nary_hits: Vec<bloodycontext.graph.HyperedgeHit> = []
+    let nary_hits: Vec<kakera.graph.HyperedgeHit> = []
     let nary_node_scores: Map<u64, f64> = Map.new()
     if !zero_pressure && e.config.flags.graph.hypergraph_nary_and_stack_scope
         && !e.index.graph.nary_hyperedges.is_empty() && !q.is_empty() {
@@ -2684,7 +2684,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 let any_live_src = false
                 for sn in ht.hyperedge.source_nodes {
                     if sn > 0 {
-                        let is_live_n = match e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(sn)) {
+                        let is_live_n = match e.ledger_c.ledger.get_view(kakera.NodeId.new(sn)) {
                             .Some(nv) => !nv.marked_dead
                             .None => false
                         }
@@ -2908,7 +2908,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         let unfolded_any = false
         let cached_prefix_mode = e.model.pricing.supports_prefix_cache && !e.model.pricing.supports_portal_visibility
         if !unfold_cands.is_empty() {
-            unfold_cands.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
+            unfold_cands.sort_by { a, b => kakera.cmp_f64_desc(a.1, b.1) }
             let max_u: u64 = if e.config.flags.cache.lastkv_chunk_distill { 4 } else { 2 }
             let lim_u = std.num.min(unfold_cands.len(), max_u)
             for ui in 0..lim_u {
@@ -2916,7 +2916,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 // On prefix-cached regimes (e.g., after SLM->LLM handoff), if this stubbed node is ALREADY
                 // live in the warm prefix, hydrate cleanly into Zone 3 tail so KV cache is NEVER busted!
                 if cached_prefix_mode && e.live_set.contains(uid) {
-                    if e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(uid)) is .Some(sn) {
+                    if e.ledger_c.ledger.get_view(kakera.NodeId.new(uid)) is .Some(sn) {
                         if sn.kind is .ToolSpan(sp) {
                             let h = sp.outcome.hash_view()
                             if (try e.ledger_c.merkle.get(h)).ok() is .Some(raw_art) {
@@ -2926,7 +2926,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                             }
                         }
                     }
-                } else if bloodycontext.rewrite.unfold_tool_node(mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(uid), bpt) {
+                } else if kakera.rewrite.unfold_tool_node(mut e.ledger_c.ledger, e.ledger_c.merkle, kakera.NodeId.new(uid), bpt) {
                     let _ = demand_paged_ids.insert(uid)
                     let _ = demand_epochs.insert(unfold_cands[ui].2)
                     let _ = e.evicted_set.remove(uid)
@@ -2944,11 +2944,11 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         if e.config.flags.graph.unified_typed_context_graph && has_reloadable_skills {
             let sk_qterms: Set<str> = Set.new()
             if !skill_reload_ids.is_empty() {
-                for qt in bloodycontext.info.tokenize_info_terms(q) { let _ = sk_qterms.insert(qt.clone()) }
+                for qt in kakera.info.tokenize_info_terms(q) { let _ = sk_qterms.insert(qt.clone()) }
             }
             for sid in skill_reload_ids.items_view() {
                 if cached_prefix_mode {
-                    if e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(sid)) is .Some(sn) {
+                    if e.ledger_c.ledger.get_view(kakera.NodeId.new(sid)) is .Some(sn) {
                         if sn.kind is .Skill { skill_name, summary, merkle_hash, active: false, .. } {
                             if (try e.ledger_c.merkle.get(merkle_hash)).ok() is .Some(raw_inst) {
                                 let eff_inst = distill_skill_instructions(raw_inst, sk_qterms, bpt)
@@ -2962,10 +2962,10 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                         }
                     }
                 } else {
-                    if reload_skill_node(mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(sid), sk_qterms, bpt) {
+                    if reload_skill_node(mut e.ledger_c.ledger, e.ledger_c.merkle, kakera.NodeId.new(sid), sk_qterms, bpt) {
                         e.sched.tito.invalidate(sid)
                         unfolded_any = true
-                    } else if e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(sid)) is .Some(sn) {
+                    } else if e.ledger_c.ledger.get_view(kakera.NodeId.new(sid)) is .Some(sn) {
                         if sn.kind is .Spec { spec_id, title, merkle_hash, status: .Shipped, .. } {
                             if (try e.ledger_c.merkle.get(merkle_hash)).ok() is .Some(raw_sp) {
                                 let eff_sp = distill_skill_instructions(raw_sp, sk_qterms, bpt)
@@ -3027,7 +3027,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     }
 
     // 2. Build typed `OptimizeRequest` candidates.
-    let cands: Vec<bloodycontext.optimizer.CandidateItem> = Vec.with_capacity(n_count)
+    let cands: Vec<kakera.optimizer.CandidateItem> = Vec.with_capacity(n_count)
     for i in 0..n_count {
         let n = active_nodes[i]
         let is_tail = (i + 2 >= n_count) && !n.marked_dead
@@ -3109,7 +3109,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         let stale_damp = if is_superseded_stale { 0.10 } else { 1.0 }
         let s_rrf = rrf_s.get_cloned(n.id.raw) ?? 0.0
         let rrf_lift = if e.config.flags.info.rrf_concept_fusion && s_bm > 0.0 && s_bm < 0.50 { 0.04 * s_rrf } else { 0.0 }
-        cands.push(bloodycontext.optimizer.CandidateItem {
+        cands.push(kakera.optimizer.CandidateItem {
             node_id: n.id.raw
             turn: n.turn_index
             tokens: std.num.max(n.active_token_count(), 1)
@@ -3139,7 +3139,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     } else {
         hard_budget
     }
-    let opt = bloodycontext.optimizer.optimize_context(bloodycontext.optimizer.OptimizeRequest {
+    let opt = kakera.optimizer.optimize_context(kakera.optimizer.OptimizeRequest {
         candidates: move cands
         signal_weights: e.sched.controller.signal_weights
         sweet_spot_tokens: std.num.min(sweet_spot, opt_hard)
@@ -3192,7 +3192,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             let _ = distill_set.insert(n.id.raw)
         }
     }
-    let slots: Vec<bloodycontext.cache.PrefixSlotInfo> = []
+    let slots: Vec<kakera.cache.PrefixSlotInfo> = []
     let dead_prefix_toks: u64 = 0
     for pass in 0..2 {
         for n in active_nodes {
@@ -3213,19 +3213,19 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 if distill_set.contains(n.id.raw) && toks > 45 {
                     let excess = toks.saturating_sub(45)
                     dead_prefix_toks += excess
-                    slots.push(bloodycontext.cache.PrefixSlotInfo {
+                    slots.push(kakera.cache.PrefixSlotInfo {
                         node_id: n.id.raw, live_tokens: 45, dead_tokens: excess, is_stale_clash: false,
                         in_ssd_tier: ssd_new.contains(n.id.raw), is_thinking_block: is_think
                     })
                 } else {
-                    slots.push(bloodycontext.cache.PrefixSlotInfo {
+                    slots.push(kakera.cache.PrefixSlotInfo {
                         node_id: n.id.raw, live_tokens: toks, dead_tokens: 0, is_stale_clash: false,
                         in_ssd_tier: ssd_new.contains(n.id.raw), is_thinking_block: is_think
                     })
                 }
             } else if e.live_set.contains(n.id.raw) {
                 dead_prefix_toks += toks
-                slots.push(bloodycontext.cache.PrefixSlotInfo {
+                slots.push(kakera.cache.PrefixSlotInfo {
                     node_id: n.id.raw, live_tokens: 0, dead_tokens: toks,
                     is_stale_clash: e.config.flags.cache.carta_suffix_only_cut && n.marked_dead,
                     in_ssd_tier: false, is_thinking_block: is_think
@@ -3244,8 +3244,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         // Without LazySweep, physically sweep immediately on any dead/evicted node (busting prefix cache!).
         let must_s = !dead_set.is_empty() || !opt.evicted_ids.is_empty()
         if must_s { e.sched.lazy_sweep.total_sweeps += 1 }
-        bloodycontext.cache.SweepDecision {
-            should_sweep: must_s, regime: bloodycontext.cache.classify_kv_regime(e.model.pricing),
+        kakera.cache.SweepDecision {
+            should_sweep: must_s, regime: kakera.cache.classify_kv_regime(e.model.pricing),
             sweep_cut_index: if must_s { .Some(0) } else { .None },
             cumulative_rent_usd: 0.0, buy_cost_usd: 0.0, chunk_bleed_tokens: 0,
             clear_thinking_recommended: false, reason: "lazysweep_disabled"
@@ -3267,8 +3267,8 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     if sweep_dec.should_sweep {
         for ev_id in opt.evicted_ids {
             if cut_protected.contains(ev_id) { continue }
-            let _ = bloodycontext.rewrite.stub_tool_node(
-                mut e.ledger_c.ledger, mut e.ledger_c.merkle, bloodycontext.NodeId.new(ev_id), .Offloaded, bpt
+            let _ = kakera.rewrite.stub_tool_node(
+                mut e.ledger_c.ledger, mut e.ledger_c.merkle, kakera.NodeId.new(ev_id), .Offloaded, bpt
             )
             e.sched.tito.invalidate(ev_id)
         }
@@ -3284,7 +3284,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             let _ = distill_completed_epoch_scratchpad(mut e, active_pins, active_err_epochs, prot_d, distill_cold_res, bpt)
         }
     }
-    let rw = bloodycontext.rewrite.enforce_hard_budget_s1_s5_protected(
+    let rw = kakera.rewrite.enforce_hard_budget_s1_s5_protected(
         mut e.ledger_c.ledger, mut e.ledger_c.merkle, e.analysis.ssa, e.gov.guard,
         dead_set, demand_paged_ids, turn, e.user_turn_epoch, hard_budget, bpt
     )
@@ -3292,14 +3292,14 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
 
     // 6. Render wire messages with REAL TITO read-back freeze + Static-Before-Dynamic Zone 1 prefix ordering
     //    + AKV/CARTA frozen prefix + Unified MCKP L1 Badge Anchors + IFC check_sink_policy!
-    let wire_msgs: Vec<bloodycontext.adapters.RenderedWireMessage> = []
+    let wire_msgs: Vec<kakera.adapters.RenderedWireMessage> = []
     let stable_segments: Vec<(str, u64)> = []
     let next_order: Vec<u64> = []
     let live_included: Set<u64> = Set.new()
     let has_quar = false
     let updated_nodes = e.ledger_c.ledger.active_nodes()
     // Two-pass RadixAttention ordering: Zone1Stable pinned anchors FIRST, then chronological working set!
-    let ordered_nodes: Vec<bloodycontext.DagNode> = Vec.with_capacity(updated_nodes.len())
+    let ordered_nodes: Vec<kakera.DagNode> = Vec.with_capacity(updated_nodes.len())
     for n in updated_nodes {
         if n.kind is .System(_) { continue }
         let include = sel_set.contains(n.id.raw)
@@ -3331,7 +3331,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     // v17 Prefix-Cached Append-Only Observational Memory Chunks (Zone 1 immutable prefix!):
     // Already-promoted chunks stay byte-identical in Zone 1; chunks sealed mid-session append AFTER the
     // cached working set (preventing mid-session KV prefix invalidation!) until the next LazySweep promotes them!
-    let deferred_obs_chunks: Vec<bloodycontext.governance.SealedObservationChunk> = []
+    let deferred_obs_chunks: Vec<kakera.governance.SealedObservationChunk> = []
     if e.config.flags.graph.observational_and_temporal && !e.gov.observations.sealed_chunks.is_empty() {
         let should_promote = e.materialized_order.is_empty()
             || sweep_dec.should_sweep
@@ -3349,7 +3349,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 if wire_tok_acc + ch.tokens <= wire_tok_cap {
                     wire_tok_acc += ch.tokens
                     stable_segments.push((ch.text.clone(), ch.tokens))
-                    wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    wire_msgs.push(kakera.adapters.RenderedWireMessage {
                         role: "system"
                         content: ch.text.clone()
                         node_id: 0
@@ -3368,7 +3368,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             && !cut_protected.contains(n.id.raw)
             && (sweep_dec.should_sweep || !e.live_set.contains(n.id.raw))
         let lbl = e.gov.trust.label_of(n.id)
-        let sink_dec = bloodycontext.governance.check_sink_policy(lbl, .PromptZone3)
+        let sink_dec = kakera.governance.check_sink_policy(lbl, .PromptZone3)
         let raw_txt_base = if is_l1_badge { n.render_badge_anchor() } else { n.searchable_text() }
         // v9 Graphiti Surgical Clause Redaction: preserve pinned Turn-1 constraints verbatim while
         // scrubbing ONLY superseded declarative config clauses in non-temporal mode!
@@ -3392,7 +3392,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
         }
         // Bug #11 fix: real TITO verbatim read-back!
-        let chash = bloodycontext.ledger.hash_str(safe_txt)
+        let chash = kakera.ledger.hash_str(safe_txt)
         let frozen = e.sched.tito.get_or_freeze(n.id.raw, chash, safe_txt)
         let seg_toks = if is_l1_badge {
             std.num.max(e.sched.ingress.estimate_tokens(frozen), 1)
@@ -3410,7 +3410,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 next_order.push(n.id.raw)
                 wire_tok_acc += b_toks
                 stable_segments.push((b_txt.clone(), b_toks))
-                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                wire_msgs.push(kakera.adapters.RenderedWireMessage {
                     role: node_role(n)
                     content: move b_txt
                     node_id: n.id.raw
@@ -3425,7 +3425,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         next_order.push(n.id.raw)
         wire_tok_acc += seg_toks
         stable_segments.push((frozen.clone(), seg_toks))
-        wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+        wire_msgs.push(kakera.adapters.RenderedWireMessage {
             role: node_role(n)
             content: move frozen
             node_id: n.id.raw
@@ -3439,7 +3439,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         if wire_tok_acc + ch.tokens <= wire_tok_cap {
             wire_tok_acc += ch.tokens
             stable_segments.push((ch.text.clone(), ch.tokens))
-            wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+            wire_msgs.push(kakera.adapters.RenderedWireMessage {
                 role: "system"
                 content: ch.text.clone()
                 node_id: 0
@@ -3482,7 +3482,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 }
             } else { false }
             if touches_dirty || missing_root_dox {
-                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                wire_msgs.push(kakera.adapters.RenderedWireMessage {
                     role: "system"
                     content: dox_txt.clone()
                     node_id: 0
@@ -3510,7 +3510,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                     let any_same_ep = false
                     for enid in lr.evidence_nodes {
                         if !live_included.contains(enid) { all_live = false }
-                        if e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(enid)) is .Some(en) {
+                        if e.ledger_c.ledger.get_view(kakera.NodeId.new(enid)) is .Some(en) {
                             if en.user_turn_epoch >= e.user_turn_epoch { any_same_ep = true }
                         }
                     }
@@ -3522,7 +3522,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 let term_hit = if scope_hit {
                     true
                 } else {
-                    let r_terms = bloodycontext.info.tokenize_info_terms("${lr.scope_dir} ${lr.rule_text}")
+                    let r_terms = kakera.info.tokenize_info_terms("${lr.scope_dir} ${lr.rule_text}")
                     for rt in r_terms {
                         if rt.len() >= 5 && rt != "guard" && rt != "against" && rt != "error" && rt != "before" && rt != "edits" && rt != "completing" && q_low.contains(rt) {
                             break true
@@ -3536,7 +3536,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             }
             if !l_blk.is_empty() {
                 z3.push(l_blk)
-                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                wire_msgs.push(kakera.adapters.RenderedWireMessage {
                     role: "system"
                     content: move l_blk
                     node_id: 0
@@ -3563,7 +3563,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
         }
         if !mb_blk.is_empty() {
             z3.push(mb_blk)
-            wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+            wire_msgs.push(kakera.adapters.RenderedWireMessage {
                 role: "system"
                 content: move mb_blk
                 node_id: 0
@@ -3583,7 +3583,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     }
     if !reloaded_skill_z3.is_empty() {
         z3.push(reloaded_skill_z3)
-        wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+        wire_msgs.push(kakera.adapters.RenderedWireMessage {
             role: "system"
             content: reloaded_skill_z3.clone()
             node_id: 0
@@ -3619,7 +3619,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             if wire_tok_acc + g_toks <= hard_budget.saturating_sub(32) {
                 wire_tok_acc += g_toks
                 z3.push(gmem_blk)
-                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                wire_msgs.push(kakera.adapters.RenderedWireMessage {
                     role: "system"
                     content: move gmem_blk
                     node_id: 0
@@ -3653,7 +3653,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             if wire_tok_acc + d_toks <= hard_budget.saturating_sub(32) {
                 wire_tok_acc += d_toks
                 z3.push(drift_blk)
-                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                wire_msgs.push(kakera.adapters.RenderedWireMessage {
                     role: "system"
                     content: move drift_blk
                     node_id: 0
@@ -3700,7 +3700,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             if wire_tok_acc + c_toks <= hard_budget.saturating_sub(32) {
                 wire_tok_acc += c_toks
                 z3.push(cg_blk)
-                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                wire_msgs.push(kakera.adapters.RenderedWireMessage {
                     role: "system"
                     content: move cg_blk
                     node_id: 0
@@ -3730,7 +3730,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             if wire_tok_acc + cc_toks <= hard_budget.saturating_sub(32) {
                 wire_tok_acc += cc_toks
                 z3.push(cc_blk)
-                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                wire_msgs.push(kakera.adapters.RenderedWireMessage {
                     role: "system"
                     content: move cc_blk
                     node_id: 0
@@ -3766,7 +3766,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             if wire_tok_acc + v17_toks <= hard_budget.saturating_sub(32) {
                 wire_tok_acc += v17_toks
                 z3.push(v17_blk)
-                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                wire_msgs.push(kakera.adapters.RenderedWireMessage {
                     role: "system"
                     content: move v17_blk
                     node_id: 0
@@ -3799,7 +3799,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
             if wire_tok_acc + nh_toks <= hard_budget.saturating_sub(32) {
                 wire_tok_acc += nh_toks
                 z3.push(nh_blk)
-                wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                wire_msgs.push(kakera.adapters.RenderedWireMessage {
                     role: "system"
                     content: move nh_blk
                     node_id: 0
@@ -3838,7 +3838,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
                 if wire_tok_acc + c_toks <= hard_budget.saturating_sub(24) {
                     wire_tok_acc += c_toks
                     z3.push(cl_blk)
-                    wire_msgs.push(bloodycontext.adapters.RenderedWireMessage {
+                    wire_msgs.push(kakera.adapters.RenderedWireMessage {
                         role: "system"
                         content: move cl_blk
                         node_id: 0
@@ -3876,7 +3876,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
     e.ssd_set = ssd_new
     e.last_attributions = opt.attributions.clone()
 
-    let wire = bloodycontext.adapters.render_provider_wire(e.model, aligned, wire_msgs, has_quar)
+    let wire = kakera.adapters.render_provider_wire(e.model, aligned, wire_msgs, has_quar)
     MaterializedPrompt {
         wire: move wire
         selected_node_ids: opt.selected_ids
@@ -3894,7 +3894,7 @@ pub fn Engine.materialize_prompt(mut e: Engine, query_hint: str) -> Materialized
 }
 
 /// Calibrates live `bytes_per_token_ema` from authoritative provider API usage reports (HTTP/SSE).
-pub fn Engine.report_api_usage(mut e: Engine, usage: bloodycontext.ApiUsageReport) {
+pub fn Engine.report_api_usage(mut e: Engine, usage: kakera.ApiUsageReport) {
     let total_in = usage.input_tokens + usage.cache_read_tokens + usage.cache_creation_tokens
     if total_in > 0 && e.last_prompt_bytes > 0 {
         e.sched.controller.calibrate_bpt(e.last_prompt_bytes, total_in)
@@ -3908,10 +3908,10 @@ pub fn Engine.forget_semantic(
     query: str,
     reason: str,
     dry_run: bool,
-) -> bloodycontext.governance.ErasureReceipt {
+) -> kakera.governance.ErasureReceipt {
     let needle = std.text.ascii_lower_str(query.trim())
-    let scrubbed_nodes: Vec<bloodycontext.NodeId> = []
-    let retracted_arts: Vec<bloodycontext.ArtifactHash> = []
+    let scrubbed_nodes: Vec<kakera.NodeId> = []
+    let retracted_arts: Vec<kakera.ArtifactHash> = []
 
     if !needle.is_empty() {
         for nid in e.ledger_c.ledger.all_node_ids() {
@@ -3963,7 +3963,7 @@ pub fn Engine.forget_semantic(
                                 rsp.error_signature = .None
                                 rsp.reasoning = .None
                                 rsp.outcome = .Full {
-                                    hash: bloodycontext.ArtifactHash.new("")
+                                    hash: kakera.ArtifactHash.new("")
                                     body: "[ERASED]"
                                     ssa_version: .None
                                     raw_bytes: 8
@@ -3984,7 +3984,7 @@ pub fn Engine.forget_semantic(
                                 let _ = e.active_skill_nodes.remove(skill_name)
                                 .Skill {
                                     skill_name: "[ERASED]", summary: "[ERASED]", instructions: "[ERASED]",
-                                    merkle_hash: bloodycontext.ArtifactHash.new(""), active: false,
+                                    merkle_hash: kakera.ArtifactHash.new(""), active: false,
                                     triggers: [], token_count: 2
                                 }
                             }
@@ -3995,7 +3995,7 @@ pub fn Engine.forget_semantic(
                                 let _ = e.active_spec_nodes.remove(spec_id)
                                 .Spec {
                                     spec_id: "[ERASED]", title: "[ERASED]", body: "[ERASED]",
-                                    merkle_hash: bloodycontext.ArtifactHash.new(""), status: .Archived,
+                                    merkle_hash: kakera.ArtifactHash.new(""), status: .Archived,
                                     acceptance_criteria: [], token_count: 2
                                 }
                             }
@@ -4056,7 +4056,7 @@ pub fn Engine.forget_semantic(
 
     let req_id = "erase_${e.turn_index}_${scrubbed_nodes.len()}"
     let _ = reason
-    bloodycontext.governance.ErasureReceipt.build(
+    kakera.governance.ErasureReceipt.build(
         req_id, query, e.turn_index, scrubbed_nodes, retracted_arts,
         mut_lessons, mut_decisions, mut_facts, mut_asks
     )
@@ -4088,14 +4088,14 @@ pub fn Engine.stats(e: Engine) -> EngineStats {
 /// Executes any of the 34 pure SDK `ToolCall` commands deterministically!
 pub fn Engine.execute_tool(
     mut e: Engine,
-    call: bloodycontext.tools.ToolCall,
-) -> bloodycontext.tools.ToolOutput needs { bloodycontext.adapters.PatternMatcher } {
+    call: kakera.tools.ToolCall,
+) -> kakera.tools.ToolOutput needs { kakera.adapters.PatternMatcher } {
     match call {
         .FetchArtifact { hash, start_line, end_line } => {
-            let ah = bloodycontext.ArtifactHash.new(hash)
-            if !ah.is_valid() { return bloodycontext.tools.ToolOutput.err("fetch_artifact", "invalid 64-hex artifact hash") }
+            let ah = kakera.ArtifactHash.new(hash)
+            if !ah.is_valid() { return kakera.tools.ToolOutput.err("fetch_artifact", "invalid 64-hex artifact hash") }
             let .Some(raw) = (try e.ledger_c.merkle.get(ah)).ok() else {
-                return bloodycontext.tools.ToolOutput.err("fetch_artifact", "artifact not found")
+                return kakera.tools.ToolOutput.err("fetch_artifact", "artifact not found")
             }
             let slice = match (start_line, end_line) {
                 (.Some(s), .Some(en)) => {
@@ -4110,12 +4110,12 @@ pub fn Engine.execute_tool(
             }
             let w = std.json.Writer.new()
             w.object { mut w2 => w2.key("hash"); w2.str(ah.hex); w2.key("content"); w2.str(slice) }
-            bloodycontext.tools.ToolOutput.ok_json("fetch_artifact", "fetched ${slice.len()} bytes", std.json.Writer.finish(move w), e.sched.ingress.estimate_tokens(slice))
+            kakera.tools.ToolOutput.ok_json("fetch_artifact", "fetched ${slice.len()} bytes", std.json.Writer.finish(move w), e.sched.ingress.estimate_tokens(slice))
         }
         .SearchArtifact { hash, query, max_hits } => {
-            let ah = bloodycontext.ArtifactHash.new(hash)
+            let ah = kakera.ArtifactHash.new(hash)
             let .Some(raw) = (try e.ledger_c.merkle.get(ah)).ok() else {
-                return bloodycontext.tools.ToolOutput.err("search_artifact", "artifact not found")
+                return kakera.tools.ToolOutput.err("search_artifact", "artifact not found")
             }
             let ql = std.text.ascii_lower_str(query)
             let ls = raw.lines()
@@ -4126,32 +4126,32 @@ pub fn Engine.execute_tool(
                     hits.push("L${i + 1}: ${ls[i]}")
                 }
             }
-            bloodycontext.tools.ToolOutput.ok_json("search_artifact", "${hits.len()} matches", std.json.encode(hits), hits.len())
+            kakera.tools.ToolOutput.ok_json("search_artifact", "${hits.len()} matches", std.json.encode(hits), hits.len())
         }
         .ListArtifacts { limit } => {
             let hs = e.ledger_c.merkle.list_hashes()
             let lim = std.num.min(std.num.max(limit, 1), hs.len())
             let out: Vec<str> = []
             for i in 0..lim { out.push(hs[i].hex.clone()) }
-            bloodycontext.tools.ToolOutput.ok_json("list_artifacts", "${out.len()} artifacts", std.json.encode(out), out.len())
+            kakera.tools.ToolOutput.ok_json("list_artifacts", "${out.len()} artifacts", std.json.encode(out), out.len())
         }
         .ReadSymbolBody { hash, symbol_name } => {
-            let ah = bloodycontext.ArtifactHash.new(hash)
+            let ah = kakera.ArtifactHash.new(hash)
             let .Some(raw) = (try e.ledger_c.merkle.get(ah)).ok() else {
-                return bloodycontext.tools.ToolOutput.err("read_symbol_body", "artifact not found")
+                return kakera.tools.ToolOutput.err("read_symbol_body", "artifact not found")
             }
-            match bloodycontext.transform.read_symbol_body(raw, symbol_name) {
-                .Some(sb) => bloodycontext.tools.ToolOutput.ok_json("read_symbol_body", "found $symbol_name", std.json.encode(sb), e.sched.ingress.estimate_tokens(sb.body))
-                .None => bloodycontext.tools.ToolOutput.err("read_symbol_body", "symbol '$symbol_name' not found")
+            match kakera.transform.read_symbol_body(raw, symbol_name) {
+                .Some(sb) => kakera.tools.ToolOutput.ok_json("read_symbol_body", "found $symbol_name", std.json.encode(sb), e.sched.ingress.estimate_tokens(sb.body))
+                .None => kakera.tools.ToolOutput.err("read_symbol_body", "symbol '$symbol_name' not found")
             }
         }
         .SearchSession { query, limit } => {
             let hits = e.ledger_c.search.search_session(query, std.num.max(limit, 1))
-            bloodycontext.tools.ToolOutput.ok_json("search_session", "${hits.len()} session hits", std.json.encode(hits), hits.len())
+            kakera.tools.ToolOutput.ok_json("search_session", "${hits.len()} session hits", std.json.encode(hits), hits.len())
         }
         .CompactFocus { query_hint, .. } => {
             let mat = e.materialize_prompt(query_hint)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "compact_focus",
                 "selected=${mat.selected_node_ids.len()} live_tokens=${mat.live_tokens} kv_hit=${mat.matched_kv_tokens}",
                 std.json.encode(mat), mat.live_tokens
@@ -4159,96 +4159,96 @@ pub fn Engine.execute_tool(
         }
         .ExplainAttribution { limit } => {
             let lim = std.num.min(std.num.max(limit, 1), e.last_attributions.len())
-            let out: Vec<bloodycontext.optimizer.NodeAttribution> = []
+            let out: Vec<kakera.optimizer.NodeAttribution> = []
             for i in 0..lim { out.push(e.last_attributions[i].clone()) }
-            bloodycontext.tools.ToolOutput.ok_json("explain_attribution", "${out.len()} attributions", std.json.encode(out), out.len())
+            kakera.tools.ToolOutput.ok_json("explain_attribution", "${out.len()} attributions", std.json.encode(out), out.len())
         }
         .BranchContext { name, from_node } => {
-            let from_opt: Option<bloodycontext.NodeId> = match from_node {
-                .Some(raw) => .Some(bloodycontext.NodeId.new(raw))
+            let from_opt: Option<kakera.NodeId> = match from_node {
+                .Some(raw) => .Some(kakera.NodeId.new(raw))
                 .None => .None
             }
             try {
                 e.ledger_c.ledger.create_branch(name, from_opt)?
-                bloodycontext.tools.ToolOutput.ok_json("branch_context", "created branch '$name'", "{\"branch\":\"$name\"}", 0)
+                kakera.tools.ToolOutput.ok_json("branch_context", "created branch '$name'", "{\"branch\":\"$name\"}", 0)
             } catch {
-                err => bloodycontext.tools.ToolOutput.err("branch_context", std.text.show(err))
+                err => kakera.tools.ToolOutput.err("branch_context", std.text.show(err))
             }
         }
         .SwitchBranch { name } => {
             try {
                 e.ledger_c.ledger.switch_branch(name)?
-                bloodycontext.tools.ToolOutput.ok_json("switch_branch", "switched to '$name'", "{\"active_branch\":\"$name\"}", 0)
+                kakera.tools.ToolOutput.ok_json("switch_branch", "switched to '$name'", "{\"active_branch\":\"$name\"}", 0)
             } catch {
-                err => bloodycontext.tools.ToolOutput.err("switch_branch", std.text.show(err))
+                err => kakera.tools.ToolOutput.err("switch_branch", std.text.show(err))
             }
         }
         .RewindContext { target_node } => {
             try {
-                let tgt_turn = match e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(target_node)) {
+                let tgt_turn = match e.ledger_c.ledger.get_view(kakera.NodeId.new(target_node)) {
                     .Some(tn) => tn.turn_index
                     .None => e.turn_index
                 }
-                e.ledger_c.ledger.rewind(bloodycontext.NodeId.new(target_node))?
+                e.ledger_c.ledger.rewind(kakera.NodeId.new(target_node))?
                 let dropped: u64 = if e.config.flags.graph.basinkv_dual_sphere {
                     e.index.ward_tree.rollback_to_turn(tgt_turn)
                 } else { 0 }
                 let (edges_dropped, hyp_dropped) = if e.config.flags.graph.hypergraph_nary_and_stack_scope {
                     e.index.graph.rollback_to_turn(tgt_turn)
                 } else { (0u64, 0u64) }
-                bloodycontext.tools.ToolOutput.ok_json(
+                kakera.tools.ToolOutput.ok_json(
                     "rewind_context",
                     "rewound to n$target_node (purged $dropped ward leaves, $edges_dropped edges, $hyp_dropped hyperedges)",
                     "{\"head\":$target_node,\"ward_rolled_back\":$dropped,\"edges_rolled_back\":$edges_dropped,\"hyperedges_rolled_back\":$hyp_dropped}",
                     dropped + hyp_dropped
                 )
             } catch {
-                err => bloodycontext.tools.ToolOutput.err("rewind_context", std.text.show(err))
+                err => kakera.tools.ToolOutput.err("rewind_context", std.text.show(err))
             }
         }
         .FoldRegion { node_ids, summary } => {
-            let nids: Vec<bloodycontext.NodeId> = []
-            for raw in node_ids { nids.push(bloodycontext.NodeId.new(raw)) }
-            let (_, saved) = bloodycontext.rewrite.apply_deep_fold(
+            let nids: Vec<kakera.NodeId> = []
+            for raw in node_ids { nids.push(kakera.NodeId.new(raw)) }
+            let (_, saved) = kakera.rewrite.apply_deep_fold(
                 mut e.ledger_c.ledger, mut e.ledger_c.merkle, nids, e.turn_index, e.turn_index,
                 e.user_turn_epoch, summary, [], e.sched.controller.bytes_per_token_ema
             )
-            bloodycontext.tools.ToolOutput.ok_json("fold_region", "saved $saved tokens", "{\"tokens_saved\":$saved}", saved)
+            kakera.tools.ToolOutput.ok_json("fold_region", "saved $saved tokens", "{\"tokens_saved\":$saved}", saved)
         }
         .UnfoldNode { node_id } => {
-            let ok = bloodycontext.rewrite.unfold_tool_node(
-                mut e.ledger_c.ledger, e.ledger_c.merkle, bloodycontext.NodeId.new(node_id), e.sched.controller.bytes_per_token_ema
+            let ok = kakera.rewrite.unfold_tool_node(
+                mut e.ledger_c.ledger, e.ledger_c.merkle, kakera.NodeId.new(node_id), e.sched.controller.bytes_per_token_ema
             )
             if ok {
-                bloodycontext.tools.ToolOutput.ok_json("unfold_node", "unfolded n$node_id", "{\"unfolded\":true}", 0)
+                kakera.tools.ToolOutput.ok_json("unfold_node", "unfolded n$node_id", "{\"unfolded\":true}", 0)
             } else {
-                bloodycontext.tools.ToolOutput.err("unfold_node", "could not unfold n$node_id")
+                kakera.tools.ToolOutput.err("unfold_node", "could not unfold n$node_id")
             }
         }
         .TriggerMarkovReset { keep_recent } => {
-            let (_, saved) = bloodycontext.rewrite.apply_markov_reset(
+            let (_, saved) = kakera.rewrite.apply_markov_reset(
                 mut e.ledger_c.ledger, mut e.ledger_c.merkle, e.analysis.ssa, e.gov.guard,
                 e.turn_index, e.user_turn_epoch, keep_recent, e.sched.controller.bytes_per_token_ema
             )
-            bloodycontext.tools.ToolOutput.ok_json("trigger_markov_reset", "reset saved $saved tokens", "{\"tokens_saved\":$saved}", saved)
+            kakera.tools.ToolOutput.ok_json("trigger_markov_reset", "reset saved $saved tokens", "{\"tokens_saved\":$saved}", saved)
         }
         .PinNode { node_id, reason, ttl_turns, permanent } => {
-            let nid = bloodycontext.NodeId.new(node_id)
+            let nid = kakera.NodeId.new(node_id)
             e.gov.guard.pin(nid, reason, "", e.turn_index, ttl_turns, permanent)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(n) {
                 n.pinned_override = true
                 let _ = e.ledger_c.ledger.update_node(move n)
             }
-            bloodycontext.tools.ToolOutput.ok_json("pin_node", "pinned n$node_id", "{\"pinned\":$node_id}", 0)
+            kakera.tools.ToolOutput.ok_json("pin_node", "pinned n$node_id", "{\"pinned\":$node_id}", 0)
         }
         .UnpinNode { node_id } => {
-            let nid = bloodycontext.NodeId.new(node_id)
+            let nid = kakera.NodeId.new(node_id)
             e.gov.guard.unpin(nid)
             if e.ledger_c.ledger.get_cloned(nid) is .Some(n) {
                 n.pinned_override = false
                 let _ = e.ledger_c.ledger.update_node(move n)
             }
-            bloodycontext.tools.ToolOutput.ok_json("unpin_node", "unpinned n$node_id", "{\"unpinned\":$node_id}", 0)
+            kakera.tools.ToolOutput.ok_json("unpin_node", "unpinned n$node_id", "{\"unpinned\":$node_id}", 0)
         }
         .BrowseTree { query, top_k } => {
             let hits = e.index.ward_tree.query(query, 6, std.num.max(top_k, 1))
@@ -4265,7 +4265,7 @@ pub fn Engine.execute_tool(
                     }
                 }
             }
-            bloodycontext.tools.ToolOutput.ok_json("browse_tree", "${rows.len()} ward hits", std.json.Writer.finish(move w), rows.len())
+            kakera.tools.ToolOutput.ok_json("browse_tree", "${rows.len()} ward hits", std.json.Writer.finish(move w), rows.len())
         }
         .ForecastContextBudget { growth_tokens_per_turn } => {
             // Bug #11 fix: routed directly through active LazySweepScheduler!
@@ -4275,108 +4275,108 @@ pub fn Engine.execute_tool(
                 if n.marked_dead { dead_t += n.active_token_count() } else { live_t += n.active_token_count() }
             }
             let fc = e.sched.lazy_sweep.forecast(live_t, dead_t, growth_tokens_per_turn, e.model.pricing, e.model.usable_window())
-            bloodycontext.tools.ToolOutput.ok_json("forecast_context_budget", fc.recommended_action, std.json.encode(fc), live_t)
+            kakera.tools.ToolOutput.ok_json("forecast_context_budget", fc.recommended_action, std.json.encode(fc), live_t)
         }
         .RegisterContract { path, markdown } => {
             let n = e.gov.dox.register_file(path, markdown)
-            bloodycontext.tools.ToolOutput.ok_json("register_contract", "registered $n rules", "{\"rules_added\":$n}", n)
+            kakera.tools.ToolOutput.ok_json("register_contract", "registered $n rules", "{\"rules_added\":$n}", n)
         }
         .ActiveContracts { paths } => {
             let rs = e.gov.dox.active_rules_for_paths(paths)
-            bloodycontext.tools.ToolOutput.ok_json("active_contracts", "${rs.len()} active rules", std.json.encode(rs), rs.len())
+            kakera.tools.ToolOutput.ok_json("active_contracts", "${rs.len()} active rules", std.json.encode(rs), rs.len())
         }
         .AttestCommand { command, exit_code, output_summary } => {
             let h = e.ledger_c.merkle.put(output_summary)
             let chk = e.gov.dox.attest_command(command, exit_code, e.turn_index, h)
-            bloodycontext.tools.ToolOutput.ok_json("attest_command", if chk.verified { "verified" } else { "rejected" }, std.json.encode(chk), 0)
+            kakera.tools.ToolOutput.ok_json("attest_command", if chk.verified { "verified" } else { "rejected" }, std.json.encode(chk), 0)
         }
         .CheckSinkPolicy { node_id, sink } => {
-            let lbl = e.gov.trust.label_of(bloodycontext.NodeId.new(node_id))
-            let dec = bloodycontext.governance.check_sink_policy(lbl, sink)
-            bloodycontext.tools.ToolOutput.ok_json("check_sink_policy", std.text.show(dec), std.json.encode(dec), 0)
+            let lbl = e.gov.trust.label_of(kakera.NodeId.new(node_id))
+            let dec = kakera.governance.check_sink_policy(lbl, sink)
+            kakera.tools.ToolOutput.ok_json("check_sink_policy", std.text.show(dec), std.json.encode(dec), 0)
         }
         .ForgetSemantic { query, reason, dry_run } => {
             let rec = e.forget_semantic(query, reason, dry_run)
-            bloodycontext.tools.ToolOutput.ok_json("forget_semantic", "scrubbed ${rec.scrubbed_nodes.len()} nodes", std.json.encode(rec), rec.scrubbed_nodes.len())
+            kakera.tools.ToolOutput.ok_json("forget_semantic", "scrubbed ${rec.scrubbed_nodes.len()} nodes", std.json.encode(rec), rec.scrubbed_nodes.len())
         }
         .AddGlossarySynonym { term_a, term_b } => {
             e.analysis.glossary.add_synonym(term_a, term_b)
-            bloodycontext.tools.ToolOutput.ok_json("add_glossary_synonym", "linked $term_a <-> $term_b", "{\"ok\":true}", 0)
+            kakera.tools.ToolOutput.ok_json("add_glossary_synonym", "linked $term_a <-> $term_b", "{\"ok\":true}", 0)
         }
         .QueryBitemporal { key, valid_at, tx_at } => {
             let fs = e.analysis.bitemporal.as_of(key, valid_at, tx_at)
-            bloodycontext.tools.ToolOutput.ok_json("query_bitemporal", "${fs.len()} facts", std.json.encode(fs), fs.len())
+            kakera.tools.ToolOutput.ok_json("query_bitemporal", "${fs.len()} facts", std.json.encode(fs), fs.len())
         }
         .RecordDecision { topic, choice, rationale, tags } => {
-            let src = e.ledger_c.ledger.head() ?? bloodycontext.NodeId.new(0)
+            let src = e.ledger_c.ledger.head() ?? kakera.NodeId.new(0)
             let id = e.gov.decisions.record_decision(topic, choice, rationale, e.turn_index, src, tags.clone())
             if e.config.flags.graph.hypergraph_nary_and_stack_scope {
                 let d_ents: Vec<str> = []
                 for tg in tags { d_ents.push(tg.clone()) }
-                for sym in bloodycontext.transform.extract_code_identifiers("$topic $choice $rationale") {
+                for sym in kakera.transform.extract_code_identifiers("$topic $choice $rationale") {
                     d_ents.push(sym.clone())
                 }
-                for fp in bloodycontext.transform.extract_file_paths("$topic $choice $rationale") {
+                for fp in kakera.transform.extract_file_paths("$topic $choice $rationale") {
                     d_ents.push(fp.clone())
                 }
                 let _ = e.index.graph.record_nary_hyperedge(
                     "Decision [$topic]: $choice ($rationale)", "decision", d_ents, [src.raw], e.turn_index, 0.92
                 )
             }
-            bloodycontext.tools.ToolOutput.ok_json("record_decision", "recorded decision #$id", "{\"decision_id\":$id}", 0)
+            kakera.tools.ToolOutput.ok_json("record_decision", "recorded decision #$id", "{\"decision_id\":$id}", 0)
         }
         .RecordDecisionOutcome { decision_id, positive } => {
             let ok = e.gov.decisions.record_outcome(decision_id, positive)
             if ok {
-                bloodycontext.tools.ToolOutput.ok_json("record_decision_outcome", "updated decision #$decision_id", "{\"ok\":true}", 0)
+                kakera.tools.ToolOutput.ok_json("record_decision_outcome", "updated decision #$decision_id", "{\"ok\":true}", 0)
             } else {
-                bloodycontext.tools.ToolOutput.err("record_decision_outcome", "unknown decision #$decision_id")
+                kakera.tools.ToolOutput.err("record_decision_outcome", "unknown decision #$decision_id")
             }
         }
         .QueryPrecedents { query, top_k } => {
-            let terms = bloodycontext.info.tokenize_info_terms(query)
+            let terms = kakera.info.tokenize_info_terms(query)
             let ranked = e.gov.decisions.rank_precedents(terms, e.analysis.glossary, std.num.max(top_k, 1))
-            let recs: Vec<bloodycontext.governance.DecisionRecord> = []
+            let recs: Vec<kakera.governance.DecisionRecord> = []
             for (r, _) in move ranked { recs.push(move r) }
-            bloodycontext.tools.ToolOutput.ok_json("query_precedents", "${recs.len()} precedents", std.json.encode(recs), recs.len())
+            kakera.tools.ToolOutput.ok_json("query_precedents", "${recs.len()} precedents", std.json.encode(recs), recs.len())
         }
         .ValidateOkfMemory { entries } => {
-            let (_, rep) = bloodycontext.governance.validate_okf_bundle(entries)
-            bloodycontext.tools.ToolOutput.ok_json("validate_okf_memory", if rep.ok { "valid" } else { "errors" }, std.json.encode(rep), rep.document_count)
+            let (_, rep) = kakera.governance.validate_okf_bundle(entries)
+            kakera.tools.ToolOutput.ok_json("validate_okf_memory", if rep.ok { "valid" } else { "errors" }, std.json.encode(rep), rep.document_count)
         }
         .RenderRepoMap { active_paths, max_tokens } => {
             let txt = e.index.repo_map.render(active_paths, std.num.max(max_tokens, 64), e.sched.controller.bytes_per_token_ema)
             let w = std.json.Writer.new()
             w.object { mut w2 => w2.key("repo_map"); w2.str(txt) }
-            bloodycontext.tools.ToolOutput.ok_json("render_repo_map", "rendered ${txt.len()}B", std.json.Writer.finish(move w), e.sched.ingress.estimate_tokens(txt))
+            kakera.tools.ToolOutput.ok_json("render_repo_map", "rendered ${txt.len()}B", std.json.Writer.finish(move w), e.sched.ingress.estimate_tokens(txt))
         }
         .UpdateProfile { key, value, is_static } => {
             if is_static { e.gov.profile.set_static(key, value) } else { e.gov.profile.set_dynamic(key, value) }
-            bloodycontext.tools.ToolOutput.ok_json("update_profile", "updated $key", "{\"ok\":true}", 0)
+            kakera.tools.ToolOutput.ok_json("update_profile", "updated $key", "{\"ok\":true}", 0)
         }
         .RegisterTtsrRule { id, pattern, injection_text, priority } => {
             e.gov.ttsr.register(id, pattern, injection_text, priority)
-            bloodycontext.tools.ToolOutput.ok_json("register_ttsr_rule", "registered $id", "{\"ok\":true}", 0)
+            kakera.tools.ToolOutput.ok_json("register_ttsr_rule", "registered $id", "{\"ok\":true}", 0)
         }
         .DiscoverTools { query, category, limit } => {
             let hits = e.ledger_c.search.discover_catalog(query, category, std.num.max(limit, 1))
-            let entries: Vec<bloodycontext.ledger.CatalogEntry> = []
+            let entries: Vec<kakera.ledger.CatalogEntry> = []
             for (ent, _) in move hits { entries.push(move ent) }
-            bloodycontext.tools.ToolOutput.ok_json("discover_tools", "${entries.len()} tools", std.json.encode(entries), entries.len())
+            kakera.tools.ToolOutput.ok_json("discover_tools", "${entries.len()} tools", std.json.encode(entries), entries.len())
         }
         .SpawnSubagent { agent_id, read_only, write_paths } => {
-            let role: bloodycontext.adapters.SubagentRole = if read_only { .ReadOnly } else { .ScopedWriter }
-            let z0_h = bloodycontext.ledger.hash_str(e.system_prompt)
+            let role: kakera.adapters.SubagentRole = if read_only { .ReadOnly } else { .ScopedWriter }
+            let z0_h = kakera.ledger.hash_str(e.system_prompt)
             match e.gov.subagents.spawn(agent_id, role, write_paths, z0_h) {
-                .Ok(lease) => bloodycontext.tools.ToolOutput.ok_json("spawn_subagent", "spawned ${lease.agent_id}", std.json.encode(lease), 0)
-                .Err(msg) => bloodycontext.tools.ToolOutput.err("spawn_subagent", msg)
+                .Ok(lease) => kakera.tools.ToolOutput.ok_json("spawn_subagent", "spawned ${lease.agent_id}", std.json.encode(lease), 0)
+                .Err(msg) => kakera.tools.ToolOutput.err("spawn_subagent", msg)
             }
         }
         .CompressPayload { payload, tool_name, query_hint, ingest } => {
             let h = e.ledger_c.merkle.put(payload)
             let qset: Set<str> = Set.new()
-            for qt in bloodycontext.info.tokenize_info_terms(query_hint) { let _ = qset.insert(qt.clone()) }
-            let ctx = bloodycontext.transform.CrushContext {
+            for qt in kakera.info.tokenize_info_terms(query_hint) { let _ = qset.insert(qt.clone()) }
+            let ctx = kakera.transform.CrushContext {
                 hash: h.clone()
                 tool_name: tool_name.clone()
                 query_terms: move qset
@@ -4386,7 +4386,7 @@ pub fn Engine.execute_tool(
                 target_tokens: 512
                 fidelity_multiplier: e.sched.controller.compaction_fidelity
                 is_direct_resource_read: false
-                density_rho: .Some(bloodycontext.info.intrinsic_density(payload))
+                density_rho: .Some(kakera.info.intrinsic_density(payload))
                 enable_ansi_scrub: e.config.flags.storage.ansi_terminal_scrub
                 enable_auto_clarity: e.config.flags.storage.auto_clarity_safety
                 query_text: query_hint.clone()
@@ -4394,7 +4394,7 @@ pub fn Engine.execute_tool(
                 enable_severity_aware_log_fp: e.config.flags.storage.severity_aware_log_fp
                 enable_contrast_and_coref: e.config.flags.storage.contrast_and_coref_extract
             }
-            let out_body = match bloodycontext.transform.route_and_crush(payload, ctx) {
+            let out_body = match kakera.transform.route_and_crush(payload, ctx) {
                 .Some(c) => c.body
                 .None => payload.clone()
             }
@@ -4417,19 +4417,19 @@ pub fn Engine.execute_tool(
                 w2.key("compressed"); w2.str(out_body)
                 w2.key("tokens_saved"); w2.u64(saved)
             }
-            bloodycontext.tools.ToolOutput.ok_json("compress_payload", "saved $saved tokens", std.json.Writer.finish(move w), saved)
+            kakera.tools.ToolOutput.ok_json("compress_payload", "saved $saved tokens", std.json.Writer.finish(move w), saved)
         }
         .GetStats => {
             let st = e.stats()
-            bloodycontext.tools.ToolOutput.ok_json("get_stats", "turn=${st.turn_index} nodes=${st.total_nodes}", std.json.encode(st), 0)
+            kakera.tools.ToolOutput.ok_json("get_stats", "turn=${st.turn_index} nodes=${st.total_nodes}", std.json.encode(st), 0)
         }
         .IngestTurn { event } => {
             let ir = e.ingest(event)
-            bloodycontext.tools.ToolOutput.ok_json("ingest_turn", "ingested ${ir.node_id.label()}", std.json.encode(ir), ir.token_count)
+            kakera.tools.ToolOutput.ok_json("ingest_turn", "ingested ${ir.node_id.label()}", std.json.encode(ir), ir.token_count)
         }
         .InspectContextGraph { max_nodes } => {
             let payload = e.index.graph.summary_json(max_nodes)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "inspect_context_graph",
                 "nodes=${e.index.graph.node_meta.len()} edges=${e.index.graph.typed_edges.len()}",
                 payload, 0
@@ -4437,7 +4437,7 @@ pub fn Engine.execute_tool(
         }
         .QueryByBadge { badge, limit } => {
             let hits = e.index.graph.query_by_badge(badge, limit)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "query_by_badge",
                 "badge=${badge.tag()} hits=${hits.len()}",
                 std.json.encode(hits), 0
@@ -4445,7 +4445,7 @@ pub fn Engine.execute_tool(
         }
         .TraceNodeLineage { node_id, max_hops } => {
             let rep = e.index.graph.trace_lineage(node_id, max_hops)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "trace_node_lineage",
                 "root=n$node_id connected=${rep.nodes.len()} edges=${rep.edges.len()}",
                 std.json.encode(rep), 0
@@ -4461,11 +4461,11 @@ pub fn Engine.execute_tool(
                         instructions: instructions.clone()
                         triggers: triggers.clone()
                     })
-                    bloodycontext.tools.ToolOutput.ok_json("manage_skill", "loaded skill $skill_name (${ir.node_id.label()})", std.json.encode(ir), ir.token_count)
+                    kakera.tools.ToolOutput.ok_json("manage_skill", "loaded skill $skill_name (${ir.node_id.label()})", std.json.encode(ir), ir.token_count)
                 }
                 "unload" => {
                     let ir = e.ingest(.SkillUnloaded { skill_name: skill_name.clone(), reason: "user_or_agent_unload" })
-                    bloodycontext.tools.ToolOutput.ok_json("manage_skill", "unloaded skill $skill_name (${ir.node_id.label()})", std.json.encode(ir), 0)
+                    kakera.tools.ToolOutput.ok_json("manage_skill", "unloaded skill $skill_name (${ir.node_id.label()})", std.json.encode(ir), 0)
                 }
                 _ => {
                     let active_s = e.index.graph.query_by_badge(.ActiveSkill, 64)
@@ -4475,13 +4475,13 @@ pub fn Engine.execute_tool(
                         w2.key("active_skills"); w2.u64(active_s.len())
                         w2.key("unloaded_skills"); w2.u64(unloaded_s.len())
                     }
-                    bloodycontext.tools.ToolOutput.ok_json("manage_skill", "active=${active_s.len()} unloaded=${unloaded_s.len()}", std.json.Writer.finish(move w), 0)
+                    kakera.tools.ToolOutput.ok_json("manage_skill", "active=${active_s.len()} unloaded=${unloaded_s.len()}", std.json.Writer.finish(move w), 0)
                 }
             }
         }
         .CheckDoxDrift => {
             let dr = e.gov.dox.check_drift()
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "check_dox_drift",
                 if dr.pass_required { "dox_pass_required dirty=${dr.dirty_scopes.len()} unverified=${dr.unverified_checks.len()} conflicts=${dr.conflicts.len()}" } else { "clean" },
                 std.json.encode(dr), 0
@@ -4489,7 +4489,7 @@ pub fn Engine.execute_tool(
         }
         .LearnFromSession { scope_filter, max_rules } => {
             let rules = e.learn_from_session(scope_filter, std.num.max(max_rules, 1))
-            let patch = bloodycontext.governance.render_agents_md_lessons(rules)
+            let patch = kakera.governance.render_agents_md_lessons(rules)
             let w = std.json.Writer.new()
             w.object { mut w2 =>
                 w2.key("rule_count"); w2.u64(rules.len())
@@ -4497,7 +4497,7 @@ pub fn Engine.execute_tool(
                 w2.key("rules")
                 let _ = try { w2.raw(std.json.encode(rules))? } catch { std.json.Bad { .. } => w2.array { _ => {} } }
             }
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "learn_from_session",
                 "mined ${rules.len()} deterministic rules",
                 std.json.Writer.finish(move w), rules.len()
@@ -4506,7 +4506,7 @@ pub fn Engine.execute_tool(
         .SharedContextPut { key, payload, owner_agent, summary } => {
             let clean_key = key.trim()
             if clean_key.is_empty() {
-                return bloodycontext.tools.ToolOutput.err("shared_context_put", "empty shared context key")
+                return kakera.tools.ToolOutput.err("shared_context_put", "empty shared context key")
             }
             let h = e.ledger_c.merkle.put(payload)
             let raw_toks = e.sched.ingress.estimate_tokens(payload)
@@ -4522,7 +4522,7 @@ pub fn Engine.execute_tool(
                 tool_name: "shared_context_put"
                 args_json: "{\"key\":\"$clean_key\",\"owner\":\"$owner_agent\"}"
                 raw_output: handle_txt.clone()
-                effects: [.Write { key: bloodycontext.ResourceKey.Artifact(clean_key.clone()), content_hash: h.clone() }]
+                effects: [.Write { key: kakera.ResourceKey.Artifact(clean_key.clone()), content_hash: h.clone() }]
                 is_error: false
                 error_signature: .None
                 reasoning: .None
@@ -4532,7 +4532,7 @@ pub fn Engine.execute_tool(
                     e.index.graph.add_typed_edge(gid.raw, ir.node_id.raw, .SharedHandoff, 1.20, e.turn_index)
                 }
             }
-            let ent = bloodycontext.governance.SharedContextEntry {
+            let ent = kakera.governance.SharedContextEntry {
                 key: clean_key.clone()
                 owner_agent: owner_agent.clone()
                 summary: sum_txt.clone()
@@ -4554,12 +4554,12 @@ pub fn Engine.execute_tool(
                 w2.key("handle_tokens"); w2.u64(h_toks)
                 w2.key("tokens_saved"); w2.u64(saved)
             }
-            bloodycontext.tools.ToolOutput.ok_json("shared_context_put", "stored $clean_key (saved $saved tok)", std.json.Writer.finish(move w), saved)
+            kakera.tools.ToolOutput.ok_json("shared_context_put", "stored $clean_key (saved $saved tok)", std.json.Writer.finish(move w), saved)
         }
         .SharedContextGet { key, full } => {
             let clean_key = key.trim()
             let .Some(ent) = e.shared_context.get_cloned(clean_key) else {
-                return bloodycontext.tools.ToolOutput.err("shared_context_get", "unknown shared context key: $clean_key")
+                return kakera.tools.ToolOutput.err("shared_context_get", "unknown shared context key: $clean_key")
             }
             ent.access_count += 1
             let h = ent.merkle_hash.clone()
@@ -4576,7 +4576,7 @@ pub fn Engine.execute_tool(
                     w2.key("handle"); w2.str(handle)
                     w2.key("access_count"); w2.u64(acc)
                 }
-                bloodycontext.tools.ToolOutput.ok_json("shared_context_get", "handle $clean_key", std.json.Writer.finish(move w), 0)
+                kakera.tools.ToolOutput.ok_json("shared_context_get", "handle $clean_key", std.json.Writer.finish(move w), 0)
             } else {
                 match try e.ledger_c.merkle.get(h) {
                     .Ok(raw) => {
@@ -4589,9 +4589,9 @@ pub fn Engine.execute_tool(
                             w2.key("payload"); w2.str(raw)
                             w2.key("access_count"); w2.u64(acc)
                         }
-                        bloodycontext.tools.ToolOutput.ok_json("shared_context_get", "hydrated $clean_key ($toks tok)", std.json.Writer.finish(move w), toks)
+                        kakera.tools.ToolOutput.ok_json("shared_context_get", "hydrated $clean_key ($toks tok)", std.json.Writer.finish(move w), toks)
                     }
-                    .Err(_) => bloodycontext.tools.ToolOutput.err("shared_context_get", "artifact missing from MerkleStore: ${h.hex}")
+                    .Err(_) => kakera.tools.ToolOutput.err("shared_context_get", "artifact missing from MerkleStore: ${h.hex}")
                 }
             }
         }
@@ -4605,10 +4605,10 @@ pub fn Engine.execute_tool(
                     w2.key("active_specs"); w2.u64(active_sp.len())
                     w2.key("shipped_specs"); w2.u64(shipped_sp.len())
                 }
-                bloodycontext.tools.ToolOutput.ok_json("manage_spec", "active=${active_sp.len()} shipped=${shipped_sp.len()}", std.json.Writer.finish(move w), 0)
+                kakera.tools.ToolOutput.ok_json("manage_spec", "active=${active_sp.len()} shipped=${shipped_sp.len()}", std.json.Writer.finish(move w), 0)
             } else {
-                let st: bloodycontext.SpecStatus = if !status.trim().is_empty() {
-                    bloodycontext.SpecStatus.from_str(status)
+                let st: kakera.SpecStatus = if !status.trim().is_empty() {
+                    kakera.SpecStatus.from_str(status)
                 } else if act == "ship" {
                     .Shipped
                 } else if act == "archive" {
@@ -4623,11 +4623,11 @@ pub fn Engine.execute_tool(
                     status: st
                     acceptance_criteria: acceptance_criteria.clone()
                 })
-                bloodycontext.tools.ToolOutput.ok_json("manage_spec", "spec $spec_id -> ${st.tag()} (${ir.node_id.label()})", std.json.encode(ir), ir.token_count)
+                kakera.tools.ToolOutput.ok_json("manage_spec", "spec $spec_id -> ${st.tag()} (${ir.node_id.label()})", std.json.encode(ir), ir.token_count)
             }
         }
         .QueryContextPaths { query, max_paths, max_hops } => {
-            let intent = bloodycontext.graph.classify_query_intent(query)
+            let intent = kakera.graph.classify_query_intent(query)
             let bm = e.index.bm25.score_all(query, e.analysis.glossary)
             let seeds: std.OrderedMap<u64, f64> = std.OrderedMap.new()
             for n in e.ledger_c.ledger.active_nodes() {
@@ -4648,14 +4648,14 @@ pub fn Engine.execute_tool(
                 w2.key("paths")
                 let _ = try { w2.raw(std.json.encode(trimmed))? } catch { std.json.Bad { .. } => w2.array { _ => {} } }
             }
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "query_context_paths",
                 "intent=${intent.tag()} paths=${trimmed.len()}",
                 std.json.Writer.finish(move w), trimmed.len()
             )
         }
         .ExtractSteinerSubgraph { query, max_terminals } => {
-            let intent = bloodycontext.graph.classify_query_intent(query)
+            let intent = kakera.graph.classify_query_intent(query)
             let bm = e.index.bm25.score_all(query, e.analysis.glossary)
             let prizes: std.OrderedMap<u64, f64> = std.OrderedMap.new()
             let toks: Map<u64, u64> = Map.new()
@@ -4668,7 +4668,7 @@ pub fn Engine.execute_tool(
             }
             let sub = e.index.graph.extract_pcst_subgraph(prizes, toks, intent, std.num.clamp(max_terminals, 2, 8))
             let summary = "intent=${intent.tag()} terminals=${sub.terminal_nodes.len()} bridges=${sub.steiner_bridges.len()}"
-            bloodycontext.tools.ToolOutput.ok_json("extract_steiner_subgraph", summary, std.json.encode(sub), sub.steiner_bridges.len())
+            kakera.tools.ToolOutput.ok_json("extract_steiner_subgraph", summary, std.json.encode(sub), sub.steiner_bridges.len())
         }
         .InspectCommunityInsights { query, max_communities } => {
             let insights = e.index.graph.build_community_insights()
@@ -4676,7 +4676,7 @@ pub fn Engine.execute_tool(
                 .Some(qs) => std.text.ascii_lower_str(qs.trim())
                 .None => ""
             }
-            let filtered: Vec<bloodycontext.graph.CommunityInsight> = []
+            let filtered: Vec<kakera.graph.CommunityInsight> = []
             let lim = std.num.max(max_communities, 1)
             for ins in insights {
                 if filtered.len() >= lim { break }
@@ -4684,7 +4684,7 @@ pub fn Engine.execute_tool(
                     filtered.push(ins.clone())
                 }
             }
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "inspect_community_insights",
                 "communities=${filtered.len()}",
                 std.json.encode(filtered), filtered.len()
@@ -4692,7 +4692,7 @@ pub fn Engine.execute_tool(
         }
         .QueryTemporalTimeline { fact_key, include_invalidated, limit } => {
             let facts = e.index.graph.query_facts(fact_key, include_invalidated, std.num.max(limit, 1))
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "query_temporal_timeline",
                 "facts=${facts.len()} include_invalidated=$include_invalidated",
                 std.json.encode(facts), facts.len()
@@ -4701,7 +4701,7 @@ pub fn Engine.execute_tool(
         .ConsolidateMemory { session_id } => {
             let sid = if session_id.trim().is_empty() { e.namespace_id.clone() } else { session_id.trim() }
             let rep = e.consolidate_session_memory(sid)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "consolidate_memory",
                 "added=${rep.added} merged=${rep.merged} archived=${rep.archived_stale} active=${rep.total_active}",
                 std.json.encode(rep), rep.total_active
@@ -4711,7 +4711,7 @@ pub fn Engine.execute_tool(
             let eps = e.gov.memory_bank.recall_with_mode(
                 query, e.active_paths, std.num.max(top_k, 1), e.user_turn_epoch, e.config.flags.graph.indexed_project_graph
             )
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "recall_memory_bank",
                 "recalled=${eps.len()}",
                 std.json.encode(eps), eps.len()
@@ -4719,7 +4719,7 @@ pub fn Engine.execute_tool(
         }
         .BeginSubtask { subtask_id, goal } => {
             let r = e.ingest(.BeginSubtask { subtask_id: subtask_id.clone(), goal: goal.clone() })
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "begin_subtask",
                 "subtask started at n${r.node_id.raw}",
                 std.json.encode(r), r.token_count
@@ -4731,7 +4731,7 @@ pub fn Engine.execute_tool(
                 outcome: outcome.clone()
                 keep_resources: keep_resources.clone()
             })
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "finish_subtask",
                 "subtask folded at n${r.node_id.raw} folded_nodes=${r.ssa_kills}",
                 std.json.encode(r), r.token_count
@@ -4744,7 +4744,7 @@ pub fn Engine.execute_tool(
                 if !merged_paths.contains(p) { merged_paths.push(p.clone()) }
             }
             let res = e.gov.memory_bank.query_project_graph(query, merged_paths, std.num.max(top_k, 1), e.user_turn_epoch)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "query_project_graph",
                 "episodes=${res.episodes.len()} edges=${res.edges.len()} total_edges=${res.total_edges}",
                 std.json.encode(res), res.episodes.len()
@@ -4757,7 +4757,7 @@ pub fn Engine.execute_tool(
                 caller_paths: caller_paths.clone()
                 test_paths: test_paths.clone()
             })
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "sync_code_ripple",
                 "wired ${r.ssa_kills} code-ripple links for $target_path",
                 std.json.encode(r), r.ssa_kills
@@ -4770,7 +4770,7 @@ pub fn Engine.execute_tool(
                 std.num.min(max_depth, 2),
                 std.num.max(budget_nodes, 4),
             )
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "drift_search",
                 "intent=${res.intent.tag()} comms=${res.selected_communities.len()} pruned=${res.pruned_subtrees} ranked=${res.ranked_nodes.len()} tests=${res.relevance_tests_used}",
                 std.json.encode(res), res.ranked_nodes.len()
@@ -4778,7 +4778,7 @@ pub fn Engine.execute_tool(
         }
         .QueryClaims { subject, status, limit } => {
             let cls = e.index.graph.query_claims(subject, status, std.num.max(limit, 1))
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "query_claims",
                 "claims=${cls.len()}",
                 std.json.encode(cls), cls.len()
@@ -4790,7 +4790,7 @@ pub fn Engine.execute_tool(
                 let _ = live_ids.insert(n.id.raw)
             }
             let rep = e.index.graph.audit_health(live_ids)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "audit_graph_health",
                 "healthy=${rep.healthy} nodes=${rep.total_nodes} active_edges=${rep.active_typed_edges} dangling=${rep.dangling_edges} hyperedges=${rep.active_hyperedges}",
                 std.json.encode(rep), rep.active_typed_edges
@@ -4798,7 +4798,7 @@ pub fn Engine.execute_tool(
         }
         .QueryHyperedges { query, min_arity, limit } => {
             let res = e.index.graph.query_nary_hyperedges(query, min_arity, limit)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "query_hyperedges",
                 "hits=${res.hits.len()} entity_path=${res.entity_path_hits} fact_path=${res.fact_path_hits}",
                 std.json.encode(res), res.hits.len()
@@ -4806,7 +4806,7 @@ pub fn Engine.execute_tool(
         }
         .UpsertConcept { concept_id, kind, parent_id, summary, why, file_refs, links } => {
             let cn = e.gov.concepts.upsert_concept(concept_id, kind, parent_id, summary, why, file_refs, links, e.turn_index)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "upsert_concept",
                 "upserted concept '${cn.id}' (${cn.kind})",
                 std.json.encode(cn), 1
@@ -4815,14 +4815,14 @@ pub fn Engine.execute_tool(
         .UnderstandConcepts { query, list_roots_only, top_k } => {
             if list_roots_only {
                 let roots = e.gov.concepts.list_roots()
-                bloodycontext.tools.ToolOutput.ok_json(
+                kakera.tools.ToolOutput.ok_json(
                     "understand_concepts",
                     "roots=${roots.len()} total=${e.gov.concepts.nodes.len()}",
                     std.json.encode(roots), roots.len()
                 )
             } else {
                 let rep = e.gov.concepts.understand(query, std.num.max(top_k, 1))
-                bloodycontext.tools.ToolOutput.ok_json(
+                kakera.tools.ToolOutput.ok_json(
                     "understand_concepts",
                     "hits=${rep.hits.len()} stale=${rep.stale_count} conflicts=${rep.unresolved_conflicts}",
                     std.json.encode(rep), rep.hits.len()
@@ -4831,7 +4831,7 @@ pub fn Engine.execute_tool(
         }
         .ListConceptConflicts => {
             let cs = e.gov.concepts.list_conflicts()
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "list_conflicts",
                 "conflicts=${cs.len()}",
                 std.json.encode(cs), cs.len()
@@ -4839,17 +4839,17 @@ pub fn Engine.execute_tool(
         }
         .ResolveConceptConflict { merge_group_id, summary, why, file_refs, reason } => {
             match e.gov.concepts.resolve_conflict(merge_group_id, summary, why, file_refs, reason, e.turn_index) {
-                .Some(cn) => bloodycontext.tools.ToolOutput.ok_json(
+                .Some(cn) => kakera.tools.ToolOutput.ok_json(
                     "resolve_conflict",
                     "resolved '${cn.id}' (remaining conflicts=${e.gov.concepts.conflicts.len()})",
                     std.json.encode(cn), 1
                 )
-                .None => bloodycontext.tools.ToolOutput.err("resolve_conflict", "unknown merge_group_id '$merge_group_id'")
+                .None => kakera.tools.ToolOutput.err("resolve_conflict", "unknown merge_group_id '$merge_group_id'")
             }
         }
         .QueryChangeContracts { target_path, limit } => {
             let cs = e.gov.change_contracts.query_contracts(target_path, limit)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "query_change_contracts",
                 "contracts=${cs.len()}",
                 std.json.encode(cs), cs.len()
@@ -4857,7 +4857,7 @@ pub fn Engine.execute_tool(
         }
         .RecordObservation { priority, category, scope, text, seal_now } => {
             let ob = e.gov.observations.observe(e.turn_index, priority, category, scope, text, seal_now)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "record_observation",
                 "obs #${ob.obs_id} [${ob.priority}/${ob.category}] sealed_chunks=${e.gov.observations.sealed_chunks.len()}",
                 std.json.encode(ob), ob.tokens
@@ -4869,7 +4869,7 @@ pub fn Engine.execute_tool(
                 " reflected(epoch=${rr.reflection_epoch},dropped=${rr.entries_dropped})"
             } else { "" }
             let hits = e.gov.observations.query(query, priority, limit)
-            bloodycontext.tools.ToolOutput.ok_json(
+            kakera.tools.ToolOutput.ok_json(
                 "query_observations",
                 "hits=${hits.len()} sealed_chunks=${e.gov.observations.sealed_chunks.len()}$ref_info",
                 std.json.encode(hits), hits.len()
@@ -4884,7 +4884,7 @@ pub fn Engine.execute_tool(
 pub fn Engine.consolidate_session_memory(
     mut e: Engine,
     session_id: str,
-) -> bloodycontext.governance.ConsolidationReport {
+) -> kakera.governance.ConsolidationReport {
     let added: u64 = 0
     let merged: u64 = 0
     let ep = std.num.max(e.user_turn_epoch, 1)
@@ -4892,7 +4892,7 @@ pub fn Engine.consolidate_session_memory(
     // 1. Resolved FixedBy recipes & DOX conflicts from `learn_from_session`.
     let rules = e.learn_from_session(.None, 16)
     for r in rules {
-        let ents = bloodycontext.transform.extract_code_identifiers("${r.scope_dir} ${r.rule_text}")
+        let ents = kakera.transform.extract_code_identifiers("${r.scope_dir} ${r.rule_text}")
         let (id, was_m) = e.gov.memory_bank.record_episode(
             session_id, "fix_recipe", r.scope_dir, std.text.show(r.kind), r.rule_text, ents, "", ep, r.confidence
         )
@@ -4905,7 +4905,7 @@ pub fn Engine.consolidate_session_memory(
             if rec.archived || rec.superseded_by is .Some(_) { continue }
             if rec.negative_outcomes > rec.positive_outcomes { continue }
             let body = "Choice=${rec.choice}; Rationale=${rec.rationale}"
-            let ents = bloodycontext.transform.extract_code_identifiers("${rec.topic} ${rec.choice}")
+            let ents = kakera.transform.extract_code_identifiers("${rec.topic} ${rec.choice}")
             let (id, was_m) = e.gov.memory_bank.record_episode(
                 session_id, "decision", ".", rec.topic, body, ents, "", ep, 0.82
             )
@@ -4948,7 +4948,7 @@ pub fn Engine.consolidate_session_memory(
     }
 
     let archived = e.gov.memory_bank.sleep_decay_and_prune(ep)
-    bloodycontext.governance.ConsolidationReport {
+    kakera.governance.ConsolidationReport {
         session_id: session_id.clone()
         added
         merged
@@ -4958,15 +4958,15 @@ pub fn Engine.consolidate_session_memory(
     }
 }
 
-/// Zero-LLM Deterministic Failure & Correction Miner (`bloodycontext learn`, inspired by `headroom learn` × `agent0ai/dox`):
+/// Zero-LLM Deterministic Failure & Correction Miner (`kakera learn`, inspired by `headroom learn` × `agent0ai/dox`):
 /// Mines `FixedBy` error-resolution chains, recurring tool failures, negative/positive Wilson-UCB decisions,
 /// and DOX parent-weakening conflicts into Merkle-cited rules ready to append into `AGENTS.md`!
 pub fn Engine.learn_from_session(
     e: Engine,
     scope_filter: Option<str>,
     max_rules: u64,
-) -> Vec<bloodycontext.governance.LearnedRule> {
-    let out: Vec<bloodycontext.governance.LearnedRule> = []
+) -> Vec<kakera.governance.LearnedRule> {
+    let out: Vec<kakera.governance.LearnedRule> = []
     let seen_txt: Set<str> = Set.new()
     let sf_low = match scope_filter {
         .Some(s) => std.text.ascii_lower_str(s.trim())
@@ -4980,7 +4980,7 @@ pub fn Engine.learn_from_session(
         }
         let rtxt = "Preserve parent contract from ${c.parent_scope}: ${c.parent_rule} (rejected weakening in ${c.child_scope})"
         if seen_txt.insert(rtxt.clone()) {
-            out.push(bloodycontext.governance.LearnedRule {
+            out.push(kakera.governance.LearnedRule {
                 scope_dir: c.parent_scope.clone()
                 kind: .Never
                 rule_text: move rtxt
@@ -4995,8 +4995,8 @@ pub fn Engine.learn_from_session(
     // 2. Resolved `FixedBy` chains in `ContextGraph` (Error -> Fix / TestPass)!
     for te in e.index.graph.typed_edges {
         if te.kind != .FixedBy || te.invalidated_turn is .Some(_) { continue }
-        let err_opt = e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(te.from))
-        let fix_opt = e.ledger_c.ledger.get_view(bloodycontext.NodeId.new(te.to))
+        let err_opt = e.ledger_c.ledger.get_view(kakera.NodeId.new(te.from))
+        let fix_opt = e.ledger_c.ledger.get_view(kakera.NodeId.new(te.to))
         if err_opt is .Some(en) {
             let sig = match en.kind {
                 .ToolSpan(sp) => match sp.error_signature {
@@ -5006,7 +5006,7 @@ pub fn Engine.learn_from_session(
                 _ => "session_error"
             }
             let res_scope = if !en.referenced_resources.is_empty() {
-                bloodycontext.governance.normalize_scope_dir(en.referenced_resources[0].display().replace("file:", ""))
+                kakera.governance.normalize_scope_dir(en.referenced_resources[0].display().replace("file:", ""))
             } else { "." }
             if !sf_low.is_empty() && !std.text.ascii_lower_str(res_scope).contains(sf_low) && !std.text.ascii_lower_str(sig).contains(sf_low) {
                 continue
@@ -5022,7 +5022,7 @@ pub fn Engine.learn_from_session(
             }
             let rtxt = "Guard against error '$sig' and run $fix_tool before completing edits in $res_scope"
             if seen_txt.insert(rtxt.clone()) {
-                out.push(bloodycontext.governance.LearnedRule {
+                out.push(kakera.governance.LearnedRule {
                     scope_dir: move res_scope
                     kind: .Must
                     rule_text: move rtxt
@@ -5044,7 +5044,7 @@ pub fn Engine.learn_from_session(
             if rec.negative_outcomes >= 1 && rec.negative_outcomes > rec.positive_outcomes {
                 let rtxt = "NEVER use '${rec.choice}' for ${rec.topic}: ${rec.rationale}"
                 if seen_txt.insert(rtxt.clone()) {
-                    out.push(bloodycontext.governance.LearnedRule {
+                    out.push(kakera.governance.LearnedRule {
                         scope_dir: move scope
                         kind: .Never
                         rule_text: move rtxt
@@ -5055,11 +5055,11 @@ pub fn Engine.learn_from_session(
                     })
                 }
             } else if rec.positive_outcomes >= 2 {
-                let wl = bloodycontext.governance.wilson_lower_bound_95(rec.positive_outcomes, rec.negative_outcomes)
+                let wl = kakera.governance.wilson_lower_bound_95(rec.positive_outcomes, rec.negative_outcomes)
                 if wl >= 0.45 {
                     let rtxt = "Prefer '${rec.choice}' for ${rec.topic}: ${rec.rationale}"
                     if seen_txt.insert(rtxt.clone()) {
-                        out.push(bloodycontext.governance.LearnedRule {
+                        out.push(kakera.governance.LearnedRule {
                             scope_dir: move scope
                             kind: .Must
                             rule_text: move rtxt
@@ -5094,7 +5094,7 @@ pub fn Engine.learn_from_session(
             if !sf_low.is_empty() && !std.text.ascii_lower_str(sig).contains(sf_low) { continue }
             let rtxt = "Recurring failure '$sig' occurred ${cnt}x — verify root cause before retrying"
             if seen_txt.insert(rtxt.clone()) {
-                out.push(bloodycontext.governance.LearnedRule {
+                out.push(kakera.governance.LearnedRule {
                     scope_dir: "."
                     kind: .Never
                     rule_text: move rtxt
@@ -5108,22 +5108,22 @@ pub fn Engine.learn_from_session(
     }
 
     out.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.confidence, b.confidence)
+        let c = kakera.cmp_f64_desc(a.confidence, b.confidence)
         if c != .Equal { c } else { a.rule_text.cmp(b.rule_text) }
     }
     let lim = std.num.min(out.len(), max_rules)
-    let trimmed: Vec<bloodycontext.governance.LearnedRule> = []
+    let trimmed: Vec<kakera.governance.LearnedRule> = []
     for i in 0..lim { trimmed.push(out[i].clone()) }
     trimmed
 }
 
 /// Deterministic full restart rehydration from WAL `LedgerEvent`s + `MerkleStore` (Bug #3 fix + v5 ContextGraph!).
 pub fn Engine.replay_from_events(
-    model: bloodycontext.ModelSpec,
-    config: bloodycontext.EngineConfig,
-    events: [bloodycontext.ledger.LedgerEvent],
-    merkle: bloodycontext.ledger.MerkleStore,
-) -> Engine fails { bloodycontext.ContextError } {
+    model: kakera.ModelSpec,
+    config: kakera.EngineConfig,
+    events: [kakera.ledger.LedgerEvent],
+    merkle: kakera.ledger.MerkleStore,
+) -> Engine fails { kakera.ContextError } {
     let eng = Engine.new(model, config)
     eng.ledger_c.merkle = merkle.clone()
 
@@ -5230,9 +5230,9 @@ pub fn Engine.replay_from_events(
 }
 
 test "engine: full end-to-end ingest, materialize, TITO, KV hit, tool dispatch, erasure & WAL replay" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-    let eng = Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v1())
-    eng.set_system_prompt("You are BloodyContext.\nTimestamp: 2026-12-30T20:00:00Z")
+    provide { kakera.adapters.PatternMatcher.Literal } {
+    let eng = Engine.new(kakera.ModelSpec.anthropic_200k(), kakera.EngineConfig.kakera_v1())
+    eng.set_system_prompt("You are Kakera.\nTimestamp: 2026-12-30T20:00:00Z")
 
     let r1 = eng.ingest(.UserMessage { text: "Fix JWT signature bug in src/auth.rs", constraints: ["Never log secrets"], pin: true })
     assert r1.node_id.raw >= 1
@@ -5242,10 +5242,10 @@ test "engine: full end-to-end ingest, materialize, TITO, KV hit, tool dispatch, 
         if i == 22 { log_out.push("error[E0308]: invalid ed25519 signature in src/auth.rs:42\n") }
         else { log_out.push("2026-12-30T20:00:0${i % 9}Z INFO Compiling crate dep_$i ok\n") }
     }
-    let h_auth = bloodycontext.ledger.hash_str(log_out)
+    let h_auth = kakera.ledger.hash_str(log_out)
     let r2 = eng.ingest(.ToolExecution {
         call_id: "t1", tool_name: "run_test", args_json: "{\"target\":\"auth\"}",
-        raw_output: log_out, effects: [.Read { key: bloodycontext.ResourceKey.file("src/auth.rs"), content_hash: h_auth }],
+        raw_output: log_out, effects: [.Read { key: kakera.ResourceKey.file("src/auth.rs"), content_hash: h_auth }],
         is_error: true, error_signature: .Some("E0308:auth.rs"), reasoning: .None
     })
     assert r2.was_crushed
@@ -5274,13 +5274,13 @@ test "engine: full end-to-end ingest, materialize, TITO, KV hit, tool dispatch, 
 }
 
 test "engine: LastKV v4 completed-chunk distillation, cross-depth peer unfold & LastKvVllm preset" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+    provide { kakera.adapters.PatternMatcher.Literal } {
         // 1. Verify LastKvVllm preset, 1/L persistent ratio & wire flags
-        let lkv_spec = bloodycontext.ModelSpec.from_preset("lastkv-128k")
+        let lkv_spec = kakera.ModelSpec.from_preset("lastkv-128k")
         assert lkv_spec.provider == .LastKvVllm
         assert lkv_spec.pricing.shared_kv_layers == 32 && lkv_spec.pricing.shared_kv_chunk_tokens == 512
         assert lkv_spec.pricing.lastkv_persistent_ratio(16_384) < 0.08
-        let lkv_eng = Engine.new(lkv_spec, bloodycontext.EngineConfig.bloody_v4())
+        let lkv_eng = Engine.new(lkv_spec, kakera.EngineConfig.kakera_v4())
         lkv_eng.set_system_prompt("LastKV shared-layer engine.")
         let _ = lkv_eng.ingest(.UserMessage { text: "Verify LastKV flags", constraints: [], pin: true })
         let lkv_mat = lkv_eng.materialize_prompt("Verify LastKV flags")
@@ -5290,7 +5290,7 @@ test "engine: LastKV v4 completed-chunk distillation, cross-depth peer unfold & 
         assert has_lkv_flag
 
         // 2. Verify completed-epoch distillation into .Folded Merkle stubs + lossless Cross-Depth peer unfold!
-        let eng = Engine.new(bloodycontext.ModelSpec.tight_32k_uncached(), bloodycontext.EngineConfig.bloody_v4())
+        let eng = Engine.new(kakera.ModelSpec.tight_32k_uncached(), kakera.EngineConfig.kakera_v4())
         eng.set_system_prompt("LastKV completed-chunk distillation test.")
         let _ = eng.ingest(.UserMessage { text: "Epoch 1: audit src/a.rs and src/b.rs", constraints: [], pin: true })
         let body_a = "// ANCHOR_PEER_A\n"
@@ -5299,16 +5299,16 @@ test "engine: LastKV v4 completed-chunk distillation, cross-depth peer unfold & 
             body_a.push("pub fn alpha_fn_$i(x: u64) -> u64 { x + ${i * 3 + 1} }\n")
             body_b.push("pub fn beta_fn_$i(x: u64) -> u64 { x + ${i * 5 + 2} }\n")
         }
-        let ha = bloodycontext.ledger.hash_str(body_a)
-        let hb = bloodycontext.ledger.hash_str(body_b)
+        let ha = kakera.ledger.hash_str(body_a)
+        let hb = kakera.ledger.hash_str(body_b)
         let ra = eng.ingest(.ToolExecution {
             call_id: "c_a", tool_name: "read_file", args_json: "{\"path\":\"src/a.rs\"}",
-            raw_output: body_a, effects: [.Read { key: bloodycontext.ResourceKey.file("src/a.rs"), content_hash: ha }],
+            raw_output: body_a, effects: [.Read { key: kakera.ResourceKey.file("src/a.rs"), content_hash: ha }],
             is_error: false, error_signature: .None, reasoning: .None
         })
         let rb = eng.ingest(.ToolExecution {
             call_id: "c_b", tool_name: "read_file", args_json: "{\"path\":\"src/b.rs\"}",
-            raw_output: body_b, effects: [.Read { key: bloodycontext.ResourceKey.file("src/b.rs"), content_hash: hb }],
+            raw_output: body_b, effects: [.Read { key: kakera.ResourceKey.file("src/b.rs"), content_hash: hb }],
             is_error: false, error_signature: .None, reasoning: .None
         })
         let _ = eng.materialize_prompt("")
@@ -5334,9 +5334,9 @@ test "engine: LastKV v4 completed-chunk distillation, cross-depth peer unfold & 
 }
 
 test "engine: Unified ContextGraph v5 (4K SLM zero-crash, SkillGuides auto-reload, badges & lineage tools)" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+    provide { kakera.adapters.PatternMatcher.Literal } {
         // 1. Test 8K SLM Skill Load -> File Edit (SkillGuides edge) -> Skill Unload -> Cross-turn Auto-Reload!
-        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v5())
+        let eng = Engine.new(kakera.ModelSpec.slm_8k(), kakera.EngineConfig.kakera_v5())
         eng.set_system_prompt("Unified ContextGraph 8K SLM test.")
         let g1 = eng.ingest(.UserMessage {
             text: "Turn 1: Implement secure token verifier in src/tok.rs"
@@ -5352,10 +5352,10 @@ test "engine: Unified ContextGraph v5 (4K SLM zero-crash, SkillGuides auto-reloa
         })
         assert sk_load.ok
         let tok_body = "// TOK_FILE_ANCHOR\npub fn verify_mac(a: u64, b: u64) -> bool { a == b }\n"
-        let h_tok = bloodycontext.ledger.hash_str(tok_body)
+        let h_tok = kakera.ledger.hash_str(tok_body)
         let f_ing = eng.ingest(.ToolExecution {
             call_id: "c_tok", tool_name: "edit_file", args_json: "{\"path\":\"src/tok.rs\"}",
-            raw_output: tok_body, effects: [.Write { key: bloodycontext.ResourceKey.file("src/tok.rs"), content_hash: h_tok }],
+            raw_output: tok_body, effects: [.Write { key: kakera.ResourceKey.file("src/tok.rs"), content_hash: h_tok }],
             is_error: false, error_signature: .None, reasoning: .None
         })
         let _ = eng.materialize_prompt("")
@@ -5382,17 +5382,17 @@ test "engine: Unified ContextGraph v5 (4K SLM zero-crash, SkillGuides auto-reloa
         assert m_final.total_prompt_tokens <= eng.model.usable_window()
 
         // 2. Test 4K Edge SLM under 2x raw overflow -> strictly zero crashes + Turn-1 anchor preserved!
-        let slm4 = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v5())
+        let slm4 = Engine.new(kakera.ModelSpec.slm_4k(), kakera.EngineConfig.kakera_v5())
         slm4.set_system_prompt("4K SLM")
         let _ = slm4.ingest(.UserMessage { text: "Turn 1: Guard invariant INV_4K_SAFE", constraints: ["INV_4K_SAFE"], pin: true })
         for k in 0..10 {
             let big = "pub fn mod_$k() {\n"
             for j in 0..24 { big.push("  let v_$j: u64 = ${j * 13 + k};\n") }
             big.push("}\n")
-            let hk = bloodycontext.ledger.hash_str(big)
+            let hk = kakera.ledger.hash_str(big)
             let _ = slm4.ingest(.ToolExecution {
                 call_id: "s4_$k", tool_name: "read_file", args_json: "{\"path\":\"src/m_$k.rs\"}",
-                raw_output: move big, effects: [.Read { key: bloodycontext.ResourceKey.file("src/m_$k.rs"), content_hash: hk }],
+                raw_output: move big, effects: [.Read { key: kakera.ResourceKey.file("src/m_$k.rs"), content_hash: hk }],
                 is_error: false, error_signature: .None, reasoning: .None
             })
             let pm = slm4.materialize_prompt("")
@@ -5401,10 +5401,10 @@ test "engine: Unified ContextGraph v5 (4K SLM zero-crash, SkillGuides auto-reloa
     }
 }
 
-test "engine: BloodyContext v6/v7 (DOX monotonic drift, zero-LLM LearnFromSession, SharedContext & Spec lifecycle)" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v7())
-        eng.set_system_prompt("BloodyContext v6 DOX + Learn + SharedContext test.")
+test "engine: Kakera v6/v7 (DOX monotonic drift, zero-LLM LearnFromSession, SharedContext & Spec lifecycle)" {
+    provide { kakera.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(kakera.ModelSpec.slm_8k(), kakera.EngineConfig.kakera_v7())
+        eng.set_system_prompt("Kakera v6 DOX + Learn + SharedContext test.")
         let _ = eng.ingest(.RegisterContract {
             scope_path: "AGENTS.md"
             markdown: "## Purpose\nRoot.\n## Local Contracts\n- NEVER disable auth checks\n## Verification\n- `blood test`\n"
@@ -5417,7 +5417,7 @@ test "engine: BloodyContext v6/v7 (DOX monotonic drift, zero-LLM LearnFromSessio
         let _ = eng.ingest(.ToolExecution {
             call_id: "c1", tool_name: "edit_file", args_json: "{\"path\":\"pkg/auth/sig.blood\"}",
             raw_output: "pub fn sig() -> bool { true }\n",
-            effects: [.Write { key: bloodycontext.ResourceKey.file("pkg/auth/sig.blood"), content_hash: bloodycontext.ledger.hash_str("v1") }],
+            effects: [.Write { key: kakera.ResourceKey.file("pkg/auth/sig.blood"), content_hash: kakera.ledger.hash_str("v1") }],
             is_error: false, error_signature: .None, reasoning: .None
         })
         let dr = eng.execute_tool(.CheckDoxDrift)
@@ -5428,7 +5428,7 @@ test "engine: BloodyContext v6/v7 (DOX monotonic drift, zero-LLM LearnFromSessio
             call_id: "c_err", tool_name: "run_test", args_json: "{}",
             raw_output: "error[E0308_TYPE_MISMATCH]: expected bool",
             effects: [
-                .Read { key: bloodycontext.ResourceKey.file("pkg/auth/sig.blood"), content_hash: bloodycontext.ledger.hash_str("e1") },
+                .Read { key: kakera.ResourceKey.file("pkg/auth/sig.blood"), content_hash: kakera.ledger.hash_str("e1") },
                 .TestFail { target: "auth", signature: "E0308_TYPE_MISMATCH" }
             ],
             is_error: true, error_signature: .Some("E0308_TYPE_MISMATCH"), reasoning: .None
@@ -5472,10 +5472,10 @@ test "engine: BloodyContext v6/v7 (DOX monotonic drift, zero-LLM LearnFromSessio
     }
 }
 
-test "engine: BloodyContext v9 (MAGMA, PathRAG, PCST, G-Memory insights, Graphiti fact supersession & 4 tools)" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v9())
-        eng.set_system_prompt("BloodyContext v9 ContextGraph test.")
+test "engine: Kakera v9 (MAGMA, PathRAG, PCST, G-Memory insights, Graphiti fact supersession & 4 tools)" {
+    provide { kakera.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(kakera.ModelSpec.slm_8k(), kakera.EngineConfig.kakera_v9())
+        eng.set_system_prompt("Kakera v9 ContextGraph test.")
         let _ = eng.ingest(.UserMessage {
             text: "Turn 1: Deploy cache gateway with cache_backend=redis_6379 auth_algo=HS256_OLD"
             constraints: ["RULE_V9_KEEP_TLS"]
@@ -5487,10 +5487,10 @@ test "engine: BloodyContext v9 (MAGMA, PathRAG, PCST, G-Memory insights, Graphit
             is_hypothesis: false
         })
         let gw_body = "// GATEWAY_V9_ANCHOR\npub fn TokenBucketLimiter_check() -> bool { true }\n"
-        let h_gw = bloodycontext.ledger.hash_str(gw_body)
+        let h_gw = kakera.ledger.hash_str(gw_body)
         let _ = eng.ingest(.ToolExecution {
             call_id: "c_gw", tool_name: "edit_file", args_json: "{\"path\":\"src/gateway.rs\"}",
-            raw_output: gw_body, effects: [.Write { key: bloodycontext.ResourceKey.file("src/gateway.rs"), content_hash: h_gw }],
+            raw_output: gw_body, effects: [.Write { key: kakera.ResourceKey.file("src/gateway.rs"), content_hash: h_gw }],
             is_error: false, error_signature: .None, reasoning: .None
         })
         // Supersede Turn-1 config facts non-destructively via Graphiti!
@@ -5525,11 +5525,11 @@ test "engine: BloodyContext v9 (MAGMA, PathRAG, PCST, G-Memory insights, Graphit
     }
 }
 
-test "engine: BloodyContext v10 (Cross-Session MemoryBank, Scoped Context-Folding, Concept RRF)" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+test "engine: Kakera v10 (Cross-Session MemoryBank, Scoped Context-Folding, Concept RRF)" {
+    provide { kakera.adapters.PatternMatcher.Literal } {
         // Session 1: resolve a subtle bug inside a scoped subtask, fold noisy scratchpad, and sleep-consolidate!
-        let s1 = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v10())
-        s1.set_system_prompt("BloodyContext v10 Session 1")
+        let s1 = Engine.new(kakera.ModelSpec.slm_4k(), kakera.EngineConfig.kakera_v10())
+        s1.set_system_prompt("Kakera v10 Session 1")
         let _ = s1.ingest(.UserMessage {
             text: "Turn 1: Fix authentication tokens expire policy in src/auth_ttl.rs"
             constraints: ["RULE_V10_AUTH_900S: authentication tokens expire after 900s"]
@@ -5538,18 +5538,18 @@ test "engine: BloodyContext v10 (Cross-Session MemoryBank, Scoped Context-Foldin
         let _ = s1.ingest(.BeginSubtask { subtask_id: "dbg_ttl", goal: "Diagnose token expiry skew" })
         for i in 0..4 {
             let body = "// noisy probe $i\npub fn probe_$i(x: u64) -> u64 { x + $i }\n"
-            let h = bloodycontext.ledger.hash_str(body)
+            let h = kakera.ledger.hash_str(body)
             let _ = s1.ingest(.ToolExecution {
                 call_id: "p_$i", tool_name: "read_file", args_json: "{\"path\":\"src/probe_$i.rs\"}",
-                raw_output: body, effects: [.Read { key: bloodycontext.ResourceKey.file("src/probe_$i.rs"), content_hash: h }],
+                raw_output: body, effects: [.Read { key: kakera.ResourceKey.file("src/probe_$i.rs"), content_hash: h }],
                 is_error: false, error_signature: .None, reasoning: .None
             })
         }
         let fix_body = "// AUTH_TTL_FIX_V10\npub fn verify_expiry(ttl: u64) -> bool { ttl <= 900 }\n"
-        let h_fix = bloodycontext.ledger.hash_str(fix_body)
+        let h_fix = kakera.ledger.hash_str(fix_body)
         let _ = s1.ingest(.ToolExecution {
             call_id: "fix_1", tool_name: "edit_file", args_json: "{\"path\":\"src/auth_ttl.rs\"}",
-            raw_output: fix_body, effects: [.Write { key: bloodycontext.ResourceKey.file("src/auth_ttl.rs"), content_hash: h_fix }],
+            raw_output: fix_body, effects: [.Write { key: kakera.ResourceKey.file("src/auth_ttl.rs"), content_hash: h_fix }],
             is_error: false, error_signature: .None, reasoning: .None
         })
         let fin = s1.ingest(.FinishSubtask {
@@ -5562,8 +5562,8 @@ test "engine: BloodyContext v10 (Cross-Session MemoryBank, Scoped Context-Foldin
         assert cons.total_active >= 1
 
         // Session 2: brand new 4K SLM engine hydrates MemoryBank and queries with ZERO word overlap ("login session ttl")!
-        let s2 = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v10())
-        s2.set_system_prompt("BloodyContext v10 Session 2")
+        let s2 = Engine.new(kakera.ModelSpec.slm_4k(), kakera.EngineConfig.kakera_v10())
+        s2.set_system_prompt("Kakera v10 Session 2")
         let _ = s2.ingest(.LoadMemoryBank { items: s1.gov.memory_bank.items.clone() })
         let _ = s2.ingest(.UserMessage {
             text: "Check login session ttl behavior in src/auth_ttl.rs"
@@ -5584,9 +5584,9 @@ test "engine: BloodyContext v10 (Cross-Session MemoryBank, Scoped Context-Foldin
 }
 
 test "engine v11: Lifelong Project ContextGraph (CodeRipple fusion + cross-session multi-hop + NL alias supersession)" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v11())
-        eng.set_system_prompt("BloodyContext v11 Project ContextGraph")
+    provide { kakera.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(kakera.ModelSpec.slm_8k(), kakera.EngineConfig.kakera_v11())
+        eng.set_system_prompt("Kakera v11 Project ContextGraph")
         let _ = eng.gov.memory_bank.record_episode(
             "sess_1", "fix_recipe", "src/auth.rs", "AUTH_NONCE_DRIFT",
             "VerifyJwtToken requires NONCE_LEEWAY_30S_V11 on postgresql session lookups",
@@ -5600,7 +5600,7 @@ test "engine v11: Lifelong Project ContextGraph (CodeRipple fusion + cross-sessi
         let gw_body = "use crate::auth::VerifyJwtToken;\npub fn dispatch() -> bool { VerifyJwtToken() }\n"
         let _ = eng.ingest(.ToolExecution {
             call_id: "gw_1", tool_name: "read_file", args_json: "{\"path\":\"src/gateway.rs\"}",
-            raw_output: gw_body, effects: [.Read { key: bloodycontext.ResourceKey.file("src/gateway.rs"), content_hash: bloodycontext.ledger.hash_str(gw_body) }],
+            raw_output: gw_body, effects: [.Read { key: kakera.ResourceKey.file("src/gateway.rs"), content_hash: kakera.ledger.hash_str(gw_body) }],
             is_error: false, error_signature: .None, reasoning: .None
         })
         // Fuse static CodeRipple linking src/auth.rs -> caller src/gateway.rs
@@ -5629,9 +5629,9 @@ test "engine v11: Lifelong Project ContextGraph (CodeRipple fusion + cross-sessi
 }
 
 test "engine v12: BasinKV Dual-Subspace WardTree + Rewind d_ring_lo, GraphRAG DRIFT, LazyGraphRAG noun phrases & Claims" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.basinkv_256k(), bloodycontext.EngineConfig.bloody_v12())
-        eng.set_system_prompt("BloodyContext v12 BasinKV + GraphRAG")
+    provide { kakera.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(kakera.ModelSpec.basinkv_256k(), kakera.EngineConfig.kakera_v12())
+        eng.set_system_prompt("Kakera v12 BasinKV + GraphRAG")
         let n1 = eng.ingest(.UserMessage {
             text: "Fix clock skew in auth gateway and connection pool exhaustion in billing worker."
             constraints: ["Keep zero-alloc hot path"]
@@ -5667,14 +5667,14 @@ test "engine v12: BasinKV Dual-Subspace WardTree + Rewind d_ring_lo, GraphRAG DR
 }
 
 test "engine v13: DiffImpactSynced non-code infra ripple + AuditGraphHealth" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v13())
-        eng.set_system_prompt("BloodyContext v13 CodeGraph Explore & Diff Impact")
+    provide { kakera.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(kakera.ModelSpec.slm_4k(), kakera.EngineConfig.kakera_v13())
+        eng.set_system_prompt("Kakera v13 CodeGraph Explore & Diff Impact")
         let _ = eng.ingest(.UserMessage { text: "Audit diff blast radius on src/auth.rs", constraints: ["Preserve zero-trust"], pin: true })
         let _ = eng.ingest(.ToolExecution {
             call_id: "r_cfg", tool_name: "read_file", args_json: "{\"path\":\"deploy/compose.yaml\"}",
             raw_output: "services:\n  gateway:\n    environment:\n      - AUTH_JWT_ISSUER=prod_v13\n",
-            effects: [.Read { key: bloodycontext.ResourceKey.file("deploy/compose.yaml"), content_hash: bloodycontext.ledger.hash_str("compose") }],
+            effects: [.Read { key: kakera.ResourceKey.file("deploy/compose.yaml"), content_hash: kakera.ledger.hash_str("compose") }],
             is_error: false, error_signature: .None, reasoning: .None
         })
         let di = eng.ingest(.DiffImpactSynced {
@@ -5691,9 +5691,9 @@ test "engine v13: DiffImpactSynced non-code infra ripple + AuditGraphHealth" {
 }
 
 test "engine v14: HyperGraphRAG n-ary hyperedges, dual-path retrieval & surgical rewind rollback" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v14())
-        eng.set_system_prompt("BloodyContext v14 HyperGraphRAG")
+    provide { kakera.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(kakera.ModelSpec.slm_4k(), kakera.EngineConfig.kakera_v14())
+        eng.set_system_prompt("Kakera v14 HyperGraphRAG")
         let n1 = eng.ingest(.UserMessage {
             text: "Joint rule: src/auth/token.rs requires REDIS_TTL_30S and clock skew leeway under Ed25519Verifier."
             constraints: ["Preserve joint auth+redis+clock_skew invariant"]
@@ -5728,9 +5728,9 @@ test "engine v14: HyperGraphRAG n-ary hyperedges, dual-path retrieval & surgical
 }
 
 test "engine v15: ConceptGraph understand, automatic file_refs drift detection & two-way merge conflict resolution" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v15())
-        eng.set_system_prompt("BloodyContext v15 ConceptGraph")
+    provide { kakera.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(kakera.ModelSpec.slm_4k(), kakera.EngineConfig.kakera_v15())
+        eng.set_system_prompt("Kakera v15 ConceptGraph")
         let up1 = eng.execute_tool(.UpsertConcept {
             concept_id: "auth_core"
             kind: "module"
@@ -5748,14 +5748,14 @@ test "engine v15: ConceptGraph understand, automatic file_refs drift detection &
         let _ = eng.ingest(.ToolExecution {
             call_id: "w_tok", tool_name: "edit_file", args_json: "{\"path\":\"src/auth/token.rs\"}",
             raw_output: "pub fn verify(tok: u64) -> bool { tok > 10 }\n",
-            effects: [.Write { key: bloodycontext.ResourceKey.file("src/auth/token.rs"), content_hash: bloodycontext.ledger.hash_str("v2") }],
+            effects: [.Write { key: kakera.ResourceKey.file("src/auth/token.rs"), content_hash: kakera.ledger.hash_str("v2") }],
             is_error: false, error_signature: .None, reasoning: .None
         })
         let und = eng.execute_tool(.UnderstandConcepts { query: "Why does src/auth/token.rs use Ed25519?", list_roots_only: false, top_k: 4 })
         assert und.ok && und.payload_json.contains("\"stale_needs_review\":true") && und.payload_json.contains("constant-time")
 
         // Merge conflicting branch ConceptGraph -> list_conflicts -> resolve_conflict cleanly!
-        let other = bloodycontext.governance.ConceptGraph.new()
+        let other = kakera.governance.ConceptGraph.new()
         let _ = other.upsert_concept("auth_core", "module", .None, "Paseto v4 verifier", "Branch B experimental switch", ["src/auth/token.rs"], [], 2)
         let mrep = eng.gov.concepts.merge_with(other)
         assert mrep.conflicts_created == 1
@@ -5774,9 +5774,9 @@ test "engine v15: ConceptGraph understand, automatic file_refs drift detection &
 }
 
 test "engine v16: ChangeContractRecorded verdict/ack lifecycle, Zone-3 surfacing & GDPR scrub" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.slm_4k(), bloodycontext.EngineConfig.bloody_v16())
-        eng.set_system_prompt("BloodyContext v16 ChangeContract")
+    provide { kakera.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(kakera.ModelSpec.slm_4k(), kakera.EngineConfig.kakera_v16())
+        eng.set_system_prompt("Kakera v16 ChangeContract")
         let _ = eng.ingest(.ChangeContractRecorded {
             target_path: "src/billing/charge.rs"
             verdict: "refuse"
@@ -5802,10 +5802,10 @@ test "engine v16: ChangeContractRecorded verdict/ack lifecycle, Zone-3 surfacing
 }
 
 test "engine v17: prefix-cached ObservationalMemoryLog (KVHit + Reflector), TemporalCouplingSynced & GDPR scrub" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
-        let eng = Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.bloody_v17())
+    provide { kakera.adapters.PatternMatcher.Literal } {
+        let eng = Engine.new(kakera.ModelSpec.anthropic_200k(), kakera.EngineConfig.kakera_v17())
         // Cross Anthropic's real 1024-token prefix-cache activation cliff so KV cache hits trigger authentically!
-        let sys_p = "BloodyContext v17 Observational Memory System Specification:\n"
+        let sys_p = "Kakera v17 Observational Memory System Specification:\n"
         for i in 0..80 {
             sys_p.push("Rule $i: preserve immutable Zone-1 prefix chunks, maintain deterministic Ed25519 verification, and never leak scrubbed tokens.\n")
         }

@@ -1,4 +1,4 @@
-namespace bloodycontext.info
+namespace kakera.info
 
 // Engram-Inspired O(1) N-Gram Phrase Memory & Boilerplate Attenuation:
 //   - Surjective token canonicalizer (numbers -> `<num>`, hex -> `<hex>`, normalized paths)
@@ -12,9 +12,9 @@ priv fn is_hex_like(tok: str) -> bool {
     let digits: u64 = 0
     for i in 0..bytes.len() {
         let b = bytes[i]
-        let ok = bloodycontext.is_ascii_digit(b) || (b >= 'a' && b <= 'f')
+        let ok = kakera.is_ascii_digit(b) || (b >= 'a' && b <= 'f')
         if !ok { return false }
-        if bloodycontext.is_ascii_digit(b) { digits += 1 }
+        if kakera.is_ascii_digit(b) { digits += 1 }
     }
     digits >= 2
 }
@@ -23,7 +23,7 @@ priv fn is_all_digits(tok: str) -> bool {
     if tok.is_empty() { return false }
     let bytes: [u8] = tok
     for i in 0..bytes.len() {
-        if !bloodycontext.is_ascii_digit(bytes[i]) { return false }
+        if !kakera.is_ascii_digit(bytes[i]) { return false }
     }
     true
 }

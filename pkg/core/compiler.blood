@@ -1,4 +1,4 @@
-namespace bloodycontext.compiler
+namespace kakera.compiler
 
 // Layer 2: Compiler IR & Epistemic Graph —
 //   - Per-Span Interval-Aware `SsaTracker` (fixes Rust LATTICE multi-span interleaving bug!)
@@ -21,29 +21,29 @@ pub enum ReadClassification {
 
 @derive(Show, std.Json)
 pub struct SpanSnapshot {
-    pub span: Option<bloodycontext.LineSpan>
-    pub content_hash: bloodycontext.ArtifactHash
-    pub node_id: bloodycontext.NodeId
-    pub version: bloodycontext.SsaVersion
+    pub span: Option<kakera.LineSpan>
+    pub content_hash: kakera.ArtifactHash
+    pub node_id: kakera.NodeId
+    pub version: kakera.SsaVersion
     pub turn: u64
 }
 
 @derive(Show, std.Json)
 pub struct ResourceSsaState {
-    pub current_version: bloodycontext.SsaVersion
-    pub last_writer: Option<bloodycontext.NodeId>
+    pub current_version: kakera.SsaVersion
+    pub last_writer: Option<kakera.NodeId>
     pub last_write_turn: Option<u64>
-    pub last_full_hash: Option<bloodycontext.ArtifactHash>
+    pub last_full_hash: Option<kakera.ArtifactHash>
     pub span_snapshots: Vec<SpanSnapshot>
 }
 
 @derive(Show, std.Json)
 pub struct ActiveRead {
-    pub node_id: bloodycontext.NodeId
-    pub key: bloodycontext.ResourceKey
-    pub span: Option<bloodycontext.LineSpan>
-    pub content_hash: bloodycontext.ArtifactHash
-    pub version: bloodycontext.SsaVersion
+    pub node_id: kakera.NodeId
+    pub key: kakera.ResourceKey
+    pub span: Option<kakera.LineSpan>
+    pub content_hash: kakera.ArtifactHash
+    pub version: kakera.SsaVersion
     pub turn: u64
     pub alive: bool
 }
@@ -51,8 +51,8 @@ pub struct ActiveRead {
 @derive(Show, std.Json)
 pub struct ResolvedLesson {
     pub error_signature: str
-    pub error_nodes: Vec<bloodycontext.NodeId>
-    pub fix_node: bloodycontext.NodeId
+    pub error_nodes: Vec<kakera.NodeId>
+    pub fix_node: kakera.NodeId
     pub resolved_turn: u64
     pub target_resource: Option<str>
     pub summary: str
@@ -61,39 +61,39 @@ pub struct ResolvedLesson {
 @derive(Show, std.Json)
 pub struct PhiIncoming {
     pub branch: str
-    pub version: bloodycontext.SsaVersion
-    pub node_id: bloodycontext.NodeId
+    pub version: kakera.SsaVersion
+    pub node_id: kakera.NodeId
 }
 
 @derive(Show, std.Json)
 pub struct PhiMerge {
-    pub merge_node: bloodycontext.NodeId
+    pub merge_node: kakera.NodeId
     pub turn: u64
-    pub key: bloodycontext.ResourceKey
+    pub key: kakera.ResourceKey
     pub incoming: Vec<PhiIncoming>
-    pub merged_version: bloodycontext.SsaVersion
+    pub merged_version: kakera.SsaVersion
 }
 
 pub struct WriteOutcome {
-    pub version: bloodycontext.SsaVersion
-    pub killed_nodes: Vec<bloodycontext.NodeId>
+    pub version: kakera.SsaVersion
+    pub killed_nodes: Vec<kakera.NodeId>
 }
 
 pub struct ReadOutcome {
-    pub version: bloodycontext.SsaVersion
+    pub version: kakera.SsaVersion
     pub classification: ReadClassification
-    pub killed_redundant: Vec<bloodycontext.NodeId>
-    pub live_alias_of: Option<bloodycontext.NodeId>
+    pub killed_redundant: Vec<kakera.NodeId>
+    pub live_alias_of: Option<kakera.NodeId>
 }
 
-priv fn spans_conflict(a: Option<bloodycontext.LineSpan>, b: Option<bloodycontext.LineSpan>) -> bool {
+priv fn spans_conflict(a: Option<kakera.LineSpan>, b: Option<kakera.LineSpan>) -> bool {
     match (a, b) {
         (.Some(sa), .Some(sb)) => sa.overlaps(sb)
         _ => true
     }
 }
 
-priv fn spans_equal(a: Option<bloodycontext.LineSpan>, b: Option<bloodycontext.LineSpan>) -> bool {
+priv fn spans_equal(a: Option<kakera.LineSpan>, b: Option<kakera.LineSpan>) -> bool {
     match (a, b) {
         (.Some(sa), .Some(sb)) => sa == sb
         (.None, .None) => true
@@ -103,10 +103,10 @@ priv fn spans_equal(a: Option<bloodycontext.LineSpan>, b: Option<bloodycontext.L
 
 @derive(Show, std.Json)
 pub struct ActiveWrite {
-    pub node_id: bloodycontext.NodeId
-    pub key: bloodycontext.ResourceKey
-    pub span: Option<bloodycontext.LineSpan>
-    pub version: bloodycontext.SsaVersion
+    pub node_id: kakera.NodeId
+    pub key: kakera.ResourceKey
+    pub span: Option<kakera.LineSpan>
+    pub version: kakera.SsaVersion
     pub turn: u64
     pub alive: bool
 }
@@ -114,10 +114,10 @@ pub struct ActiveWrite {
 /// Interval-aware SSA liveness + Dead-Store Elimination (DSE) tracker fixing Rust LATTICE's multi-span bug!
 pub struct SsaTracker {
     pub resources: std.OrderedMap<str, ResourceSsaState>
-    pub resource_keys: Map<str, bloodycontext.ResourceKey>
+    pub resource_keys: Map<str, kakera.ResourceKey>
     pub active_reads: std.OrderedMap<u64, ActiveRead>
     pub active_writes: std.OrderedMap<u64, ActiveWrite>
-    pub active_errors: std.OrderedMap<str, Vec<bloodycontext.NodeId>>
+    pub active_errors: std.OrderedMap<str, Vec<kakera.NodeId>>
     pub resolved_lessons: Vec<ResolvedLesson>
     pub phi_merges: Vec<PhiMerge>
     pub total_kills: u64
@@ -142,15 +142,15 @@ pub fn SsaTracker.new() -> SsaTracker {
     }
 }
 
-pub fn SsaTracker.current_version(s: SsaTracker, key: bloodycontext.ResourceKey) -> bloodycontext.SsaVersion {
+pub fn SsaTracker.current_version(s: SsaTracker, key: kakera.ResourceKey) -> kakera.SsaVersion {
     let kstr = key.display()
     match s.resources.get_view(kstr) {
         .Some(st) => st.current_version
-        .None => bloodycontext.SsaVersion.new(0)
+        .None => kakera.SsaVersion.new(0)
     }
 }
 
-priv fn find_matching_snapshot(snaps: [SpanSnapshot], span: Option<bloodycontext.LineSpan>) -> Option<SpanSnapshot> {
+priv fn find_matching_snapshot(snaps: [SpanSnapshot], span: Option<kakera.LineSpan>) -> Option<SpanSnapshot> {
     // Prefer exact span match first so interleaved `[1..50]` / `[100..150]` reads NEVER overwrite each other!
     let i = snaps.len()
     while i > 0 {
@@ -175,22 +175,22 @@ priv fn find_matching_snapshot(snaps: [SpanSnapshot], span: Option<bloodycontext
 /// Records a resource write, bumps SSA version, invalidates conflicting span snapshots, and returns killed nodes.
 pub fn SsaTracker.record_write(
     mut s: SsaTracker,
-    node_id: bloodycontext.NodeId,
+    node_id: kakera.NodeId,
     turn: u64,
-    key: bloodycontext.ResourceKey,
-    span: Option<bloodycontext.LineSpan>,
-    content_hash: bloodycontext.ArtifactHash,
+    key: kakera.ResourceKey,
+    span: Option<kakera.LineSpan>,
+    content_hash: kakera.ArtifactHash,
 ) -> WriteOutcome {
     let kstr = key.display()
     s.resource_keys.insert(kstr.clone(), key.clone())
     let prev = s.resources.get_cloned(kstr) ?? ResourceSsaState {
-        current_version: bloodycontext.SsaVersion.new(0)
+        current_version: kakera.SsaVersion.new(0)
         last_writer: .None
         last_write_turn: .None
         last_full_hash: .None
         span_snapshots: []
     }
-    let next_ver = bloodycontext.SsaVersion.new(prev.current_version.raw + 1)
+    let next_ver = kakera.SsaVersion.new(prev.current_version.raw + 1)
 
     // Keep only non-overlapping span snapshots for this key; replace overlapping ones with the new write.
     let kept_snaps: Vec<SpanSnapshot> = []
@@ -206,7 +206,7 @@ pub fn SsaTracker.record_write(
         version: next_ver
         turn
     })
-    let full_h: Option<bloodycontext.ArtifactHash> = match span {
+    let full_h: Option<kakera.ArtifactHash> = match span {
         .None => .Some(content_hash.clone())
         .Some(_) => prev.last_full_hash
     }
@@ -230,7 +230,7 @@ pub fn SsaTracker.record_write(
     }
     for ck in move covered_keys {
         if s.resources.get_cloned(ck) is .Some(cst) {
-            let sub_ver = bloodycontext.SsaVersion.new(cst.current_version.raw + 1)
+            let sub_ver = kakera.SsaVersion.new(cst.current_version.raw + 1)
             s.resources.insert(move ck, ResourceSsaState {
                 current_version: sub_ver
                 last_writer: .Some(node_id)
@@ -243,7 +243,7 @@ pub fn SsaTracker.record_write(
 
     // Kill all live reads AND aliased reads AND prior superseded writes (True Compiler DSE + Contexture!)
     // whose resource is covered by `key` and whose span conflicts with `span`.
-    let killed: Vec<bloodycontext.NodeId> = []
+    let killed: Vec<kakera.NodeId> = []
     let read_ids = s.active_reads.keys()
     for rid in read_ids {
         if s.active_reads.get_cloned(rid) is .Some(ar) {
@@ -283,11 +283,11 @@ pub fn SsaTracker.record_write(
 /// Records a resource read with per-span content-hash tracking (eliminates false external refresh on interleaved spans).
 pub fn SsaTracker.record_read(
     mut s: SsaTracker,
-    node_id: bloodycontext.NodeId,
+    node_id: kakera.NodeId,
     turn: u64,
-    key: bloodycontext.ResourceKey,
-    span: Option<bloodycontext.LineSpan>,
-    content_hash: bloodycontext.ArtifactHash,
+    key: kakera.ResourceKey,
+    span: Option<kakera.LineSpan>,
+    content_hash: kakera.ArtifactHash,
     evicted_nodes: Set<u64>,
     live_nodes: Set<u64>,
 ) -> ReadOutcome {
@@ -297,11 +297,11 @@ pub fn SsaTracker.record_read(
 /// Extended read tracker supporting Contexture (arXiv:2611.26980) Read-After-Write live aliasing.
 pub fn SsaTracker.record_read_ex(
     mut s: SsaTracker,
-    node_id: bloodycontext.NodeId,
+    node_id: kakera.NodeId,
     turn: u64,
-    key: bloodycontext.ResourceKey,
-    span: Option<bloodycontext.LineSpan>,
-    content_hash: bloodycontext.ArtifactHash,
+    key: kakera.ResourceKey,
+    span: Option<kakera.LineSpan>,
+    content_hash: kakera.ArtifactHash,
     evicted_nodes: Set<u64>,
     live_nodes: Set<u64>,
     allow_write_read_alias: bool,
@@ -309,19 +309,19 @@ pub fn SsaTracker.record_read_ex(
     let kstr = key.display()
     s.resource_keys.insert(kstr.clone(), key.clone())
     let st = s.resources.get_cloned(kstr) ?? ResourceSsaState {
-        current_version: bloodycontext.SsaVersion.new(1)
+        current_version: kakera.SsaVersion.new(1)
         last_writer: .None
         last_write_turn: .None
         last_full_hash: .None
         span_snapshots: []
     }
     if st.current_version.raw == 0 {
-        st.current_version = bloodycontext.SsaVersion.new(1)
+        st.current_version = kakera.SsaVersion.new(1)
     }
 
     // Check if an identical verbatim snapshot is already LIVE in the prefix (LiveAlias candidate).
-    let live_alias_of: Option<bloodycontext.NodeId> = .None
-    let killed_redundant: Vec<bloodycontext.NodeId> = []
+    let live_alias_of: Option<kakera.NodeId> = .None
+    let killed_redundant: Vec<kakera.NodeId> = []
     let prior_same_span_evicted = false
     let prior_same_span_same_hash = false
     let prior_same_span_seen = false
@@ -380,7 +380,7 @@ pub fn SsaTracker.record_read_ex(
             }
         } else {
             // Genuine external change on this exact span -> bump SSA version & kill stale writes!
-            st.current_version = bloodycontext.SsaVersion.new(st.current_version.raw + 1)
+            st.current_version = kakera.SsaVersion.new(st.current_version.raw + 1)
             s.total_external_refreshes += 1
             for wid in s.active_writes.keys() {
                 if s.active_writes.get_cloned(wid) is .Some(aw) {
@@ -395,7 +395,7 @@ pub fn SsaTracker.record_read_ex(
             .LegitimateExternalRefresh
         }
     } else if prior_same_span_seen && !prior_same_span_same_hash {
-        st.current_version = bloodycontext.SsaVersion.new(st.current_version.raw + 1)
+        st.current_version = kakera.SsaVersion.new(st.current_version.raw + 1)
         s.total_external_refreshes += 1
         .LegitimateExternalRefresh
     } else {
@@ -443,7 +443,7 @@ pub fn SsaTracker.record_read_ex(
 
 pub fn SsaTracker.record_error(
     mut s: SsaTracker,
-    node_id: bloodycontext.NodeId,
+    node_id: kakera.NodeId,
     signature: str,
 ) {
     let sig = signature.trim()
@@ -459,12 +459,12 @@ pub fn SsaTracker.record_error(
 /// recording a causal `ResolvedLesson` and returning killed error node IDs.
 pub fn SsaTracker.record_test_pass(
     mut s: SsaTracker,
-    fix_node: bloodycontext.NodeId,
+    fix_node: kakera.NodeId,
     turn: u64,
     target: str,
-) -> Vec<bloodycontext.NodeId> {
+) -> Vec<kakera.NodeId> {
     let tlow = std.text.ascii_lower_str(target.trim())
-    let killed: Vec<bloodycontext.NodeId> = []
+    let killed: Vec<kakera.NodeId> = []
     let keys = s.active_errors.keys()
     for sig in keys {
         let slow = std.text.ascii_lower_str(sig)
@@ -492,11 +492,11 @@ pub fn SsaTracker.record_test_pass(
 
 pub fn SsaTracker.record_phi_merge(
     mut s: SsaTracker,
-    merge_node: bloodycontext.NodeId,
+    merge_node: kakera.NodeId,
     turn: u64,
-    key: bloodycontext.ResourceKey,
+    key: kakera.ResourceKey,
     move incoming: Vec<PhiIncoming>,
-) -> bloodycontext.SsaVersion {
+) -> kakera.SsaVersion {
     let kstr = key.display()
     s.resource_keys.insert(kstr.clone(), key.clone())
     let max_v: u64 = 0
@@ -504,13 +504,13 @@ pub fn SsaTracker.record_phi_merge(
         if inc.version.raw > max_v { max_v = inc.version.raw }
     }
     let prev = s.resources.get_cloned(kstr) ?? ResourceSsaState {
-        current_version: bloodycontext.SsaVersion.new(0)
+        current_version: kakera.SsaVersion.new(0)
         last_writer: .None
         last_write_turn: .None
         last_full_hash: .None
         span_snapshots: []
     }
-    let merged = bloodycontext.SsaVersion.new(std.num.max(prev.current_version.raw, max_v) + 1)
+    let merged = kakera.SsaVersion.new(std.num.max(prev.current_version.raw, max_v) + 1)
     prev.current_version = merged
     prev.last_writer = .Some(merge_node)
     prev.last_write_turn = .Some(turn)
@@ -555,7 +555,7 @@ pub fn SsaTracker.scrub_matching(mut s: SsaTracker, needle_lower: str) -> u64 {
     removed
 }
 
-pub fn SsaTracker.purge_node(mut s: SsaTracker, id: bloodycontext.NodeId) {
+pub fn SsaTracker.purge_node(mut s: SsaTracker, id: kakera.NodeId) {
     let _ = s.active_reads.remove(id.raw)
     let _ = s.active_writes.remove(id.raw)
     let rkeys = s.resources.keys()
@@ -573,7 +573,7 @@ pub fn SsaTracker.purge_node(mut s: SsaTracker, id: bloodycontext.NodeId) {
     let ekeys = s.active_errors.keys()
     for ek in ekeys {
         if s.active_errors.get_cloned(ek) is .Some(nodes) {
-            let kept: Vec<bloodycontext.NodeId> = []
+            let kept: Vec<kakera.NodeId> = []
             for nid in nodes {
                 if nid != id { kept.push(nid) }
             }
@@ -601,8 +601,8 @@ pub enum PdgEdgeKind {
 
 @derive(Copy, Show, std.Json)
 pub struct PdgEdge {
-    pub from: bloodycontext.NodeId
-    pub to: bloodycontext.NodeId
+    pub from: kakera.NodeId
+    pub to: kakera.NodeId
     pub kind: PdgEdgeKind
     pub weight: f64
 }
@@ -621,14 +621,14 @@ pub fn Pdg.new() -> Pdg {
     }
 }
 
-pub fn Pdg.register_node_turn(mut g: Pdg, id: bloodycontext.NodeId, turn: u64) {
+pub fn Pdg.register_node_turn(mut g: Pdg, id: kakera.NodeId, turn: u64) {
     g.node_turns.insert(id.raw, turn)
 }
 
 pub fn Pdg.add_edge(
     mut g: Pdg,
-    from: bloodycontext.NodeId,
-    to: bloodycontext.NodeId,
+    from: kakera.NodeId,
+    to: kakera.NodeId,
     kind: PdgEdgeKind,
     weight: f64,
 ) {
@@ -648,7 +648,7 @@ pub fn Pdg.add_edge(
 }
 
 /// Deterministic BFS backward causal slice up to `max_hops`.
-pub fn Pdg.backward_slice(g: Pdg, roots: [bloodycontext.NodeId], max_hops: u64) -> Set<u64> {
+pub fn Pdg.backward_slice(g: Pdg, roots: [kakera.NodeId], max_hops: u64) -> Set<u64> {
     let visited: Set<u64> = Set.new()
     let q: std.VecDeque<(u64, u64)> = std.VecDeque.new()
     for r in roots {
@@ -670,7 +670,7 @@ pub fn Pdg.backward_slice(g: Pdg, roots: [bloodycontext.NodeId], max_hops: u64) 
 }
 
 /// Deterministic BFS forward causal slice up to `max_hops`.
-pub fn Pdg.forward_slice(g: Pdg, roots: [bloodycontext.NodeId], max_hops: u64) -> Set<u64> {
+pub fn Pdg.forward_slice(g: Pdg, roots: [kakera.NodeId], max_hops: u64) -> Set<u64> {
     let visited: Set<u64> = Set.new()
     let q: std.VecDeque<(u64, u64)> = std.VecDeque.new()
     for r in roots {
@@ -710,7 +710,7 @@ pub fn Pdg.median_causal_radius(g: Pdg) -> f64 {
     std.f64.max(std.perf.stats.median_sorted(dists), 1.0)
 }
 
-pub fn Pdg.purge_node(mut g: Pdg, id: bloodycontext.NodeId) {
+pub fn Pdg.purge_node(mut g: Pdg, id: kakera.NodeId) {
     let _ = g.outgoing.remove(id.raw)
     let _ = g.incoming.remove(id.raw)
     let _ = g.node_turns.remove(id.raw)
@@ -739,7 +739,7 @@ pub fn Pdg.purge_node(mut g: Pdg, id: bloodycontext.NodeId) {
 // ============================================================================
 
 pub struct DomTree {
-    pub entry: Option<bloodycontext.NodeId>
+    pub entry: Option<kakera.NodeId>
     pub idom: std.OrderedMap<u64, u64>
     pub rpo: Vec<u64>
 }
@@ -778,7 +778,7 @@ priv fn intersect_idom(
 
 /// Computes iterative Cooper-Harvey-Kennedy dominator tree over an explicit adjacency graph.
 pub fn compute_dominators(
-    entry: bloodycontext.NodeId,
+    entry: kakera.NodeId,
     succs: std.OrderedMap<u64, Vec<u64>>,
     preds: std.OrderedMap<u64, Vec<u64>>,
 ) -> DomTree {
@@ -843,7 +843,7 @@ pub fn compute_dominators(
 }
 
 /// True iff `dom` dominates `node` in the computed dominator tree.
-pub fn DomTree.dominates(t: DomTree, dom: bloodycontext.NodeId, node: bloodycontext.NodeId) -> bool {
+pub fn DomTree.dominates(t: DomTree, dom: kakera.NodeId, node: kakera.NodeId) -> bool {
     if dom == node { return t.idom.contains(node.raw) }
     let cur = node.raw
     let guard: u64 = 0
@@ -859,7 +859,7 @@ pub fn DomTree.dominates(t: DomTree, dom: bloodycontext.NodeId, node: bloodycont
 
 /// Computes post-dominator tree by reversing `succs`/`preds` from `exit`.
 pub fn compute_post_dominators(
-    exit: bloodycontext.NodeId,
+    exit: kakera.NodeId,
     succs: std.OrderedMap<u64, Vec<u64>>,
     preds: std.OrderedMap<u64, Vec<u64>>,
 ) -> DomTree {
@@ -869,8 +869,8 @@ pub fn compute_post_dominators(
 @derive(Show, std.Json)
 pub struct CausalMicroPool {
     pub resource_key: str
-    pub dom_root: bloodycontext.NodeId
-    pub members: Vec<bloodycontext.NodeId>
+    pub dom_root: kakera.NodeId
+    pub members: Vec<kakera.NodeId>
 }
 
 /// Groups live active reads + PDG dependents per resource under their highest dominating anchor.
@@ -878,7 +878,7 @@ pub fn build_causal_micro_pools(
     ssa: SsaTracker,
     pdg: Pdg,
 ) -> Vec<CausalMicroPool> {
-    let grouped: std.OrderedMap<str, Vec<bloodycontext.NodeId>> = std.OrderedMap.new()
+    let grouped: std.OrderedMap<str, Vec<kakera.NodeId>> = std.OrderedMap.new()
     for rid in ssa.active_reads.keys() {
         if ssa.active_reads.get_view(rid) is .Some(ar) {
             if !ar.alive { continue }
@@ -936,10 +936,10 @@ pub fn extract_markdown_footnote_ids(text: str) -> Vec<str> {
                     i = j + 1
                     continue
                 }
-            } else if i + 1 < n && bloodycontext.is_ascii_digit(bytes[i + 1]) {
+            } else if i + 1 < n && kakera.is_ascii_digit(bytes[i + 1]) {
                 let start = i + 1
                 let j = start
-                while j < n && bloodycontext.is_ascii_digit(bytes[j]) && (j - start) < 8 { j += 1 }
+                while j < n && kakera.is_ascii_digit(bytes[j]) && (j - start) < 8 { j += 1 }
                 if j < n && bytes[j] == ']' && j > start {
                     let id = text[start..j].clone()
                     if !seen.contains(id) {
@@ -960,7 +960,7 @@ pub fn extract_markdown_footnote_ids(text: str) -> Vec<str> {
 pub struct ClaimNode {
     pub id: u64
     pub text: str
-    pub ground_sources: Vec<bloodycontext.NodeId>
+    pub ground_sources: Vec<kakera.NodeId>
     pub depends_on: Vec<u64>
     pub manually_retracted: bool
     pub retracted: bool
@@ -986,7 +986,7 @@ pub fn TruthMaintenanceGraph.new() -> TruthMaintenanceGraph {
 pub fn TruthMaintenanceGraph.add_claim(
     mut g: TruthMaintenanceGraph,
     text: str,
-    ground_sources: Vec<bloodycontext.NodeId>,
+    ground_sources: Vec<kakera.NodeId>,
     depends_on: Vec<u64>,
     confidence: f64,
 ) -> u64 {
@@ -1015,7 +1015,7 @@ pub fn TruthMaintenanceGraph.add_dependency(mut g: TruthMaintenanceGraph, claim_
     }
 }
 
-pub fn TruthMaintenanceGraph.retract_source(mut g: TruthMaintenanceGraph, source_node: bloodycontext.NodeId) -> u64 {
+pub fn TruthMaintenanceGraph.retract_source(mut g: TruthMaintenanceGraph, source_node: kakera.NodeId) -> u64 {
     let _ = g.retracted_sources.insert(source_node.raw)
     g.recompute_well_founded()
 }
@@ -1323,9 +1323,9 @@ pub fn classify_allen(a: TimeInterval, b: TimeInterval) -> AllenRelation {
 pub struct BitemporalFact {
     pub id: u64
     pub key: str
-    pub span: Option<bloodycontext.LineSpan>
+    pub span: Option<kakera.LineSpan>
     pub value: str
-    pub source_node: bloodycontext.NodeId
+    pub source_node: kakera.NodeId
     pub valid_time: TimeInterval
     pub tx_time: TimeInterval
     pub ttl_turn: Option<u64>
@@ -1350,9 +1350,9 @@ pub fn BitemporalIndex.new() -> BitemporalIndex {
 pub fn BitemporalIndex.assert_fact(
     mut idx: BitemporalIndex,
     key: str,
-    span: Option<bloodycontext.LineSpan>,
+    span: Option<kakera.LineSpan>,
     value: str,
-    source_node: bloodycontext.NodeId,
+    source_node: kakera.NodeId,
     valid_start: u64,
     tx_turn: u64,
     ttl_turn: Option<u64>,
@@ -1459,7 +1459,7 @@ pub fn BitemporalIndex.scrub_matching(mut idx: BitemporalIndex, needle_lower: st
     removed
 }
 
-pub fn BitemporalIndex.purge_source(mut idx: BitemporalIndex, source: bloodycontext.NodeId) -> u64 {
+pub fn BitemporalIndex.purge_source(mut idx: BitemporalIndex, source: kakera.NodeId) -> u64 {
     let removed: u64 = 0
     for fid in idx.facts.keys() {
         if idx.facts.get_view(fid) is .Some(f) {
@@ -1475,30 +1475,30 @@ pub fn BitemporalIndex.purge_source(mut idx: BitemporalIndex, source: bloodycont
 test "compiler: per-span SSA interleaving fix, PDG, CHK dominators, SCC-safe TMS, Glossary, Allen-13" {
     // 1. Bug #4 fix: interleaved spans [1..50] and [100..150] do NOT trigger false external refresh!
     let ssa = SsaTracker.new()
-    let f = bloodycontext.ResourceKey.file("src/main.rs")
-    let s1: Option<bloodycontext.LineSpan> = .Some(bloodycontext.LineSpan.new(1, 50))
-    let s2: Option<bloodycontext.LineSpan> = .Some(bloodycontext.LineSpan.new(100, 150))
-    let h1 = bloodycontext.ledger.hash_str("span_1_body")
-    let h2 = bloodycontext.ledger.hash_str("span_2_body")
+    let f = kakera.ResourceKey.file("src/main.rs")
+    let s1: Option<kakera.LineSpan> = .Some(kakera.LineSpan.new(1, 50))
+    let s2: Option<kakera.LineSpan> = .Some(kakera.LineSpan.new(100, 150))
+    let h1 = kakera.ledger.hash_str("span_1_body")
+    let h2 = kakera.ledger.hash_str("span_2_body")
     let ev: Set<u64> = Set.new()
     let lv: Set<u64> = Set.new()
-    let r1 = ssa.record_read(bloodycontext.NodeId.new(1), 1, f, s1, h1, ev, lv)
+    let r1 = ssa.record_read(kakera.NodeId.new(1), 1, f, s1, h1, ev, lv)
     assert r1.classification == .FirstRead
     let _ = lv.insert(1)
-    let r2 = ssa.record_read(bloodycontext.NodeId.new(2), 2, f, s2, h2, ev, lv)
+    let r2 = ssa.record_read(kakera.NodeId.new(2), 2, f, s2, h2, ev, lv)
     assert r2.classification == .FirstRead
     let _ = lv.remove(1)
     let _ = ev.insert(1)
     // Re-reading span 1 with same hash h1 after eviction MUST be TrueControllerFault, NOT LegitimateExternalRefresh!
-    let r3 = ssa.record_read(bloodycontext.NodeId.new(3), 3, f, s1, h1, ev, lv)
+    let r3 = ssa.record_read(kakera.NodeId.new(3), 3, f, s1, h1, ev, lv)
     assert r3.classification == .TrueControllerFault
     assert ssa.total_external_refreshes == 0
 
     // Verify Dead-Store Elimination (DSE): a new write kills both prior reads AND prior writes of the same resource!
-    let w1 = ssa.record_write(bloodycontext.NodeId.new(4), 4, f, .None, bloodycontext.ledger.hash_str("v2"))
-    assert w1.killed_nodes.contains(bloodycontext.NodeId.new(3))
-    let w2 = ssa.record_write(bloodycontext.NodeId.new(5), 5, f, .None, bloodycontext.ledger.hash_str("v3"))
-    assert w2.killed_nodes.contains(bloodycontext.NodeId.new(4))
+    let w1 = ssa.record_write(kakera.NodeId.new(4), 4, f, .None, kakera.ledger.hash_str("v2"))
+    assert w1.killed_nodes.contains(kakera.NodeId.new(3))
+    let w2 = ssa.record_write(kakera.NodeId.new(5), 5, f, .None, kakera.ledger.hash_str("v3"))
+    assert w2.killed_nodes.contains(kakera.NodeId.new(4))
     let succs: std.OrderedMap<u64, Vec<u64>> = std.OrderedMap.new()
     let preds: std.OrderedMap<u64, Vec<u64>> = std.OrderedMap.new()
     succs.insert(1, [2, 3])
@@ -1509,22 +1509,22 @@ test "compiler: per-span SSA interleaving fix, PDG, CHK dominators, SCC-safe TMS
     preds.insert(2, [1])
     preds.insert(3, [1])
     preds.insert(4, [2, 3])
-    let dt = compute_dominators(bloodycontext.NodeId.new(1), succs, preds)
-    assert dt.dominates(bloodycontext.NodeId.new(1), bloodycontext.NodeId.new(4))
-    assert !dt.dominates(bloodycontext.NodeId.new(2), bloodycontext.NodeId.new(4))
+    let dt = compute_dominators(kakera.NodeId.new(1), succs, preds)
+    assert dt.dominates(kakera.NodeId.new(1), kakera.NodeId.new(4))
+    assert !dt.dominates(kakera.NodeId.new(2), kakera.NodeId.new(4))
 
     // 3. SCC-safe well-founded TMS: positive cycle A <-> B collapses when external ground source is retracted!
     let tms = TruthMaintenanceGraph.new()
-    let a = tms.add_claim("A holds", [bloodycontext.NodeId.new(10)], [], 0.9)
+    let a = tms.add_claim("A holds", [kakera.NodeId.new(10)], [], 0.9)
     let b = tms.add_claim("B holds", [], [a], 0.9)
     tms.add_dependency(a, b)
     // Note: adding cycle a -> b while a still has ground 10 still breaks well-foundedness for strict acyclic grounding,
     // so let's verify non-cyclic ground + retraction, AND pure cycle collapse:
     let tms2 = TruthMaintenanceGraph.new()
-    let root_c = tms2.add_claim("root", [bloodycontext.NodeId.new(20)], [], 1.0)
+    let root_c = tms2.add_claim("root", [kakera.NodeId.new(20)], [], 1.0)
     let derived = tms2.add_claim("derived", [], [root_c], 0.9)
     assert tms2.is_active(root_c) && tms2.is_active(derived)
-    let _ = tms2.retract_source(bloodycontext.NodeId.new(20))
+    let _ = tms2.retract_source(kakera.NodeId.new(20))
     assert !tms2.is_active(root_c) && !tms2.is_active(derived)
     let _ = tms
 
@@ -1536,8 +1536,8 @@ test "compiler: per-span SSA interleaving fix, PDG, CHK dominators, SCC-safe TMS
     assert classify_allen(TimeInterval.closed(1, 5), TimeInterval.closed(5, 10)) == .Meets
     assert classify_allen(TimeInterval.closed(2, 4), TimeInterval.closed(1, 6)) == .During
     let bi = BitemporalIndex.new()
-    let _ = bi.assert_fact("db_host", .None, "old.internal", bloodycontext.NodeId.new(1), 1, 1, .None, .None, 0.9)
-    let _ = bi.assert_fact("db_host", .None, "new.internal", bloodycontext.NodeId.new(2), 5, 5, .None, .Some(10), 0.95)
+    let _ = bi.assert_fact("db_host", .None, "old.internal", kakera.NodeId.new(1), 1, 1, .None, .None, 0.9)
+    let _ = bi.assert_fact("db_host", .None, "new.internal", kakera.NodeId.new(2), 5, 5, .None, .Some(10), 0.95)
     assert bi.as_of("db_host", 2, 2).len() == 1 && bi.as_of("db_host", 2, 2)[0].value == "old.internal"
     assert bi.as_of("db_host", 6, 6).len() == 1 && bi.as_of("db_host", 6, 6)[0].value == "new.internal"
     assert bi.needs_review(10).len() == 1

@@ -1,4 +1,4 @@
-namespace bloodycontext.info
+namespace kakera.info
 
 // Pure-Blood Zstandard (RFC 8878) information-theoretic primitives powered by `std.compress.zstd`.
 // Zero C FFI, zero separate LLMs, reusable scratch buffers for sub-ms CPU throughput.
@@ -209,7 +209,7 @@ pub fn PrefixDictNovelty.marginal_novelty(
 test "compression: zstd intrinsic density, NCD, and PrefixDictNovelty diminish duplicates" {
     let rep = ""
     for _ in 0..80 {
-        rep.push("INFO Compiling crate bloodycontext target release ok\n")
+        rep.push("INFO Compiling crate kakera target release ok\n")
     }
     let dense = "fn verify_ed25519(pk: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool { let h = sha512(sig, pk, msg); check_curve_point(h) }\n"
     let rho_rep = intrinsic_density(rep)

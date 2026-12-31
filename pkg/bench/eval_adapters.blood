@@ -1,10 +1,10 @@
-namespace bloodycontext.bench
+namespace kakera.bench
 
 // External Real-World Benchmark Dataset Adapters (`LoCoMo`, `LongMemEval`, and Real Agent JSONL Traces):
 //   - Parses real public `LoCoMo` JSON (`conversation.session_N` + `qa` ground-truth answer needles)
 //   - Parses real public `LongMemEval` JSON / JSONL (`haystack_sessions` + `question` + `answer`)
 //   - Auto-detects format (`--format auto|jsonl|locomo|longmemeval`) and evaluates symmetrically across
-//     `B0:KeepAll`, `B3:ObsMask(M=10)`, `B6:HeadroomCrush`, and `BloodyContext(v10)`!
+//     `B0:KeepAll`, `B3:ObsMask(M=10)`, `B6:HeadroomCrush`, and `Kakera(v10)`!
 
 priv fn json_field_str(v: std.json.Value, key: str) -> str {
     match v.get_view(key) {
@@ -27,7 +27,7 @@ priv fn answer_to_needles(ans: str) -> Vec<str> {
         return [trimmed]
     }
     let out: Vec<str> = []
-    for tok in bloodycontext.info.tokenize_info_terms(trimmed) {
+    for tok in kakera.info.tokenize_info_terms(trimmed) {
         if tok.len() >= 4 && tok != "that" && tok != "this" && tok != "with" && tok != "from"
             && tok != "have" && tok != "been" && tok != "were" && tok != "they" && tok != "their" {
             if !out.contains(tok) && out.len() < 4 { out.push(tok.clone()) }
@@ -38,7 +38,7 @@ priv fn answer_to_needles(ans: str) -> Vec<str> {
 }
 
 /// Parses a public `LoCoMo` JSON object (or array of LoCoMo dialogues) into `BenchmarkWorkload`s!
-pub fn parse_locomo_workloads(raw: str, model: bloodycontext.ModelSpec) -> Vec<BenchmarkWorkload> {
+pub fn parse_locomo_workloads(raw: str, model: kakera.ModelSpec) -> Vec<BenchmarkWorkload> {
     let parsed = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => return [] }
     let entries: Vec<std.json.Value> = []
     match parsed {
@@ -84,7 +84,7 @@ pub fn parse_locomo_workloads(raw: str, model: bloodycontext.ModelSpec) -> Vec<B
                             let txt = json_field_str(tr, "text")
                             if txt.is_empty() { continue }
                             let full = if spk.is_empty() { txt } else { "$spk: $txt" }
-                            let ev: bloodycontext.TurnEvent = if ti % 2 == 0 {
+                            let ev: kakera.TurnEvent = if ti % 2 == 0 {
                                 .UserMessage { text: move full, constraints: [], pin: false }
                             } else {
                                 .AssistantMessage { text: move full, reasoning: .None, is_hypothesis: false }
@@ -128,7 +128,7 @@ pub fn parse_locomo_workloads(raw: str, model: bloodycontext.ModelSpec) -> Vec<B
 }
 
 /// Parses a public `LongMemEval` JSON / JSONL dataset (`haystack_sessions` + `question` + `answer`)!
-pub fn parse_longmemeval_workloads(raw: str, model: bloodycontext.ModelSpec) -> Vec<BenchmarkWorkload> {
+pub fn parse_longmemeval_workloads(raw: str, model: kakera.ModelSpec) -> Vec<BenchmarkWorkload> {
     let entries: Vec<std.json.Value> = []
     if (try std.json.Value.parse(raw)).ok() is .Some(top) {
         match top {
@@ -174,7 +174,7 @@ pub fn parse_longmemeval_workloads(raw: str, model: bloodycontext.ModelSpec) -> 
                             let role = std.text.ascii_lower_str(json_field_str(msgs[mi], "role"))
                             let content = json_field_str(msgs[mi], "content")
                             if content.is_empty() { continue }
-                            let ev: bloodycontext.TurnEvent = if role == "assistant" {
+                            let ev: kakera.TurnEvent = if role == "assistant" {
                                 .AssistantMessage { text: move content, reasoning: .None, is_hypothesis: false }
                             } else {
                                 .UserMessage { text: move content, constraints: [], pin: false }
@@ -212,12 +212,12 @@ pub fn parse_longmemeval_workloads(raw: str, model: bloodycontext.ModelSpec) -> 
 }
 
 /// Auto-detects `locomo`, `longmemeval`, or real-trace `jsonl` and runs a symmetric evaluation
-/// across `KeepAll`, `ObsMask(M=10)`, `HeadroomCrush`, and `BloodyContext(v10)`!
+/// across `KeepAll`, `ObsMask(M=10)`, `HeadroomCrush`, and `Kakera(v10)`!
 pub fn run_external_trace_eval(
     raw: str,
     format: str,
     model_preset: str,
-) -> str needs { bloodycontext.adapters.PatternMatcher } {
+) -> str needs { kakera.adapters.PatternMatcher } {
     let fmt = std.text.ascii_lower_str(format.trim())
     let detected = if fmt == "auto" || fmt.is_empty() {
         if raw.contains("\"haystack_sessions\"") {
@@ -233,7 +233,7 @@ pub fn run_external_trace_eval(
     if detected == "jsonl" {
         return run_real_trace_eval(raw, model_preset)
     }
-    let model = bloodycontext.ModelSpec.from_preset(model_preset)
+    let model = kakera.ModelSpec.from_preset(model_preset)
     let wls = if detected == "locomo" {
         parse_locomo_workloads(raw, model)
     } else {
@@ -249,7 +249,7 @@ pub fn run_external_trace_eval(
         let (m0, _) = run_baseline(.KeepAll, wl)
         let (m3, _) = run_baseline(.ObservationMasking, wl)
         let (m6, _) = run_baseline(.HeadroomCrusherOnly, wl)
-        let (m17, _) = run_engine_on_workload("BloodyContext(v17)", bloodycontext.EngineConfig.bloody_v17(), wl)
+        let (m17, _) = run_engine_on_workload("Kakera(v17)", kakera.EngineConfig.kakera_v17(), wl)
         all.push(move m0)
         all.push(move m3)
         all.push(move m6)
@@ -261,13 +261,13 @@ pub fn run_external_trace_eval(
 }
 
 test "eval_adapters: real-format LoCoMo & LongMemEval parsers + symmetric v17 evaluation" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+    provide { kakera.adapters.PatternMatcher.Literal } {
         let locomo_sample = r#"{"sample_id":"conv_1","conversation":{"session_1_date_time":"2026-01-10","session_1":[{"speaker":"Alice","text":"I migrated our telemetry pipeline to ClickHouse_V9."},{"speaker":"Bob","text":"Great, noted ClickHouse_V9 for analytics."}],"session_2_date_time":"2026-01-14","session_2":[{"speaker":"Alice","text":"We deployed dashboards today."}]},"qa":[{"question":"Which database did Alice migrate telemetry to?","answer":"ClickHouse_V9"}]}"#
         let rep_l = run_external_trace_eval(locomo_sample, "auto", "slm-4k")
-        assert rep_l.contains("format=locomo") && rep_l.contains("BloodyContext(v17)") && rep_l.contains("100.0%")
+        assert rep_l.contains("format=locomo") && rep_l.contains("Kakera(v17)") && rep_l.contains("100.0%")
 
         let lme_sample = r#"{"question_id":"q_42","haystack_dates":["2026-02-01","2026-02-05"],"haystack_sessions":[[{"role":"user","content":"Set cache_backend=redis_6379 for checkout."},{"role":"assistant","content":"Configured redis_6379."}],[{"role":"user","content":"Update cache_backend=dragonfly_6380 for checkout."},{"role":"assistant","content":"Switched to dragonfly_6380."}]],"question":"What is the active checkout cache backend?","answer":"dragonfly_6380"}"#
         let rep_m = run_external_trace_eval(lme_sample, "auto", "slm-4k")
-        assert rep_m.contains("format=longmemeval") && rep_m.contains("BloodyContext(v17)") && rep_m.contains("100.0%")
+        assert rep_m.contains("format=longmemeval") && rep_m.contains("Kakera(v17)") && rep_m.contains("100.0%")
     }
 }

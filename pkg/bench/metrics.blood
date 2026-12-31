@@ -1,4 +1,4 @@
-namespace bloodycontext.bench
+namespace kakera.bench
 
 // Exact Quantitative Metrics, Goldilocks Score (1:1 Rust LATTICE Parity), Cost-Adjusted `Goldi$`,
 // 5-Regime Symmetric Billing, and Exact Two-Sided Paired McNemar Statistical Significance Test.
@@ -39,9 +39,9 @@ pub struct StrategyMetrics {
     pub goldi_cost_score: f64
 }
 
-/// Exact 5-regime wire-level input billing (USD) matching Rust LATTICE symmetrically across baselines and BloodyContext.
+/// Exact 5-regime wire-level input billing (USD) matching Rust LATTICE symmetrically across baselines and Kakera.
 pub fn turn_input_cost(
-    pricing: bloodycontext.ProviderPricing,
+    pricing: kakera.ProviderPricing,
     shared_hbm_toks: u64,
     shared_ssd_toks: u64,
     uncached_toks: u64,

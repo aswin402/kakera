@@ -1,4 +1,4 @@
-namespace bloodycontext.server
+namespace kakera.server
 
 // Native Streaming HTTP/1.1 Reverse Proxy over `std.sys.Net` (ZERO `curl` subprocesses, ZERO argv key leaks!):
 //   - Intercepts `/v1/messages`, `/v1/chat/completions`, `/v1/responses` (+ `/ns/<ns>/` prefix)
@@ -6,7 +6,7 @@ namespace bloodycontext.server
 //   - Live line-by-line SSE streaming with real-time SSE `usage` parsing calibrating `bytes_per_token_ema`!
 //   - Wire-level Reverse CAPTCHA quarantine + `lmcache.skip_save`, CVE-2025-46570 OS-CSPRNG HMAC `cache_salt`,
 //     GLM-5.4 forced-thinking HTTP-400 guard, DeepSeek stale thinking strip, MiniMax/MFlashKV `reasoning_split`
-//   - Local control routes (`/health`, `/bloodycontext/*` + `/lattice/*` aliases) with constant-time `--admin-token`
+//   - Local control routes (`/health`, `/kakera/*` + `/lattice/*` aliases) with constant-time `--admin-token`
 
 @derive(Copy, Eq, Show)
 pub enum ProxyMode {
@@ -82,12 +82,12 @@ pub fn generate_ephemeral_salt_secret() -> str needs { std.sys.Random } {
     if bytes.len() == 32 {
         std.enc.hex_str(bytes.view_of())
     } else {
-        "bloodycontext-fallback-ephemeral-salt"
+        "kakera-fallback-ephemeral-salt"
     }
 }
 
 pub struct ProxyNamespaceState {
-    pub engine: bloodycontext.engine.Engine
+    pub engine: kakera.engine.Engine
     pub ingested_msg_count: u64
     pub frozen_wire_msgs: Vec<std.json.Value>
     pub requests_proxied: u64
@@ -101,9 +101,9 @@ pub struct ProxyNamespaceState {
 
 pub struct HttpProxy {
     pub config: ProxyConfig
-    pub pool: bloodycontext.cache.PureLruPool<ProxyNamespaceState>
-    pub idempotency_cache: bloodycontext.cache.PureLruPool<str>
-    pub block_memo: bloodycontext.cache.PureLruPool<str>
+    pub pool: kakera.cache.PureLruPool<ProxyNamespaceState>
+    pub idempotency_cache: kakera.cache.PureLruPool<str>
+    pub block_memo: kakera.cache.PureLruPool<str>
     pub total_requests: u64
     pub total_sse_usage_updates: u64
 }
@@ -111,9 +111,9 @@ pub struct HttpProxy {
 pub fn HttpProxy.new(config: ProxyConfig) -> HttpProxy {
     let max_ns = std.num.max(config.max_namespaces, 1)
     HttpProxy {
-        pool: bloodycontext.cache.PureLruPool.new(max_ns)
-        idempotency_cache: bloodycontext.cache.PureLruPool.new(1_024)
-        block_memo: bloodycontext.cache.PureLruPool.new(512)
+        pool: kakera.cache.PureLruPool.new(max_ns)
+        idempotency_cache: kakera.cache.PureLruPool.new(1_024)
+        block_memo: kakera.cache.PureLruPool.new(512)
         config: config.clone()
         total_requests: 0
         total_sse_usage_updates: 0
@@ -193,7 +193,7 @@ pub fn parse_http_request(raw: str) -> Option<ParsedHttpRequest> {
     })
 }
 
-/// Extracts `(namespace, stripped_path)` from `/ns/<ns>/...` or `x-bloodycontext-namespace` / `x-lattice-namespace`.
+/// Extracts `(namespace, stripped_path)` from `/ns/<ns>/...` or `x-kakera-namespace` / `x-lattice-namespace`.
 pub fn resolve_namespace_and_path(path: str, headers: std.OrderedMap<str, str>) -> (str, str) {
     if path.starts_with("/ns/") {
         let rest = path[4..path.len()].clone()
@@ -202,7 +202,7 @@ pub fn resolve_namespace_and_path(path: str, headers: std.OrderedMap<str, str>) 
         let rem = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
         if !ns.is_empty() { return (move ns, move rem) }
     }
-    if headers.get_view("x-bloodycontext-namespace") is .Some(v) {
+    if headers.get_view("x-kakera-namespace") is .Some(v) {
         let ns = v.to_owned().trim()
         if !ns.is_empty() { return (move ns, path.clone()) }
     }
@@ -227,7 +227,7 @@ pub fn check_admin_auth(admin_token: str, headers: std.OrderedMap<str, str>) -> 
 }
 
 /// Live SSE `data: {...}` parser extracting Anthropic/OpenAI `usage` reports from streaming chunks!
-pub fn parse_sse_usage_line(line: str) -> Option<bloodycontext.ApiUsageReport> {
+pub fn parse_sse_usage_line(line: str) -> Option<kakera.ApiUsageReport> {
     let t = line.trim()
     if !t.starts_with("data:") { return .None }
     let payload = t[5..t.len()].trim()
@@ -250,7 +250,7 @@ pub fn parse_sse_usage_line(line: str) -> Option<bloodycontext.ApiUsageReport> {
     let cwrite = json_get_u64(u, "cache_creation_input_tokens", 0)
     let outp = json_get_u64(u, "output_tokens", json_get_u64(u, "completion_tokens", 0))
     if inp == 0 && cread == 0 && outp == 0 { return .None }
-    .Some(bloodycontext.ApiUsageReport {
+    .Some(kakera.ApiUsageReport {
         input_tokens: inp
         cache_read_tokens: cread
         cache_creation_tokens: cwrite
@@ -262,9 +262,9 @@ priv fn take_or_create_ns_state(mut px: HttpProxy, ns: str) -> ProxyNamespaceSta
     match px.pool.take_for_update(ns) {
         .Some(st) => st
         .None => {
-            let eng = bloodycontext.engine.Engine.new(
-                bloodycontext.ModelSpec.from_preset(px.config.model_preset),
-                bloodycontext.EngineConfig.default(),
+            let eng = kakera.engine.Engine.new(
+                kakera.ModelSpec.from_preset(px.config.model_preset),
+                kakera.EngineConfig.default(),
             )
             eng.with_namespace(ns, px.config.cache_salt_secret)
             ProxyNamespaceState {
@@ -299,17 +299,17 @@ pub struct TransformedLlmRequest {
 /// Explicit Compression Bypass Allowlist preventing Headroom's infinite CCR retrieve-recompression loop!
 pub fn is_retrieve_bypass_tool(tool_name: str) -> bool {
     let low = std.text.ascii_lower_str(tool_name.trim())
-    low == "bloodycontext_retrieve" || low == "headroom_retrieve"
-        || low == "bloodycontext_fetch_artifact" || low == "fetch_artifact"
-        || low == "bloodycontext_read_symbol_body" || low == "read_symbol_body"
-        || low == "bloodycontext_shared_context_get" || low == "shared_context_get"
+    low == "kakera_retrieve" || low == "headroom_retrieve"
+        || low == "kakera_fetch_artifact" || low == "fetch_artifact"
+        || low == "kakera_read_symbol_body" || low == "read_symbol_body"
+        || low == "kakera_shared_context_get" || low == "shared_context_get"
 }
 
 priv fn ccr_retrieve_tool_json(anthropic_style: bool) -> str {
     if anthropic_style {
-        r#"{"name":"bloodycontext_retrieve","description":"Losslessly retrieve full uncompressed lines or search inside a compressed artifact://SHA-256 hash stored by BloodyContext.","input_schema":{"type":"object","properties":{"hash":{"type":"string","description":"64-hex SHA-256 hash from artifact:// marker"},"start_line":{"type":"integer","description":"Optional 1-indexed start line"},"end_line":{"type":"integer","description":"Optional 1-indexed end line"},"query":{"type":"string","description":"Optional case-insensitive substring search inside artifact"}},"required":["hash"]}}"#
+        r#"{"name":"kakera_retrieve","description":"Losslessly retrieve full uncompressed lines or search inside a compressed artifact://SHA-256 hash stored by Kakera.","input_schema":{"type":"object","properties":{"hash":{"type":"string","description":"64-hex SHA-256 hash from artifact:// marker"},"start_line":{"type":"integer","description":"Optional 1-indexed start line"},"end_line":{"type":"integer","description":"Optional 1-indexed end line"},"query":{"type":"string","description":"Optional case-insensitive substring search inside artifact"}},"required":["hash"]}}"#
     } else {
-        r#"{"type":"function","function":{"name":"bloodycontext_retrieve","description":"Losslessly retrieve full uncompressed lines or search inside a compressed artifact://SHA-256 hash stored by BloodyContext.","parameters":{"type":"object","properties":{"hash":{"type":"string","description":"64-hex SHA-256 hash from artifact:// marker"},"start_line":{"type":"integer","description":"Optional 1-indexed start line"},"end_line":{"type":"integer","description":"Optional 1-indexed end line"},"query":{"type":"string","description":"Optional case-insensitive substring search inside artifact"}},"required":["hash"]}}}"#
+        r#"{"type":"function","function":{"name":"kakera_retrieve","description":"Losslessly retrieve full uncompressed lines or search inside a compressed artifact://SHA-256 hash stored by Kakera.","parameters":{"type":"object","properties":{"hash":{"type":"string","description":"64-hex SHA-256 hash from artifact:// marker"},"start_line":{"type":"integer","description":"Optional 1-indexed start line"},"end_line":{"type":"integer","description":"Optional 1-indexed end line"},"query":{"type":"string","description":"Optional case-insensitive substring search inside artifact"}},"required":["hash"]}}}"#
     }
 }
 
@@ -353,7 +353,7 @@ priv fn detect_skill_payload(tool_name: str, content: str) -> Option<(str, str, 
         sdesc = bounded_str_slice(trimmed, 96)
     }
     let trigs: Vec<str> = []
-    for tok in bloodycontext.info.tokenize_info_terms("$sname $sdesc") {
+    for tok in kakera.info.tokenize_info_terms("$sname $sdesc") {
         if tok.len() >= 3 && !trigs.contains(tok) && trigs.len() < 6 {
             trigs.push(tok.clone())
         }
@@ -388,10 +388,10 @@ pub fn HttpProxy.transform_llm_request(
     mut px: HttpProxy,
     ns: str,
     raw_body: str,
-) -> TransformedLlmRequest needs { bloodycontext.adapters.PatternMatcher } {
+) -> TransformedLlmRequest needs { kakera.adapters.PatternMatcher } {
     let state = take_or_create_ns_state(mut px, ns)
     state.requests_proxied += 1
-    let salt = bloodycontext.adapters.compute_tenant_cache_salt(px.config.cache_salt_secret, ns)
+    let salt = kakera.adapters.compute_tenant_cache_salt(px.config.cache_salt_secret, ns)
 
     // Hard session budget guardrail (`--budget USD`, inspired by Headroom `--budget`):
     if px.config.max_budget_usd > 0.0 && state.engine.cumulative_cost_usd >= px.config.max_budget_usd {
@@ -452,7 +452,7 @@ pub fn HttpProxy.transform_llm_request(
                 if use_cache_freeze && i < state.ingested_msg_count && i < state.frozen_wire_msgs.len() {
                     let fm = state.frozen_wire_msgs[i].clone()
                     if json_get_str(fm, "role", "") == "user" {
-                        let (ua, _) = bloodycontext.control.strip_harness_tags(json_get_str(fm, "content", ""))
+                        let (ua, _) = kakera.control.strip_harness_tags(json_get_str(fm, "content", ""))
                         if !ua.is_empty() { turn_ask = move ua }
                     }
                     new_msgs.push(move fm)
@@ -463,17 +463,17 @@ pub fn HttpProxy.transform_llm_request(
                 let role = json_get_str(m, "role", "user")
                 let content = json_get_str(m, "content", "")
                 if role == "user" {
-                    let (ua, _) = bloodycontext.control.strip_harness_tags(content)
+                    let (ua, _) = kakera.control.strip_harness_tags(content)
                     if !ua.is_empty() { turn_ask = move ua }
                 }
                 let tname_msg = json_get_str(m, "name", "tool")
                 let raw_t = state.engine.sched.ingress.estimate_tokens(content)
                 state.raw_input_tokens += raw_t
-                let scan = bloodycontext.governance.scan_and_label_payload(content, bloodycontext.governance.IfcLabel.untrusted())
+                let scan = kakera.governance.scan_and_label_payload(content, kakera.governance.IfcLabel.untrusted())
                 if scan.quarantined { any_quar = true }
 
                 if i >= state.ingested_msg_count && !content.is_empty() {
-                    let ev: bloodycontext.TurnEvent = match role {
+                    let ev: kakera.TurnEvent = match role {
                         "system" => .SystemPromptRefresh { new_system_prompt: content.clone() }
                         "assistant" => .AssistantMessage { text: content.clone(), reasoning: .None, is_hypothesis: false }
                         "tool" => {
@@ -493,13 +493,13 @@ pub fn HttpProxy.transform_llm_request(
                                     triggers: move strigs
                                 }
                             } else {
-                                let effs: Vec<bloodycontext.ToolEffect> = []
+                                let effs: Vec<kakera.ToolEffect> = []
                                 if extract_proxy_file_path(m, content) is .Some(fp) {
-                                    let h = bloodycontext.ledger.hash_str(content)
+                                    let h = kakera.ledger.hash_str(content)
                                     if tn_low.contains("write") || tn_low.contains("edit") || tn_low.contains("patch") {
-                                        effs.push(.Write { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                                        effs.push(.Write { key: kakera.ResourceKey.file(fp), content_hash: h })
                                     } else {
-                                        effs.push(.Read { key: bloodycontext.ResourceKey.file(fp), content_hash: h })
+                                        effs.push(.Read { key: kakera.ResourceKey.file(fp), content_hash: h })
                                     }
                                 }
                                 let low_c = std.text.ascii_lower_str(bounded_str_slice(content, 256))
@@ -526,7 +526,7 @@ pub fn HttpProxy.transform_llm_request(
                     ingested_now += 1
                 }
 
-                // Anti-loop CCR Bypass Allowlist: NEVER re-compress outputs originating from `bloodycontext_retrieve`!
+                // Anti-loop CCR Bypass Allowlist: NEVER re-compress outputs originating from `kakera_retrieve`!
                 let is_bypass = role == "tool" && is_retrieve_bypass_tool(tname_msg)
                 if is_bypass {
                     bypass_now += 1
@@ -542,7 +542,7 @@ pub fn HttpProxy.transform_llm_request(
                         // Compresses block `i` against the ask active AT TURN `i` (never the newest turn's ask!)
                         // and memoizes by `(ns, ask_at_turn, content)` so historical prefixes stay byte-identical!
                         let ask_for_block = if !turn_ask.is_empty() { turn_ask.clone() } else { state.engine.last_query_hint.clone() }
-                        let memo_k = bloodycontext.ledger.hash_str("$ns\n$ask_for_block\n$content").hex
+                        let memo_k = kakera.ledger.hash_str("$ns\n$ask_for_block\n$content").hex
                         if px.block_memo.get_cloned(memo_k) is .Some(cached_txt) {
                             let c_tok = state.engine.sched.ingress.estimate_tokens(cached_txt)
                             saved_now += raw_t.saturating_sub(c_tok)
@@ -559,7 +559,7 @@ pub fn HttpProxy.transform_llm_request(
                             let comp = json_get_str(pj, "compressed", content)
                             let comp_h = json_get_str(pj, "hash", "")
                             let wrapped = if !comp_h.is_empty() && !comp.contains(comp_h) {
-                                "[artifact://$comp_h | call bloodycontext_retrieve(hash=\"$comp_h\") for full text]\n$comp"
+                                "[artifact://$comp_h | call kakera_retrieve(hash=\"$comp_h\") for full text]\n$comp"
                             } else { comp }
                             let _ = px.block_memo.put(memo_k, wrapped.clone())
                             wrapped
@@ -605,7 +605,7 @@ pub fn HttpProxy.transform_llm_request(
                     let role = json_get_str(it, "role", json_get_str(it, "type", "user"))
                     let content = json_get_str(it, "content", json_get_str(it, "output", ""))
                     if role == "user" {
-                        let (ua, _) = bloodycontext.control.strip_harness_tags(content)
+                        let (ua, _) = kakera.control.strip_harness_tags(content)
                         if !ua.is_empty() { turn_ask_r = move ua }
                     }
                     let raw_t = state.engine.sched.ingress.estimate_tokens(content)
@@ -625,7 +625,7 @@ pub fn HttpProxy.transform_llm_request(
                     }
                     let out_item = if content.len() > 600 && role != "user" && role != "system" {
                         let h = state.engine.ledger_c.merkle.put(content)
-                        let cr_ctx = bloodycontext.transform.CrushContext {
+                        let cr_ctx = kakera.transform.CrushContext {
                             hash: h.clone(), tool_name: role.clone(), query_terms: Set.new(),
                             active_symbols: Set.new(), forward_ref_keys: Map.new(),
                             bytes_per_token: state.engine.sched.controller.bytes_per_token_ema,
@@ -636,7 +636,7 @@ pub fn HttpProxy.transform_llm_request(
                             enable_severity_aware_log_fp: true,
                             enable_contrast_and_coref: true
                         }
-                        if bloodycontext.transform.route_and_crush(content, cr_ctx) is .Some(cr) {
+                        if kakera.transform.route_and_crush(content, cr_ctx) is .Some(cr) {
                             let c_t = state.engine.sched.ingress.estimate_tokens(cr.body)
                             saved_now += raw_t.saturating_sub(c_t)
                             state.compressed_input_tokens += c_t
@@ -684,7 +684,7 @@ pub fn HttpProxy.transform_llm_request(
                                 let part = p_items[pi].clone()
                                 let ptxt = json_get_str(part, "text", "")
                                 if g_role == "user" && !ptxt.is_empty() {
-                                    let (ua, _) = bloodycontext.control.strip_harness_tags(ptxt)
+                                    let (ua, _) = kakera.control.strip_harness_tags(ptxt)
                                     if !ua.is_empty() { turn_ask_g = move ua }
                                 }
                                 let raw_t = state.engine.sched.ingress.estimate_tokens(ptxt)
@@ -699,7 +699,7 @@ pub fn HttpProxy.transform_llm_request(
                                 }
                                 if ptxt.len() > 600 && g_role != "user" {
                                     let h = state.engine.ledger_c.merkle.put(ptxt)
-                                    let cr_ctx = bloodycontext.transform.CrushContext {
+                                    let cr_ctx = kakera.transform.CrushContext {
                                         hash: h.clone(), tool_name: "gemini_part", query_terms: Set.new(),
                                         active_symbols: Set.new(), forward_ref_keys: Map.new(),
                                         bytes_per_token: state.engine.sched.controller.bytes_per_token_ema,
@@ -710,7 +710,7 @@ pub fn HttpProxy.transform_llm_request(
                                         enable_severity_aware_log_fp: true,
                                         enable_contrast_and_coref: true
                                     }
-                                    if bloodycontext.transform.route_and_crush(ptxt, cr_ctx) is .Some(cr) {
+                                    if kakera.transform.route_and_crush(ptxt, cr_ctx) is .Some(cr) {
                                         let c_t = state.engine.sched.ingress.estimate_tokens(cr.body)
                                         saved_now += raw_t.saturating_sub(c_t)
                                         state.compressed_input_tokens += c_t
@@ -757,9 +757,9 @@ pub fn HttpProxy.transform_llm_request(
         state.estimated_usd_saved += (saved_now.to_f64() / 1_000_000.0) * state.engine.model.pricing.prefill_per_mtok
     }
 
-    // Dynamic CCR Tool Injection (`bloodycontext_retrieve`): inject when enabled and not already declared!
+    // Dynamic CCR Tool Injection (`kakera_retrieve`): inject when enabled and not already declared!
     let anthropic_style = state.engine.model.provider == .Anthropic
-    let already_has_retrieve = raw_body.contains("bloodycontext_retrieve")
+    let already_has_retrieve = raw_body.contains("kakera_retrieve")
     let has_tools_key = parsed.get_view("tools") is .Some(_)
     let should_inject_tool = px.config.inject_retrieve_tool && !already_has_retrieve
         && (has_tools_key || saved_now > 0 || state.tokens_saved > 0)
@@ -847,21 +847,21 @@ pub fn HttpProxy.transform_llm_request(
     }
 }
 
-/// Handles local `/health`, `/bloodycontext/*`, and `/lattice/*` control routes deterministically!
+/// Handles local `/health`, `/kakera/*`, and `/lattice/*` control routes deterministically!
 pub fn HttpProxy.handle_control_route(
     mut px: HttpProxy,
     req: ParsedHttpRequest,
-) -> Option<HttpResponse> needs { bloodycontext.adapters.PatternMatcher } {
+) -> Option<HttpResponse> needs { kakera.adapters.PatternMatcher } {
     let (ns, path) = resolve_namespace_and_path(req.path, req.headers)
     if path == "/health" {
-        return .Some(HttpResponse.json(200, "{\"ok\":true,\"service\":\"bloodycontext\",\"namespaces\":${px.pool.len}}"))
+        return .Some(HttpResponse.json(200, "{\"ok\":true,\"service\":\"kakera\",\"namespaces\":${px.pool.len}}"))
     }
-    let is_ctrl = path.starts_with("/bloodycontext/") || path.starts_with("/lattice/")
+    let is_ctrl = path.starts_with("/kakera/") || path.starts_with("/lattice/")
     if !is_ctrl { return .None }
     if !check_admin_auth(px.config.admin_token, req.headers) {
         return .Some(HttpResponse.json(401, r#"{"error":"unauthorized: missing or invalid admin bearer token"}"#))
     }
-    let sub = if path.starts_with("/bloodycontext/") { path[15..path.len()].clone() } else { path[9..path.len()].clone() }
+    let sub = if path.starts_with("/kakera/") { path[8..path.len()].clone() } else { path[9..path.len()].clone() }
     let state = take_or_create_ns_state(mut px, ns)
     let resp: HttpResponse = if sub == "stats" {
         HttpResponse.json(200, std.json.encode(state.engine.stats()))
@@ -938,7 +938,7 @@ pub fn HttpProxy.handle_control_route(
 priv fn handle_client_socket(
     mut px: HttpProxy,
     client_fd: std.os.Fd,
-) needs { std.sys.Net, bloodycontext.adapters.PatternMatcher } fails { std.sys.IoError } {
+) needs { std.sys.Net, kakera.adapters.PatternMatcher } fails { std.sys.IoError } {
     let raw_buf = std.bytes.Bytes.with_capacity(8_192)
     let header_end: Option<u64> = .None
     let expected_total: u64 = 0
@@ -997,7 +997,7 @@ priv fn handle_client_socket(
     }
 
     if px.config.upstream_is_https {
-        let msg = HttpResponse.json(502, r#"{"error":"HTTPS upstream requires a local TLS sidecar; bloodycontext proxy streams native TCP HTTP/1.1 without shelling out to curl"}"#)
+        let msg = HttpResponse.json(502, r#"{"error":"HTTPS upstream requires a local TLS sidecar; kakera proxy streams native TCP HTTP/1.1 without shelling out to curl"}"#)
         std.sys.Net.send(client_fd, msg.to_wire())?
         return
     }
@@ -1025,7 +1025,7 @@ priv fn handle_client_socket(
     // Stream upstream response chunks directly back to client WHILE parsing live SSE `usage` chunks!
     let chunk_buf = std.bytes.Bytes.with_capacity(8_192)
     let sse_pending = ""
-    let last_usage: Option<bloodycontext.ApiUsageReport> = .None
+    let last_usage: Option<kakera.ApiUsageReport> = .None
     loop {
         chunk_buf.clear()
         let rn = std.sys.Net.recv(up_fd, mut chunk_buf)?
@@ -1053,14 +1053,14 @@ priv fn handle_client_socket(
 /// Starts the native TCP HTTP/1.1 streaming proxy listener (loopback default `127.0.0.1:8787`).
 pub fn HttpProxy.serve_http(
     mut px: HttpProxy,
-) needs { std.sys.Net, std.sys.Stdio, std.sys.Random, bloodycontext.adapters.PatternMatcher } fails { std.sys.IoError } {
+) needs { std.sys.Net, std.sys.Stdio, std.sys.Random, kakera.adapters.PatternMatcher } fails { std.sys.IoError } {
     if px.config.cache_salt_secret.is_empty() {
         px.config.cache_salt_secret = generate_ephemeral_salt_secret()
     }
     let addr = std.sys.SocketAddr.V4 { ip: px.config.bind_ip, port: px.config.bind_port }
     let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
-    std.sys.Stdio.eprintln("bloodycontext proxy listening on port ${px.config.bind_port} -> ${px.config.upstream_host}:${px.config.upstream_port}")
+    std.sys.Stdio.eprintln("kakera proxy listening on port ${px.config.bind_port} -> ${px.config.upstream_host}:${px.config.upstream_port}")
     loop {
         let client_fd = std.sys.Net.accept(listener)?
         defer std.sys.Net.close_quiet(move client_fd)
@@ -1073,7 +1073,7 @@ pub fn HttpProxy.serve_http(
 }
 
 test "proxy: prefix-diff DAG ingestion, SSE usage parsing, GLM-5.4 guard, admin bearer auth & control routes" {
-    provide { bloodycontext.adapters.PatternMatcher.Literal } {
+    provide { kakera.adapters.PatternMatcher.Literal } {
         let cfg = ProxyConfig.default()
         cfg.model_preset = "glm-5.4"
         cfg.admin_token = "secret_admin_42"
@@ -1098,12 +1098,12 @@ test "proxy: prefix-diff DAG ingestion, SSE usage parsing, GLM-5.4 guard, admin 
         assert u_oai is .Some(uo) && uo.input_tokens == 950 && uo.cache_read_tokens == 600
 
         // 4. Control routes reject unauthorized callers and serve live DAG stats when authorized!
-        let raw_unauth = "GET /ns/tenant_a/bloodycontext/stats HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        let raw_unauth = "GET /ns/tenant_a/kakera/stats HTTP/1.1\r\nHost: localhost\r\n\r\n"
         let .Some(p_un) = parse_http_request(raw_unauth) else { assert false; return }
         let r_un = px.handle_control_route(p_un)
         assert r_un is .Some(ru) && ru.status == 401
 
-        let raw_auth = "GET /ns/tenant_a/bloodycontext/stats HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret_admin_42\r\n\r\n"
+        let raw_auth = "GET /ns/tenant_a/kakera/stats HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret_admin_42\r\n\r\n"
         let .Some(p_au) = parse_http_request(raw_auth) else { assert false; return }
         let r_au = px.handle_control_route(p_au)
         assert r_au is .Some(ra) && ra.status == 200 && ra.body.contains("\"total_nodes\":3")
@@ -1113,17 +1113,17 @@ test "proxy: prefix-diff DAG ingestion, SSE usage parsing, GLM-5.4 guard, admin 
         let tr3 = px.transform_llm_request("tenant_a", req_skill)
         assert tr3.messages_ingested == 2 && tr3.skills_detected == 1
 
-        let raw_gr = "GET /ns/tenant_a/bloodycontext/graph HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret_admin_42\r\n\r\n"
+        let raw_gr = "GET /ns/tenant_a/kakera/graph HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret_admin_42\r\n\r\n"
         let .Some(p_gr) = parse_http_request(raw_gr) else { assert false; return }
         let r_gr = px.handle_control_route(p_gr)
         assert r_gr is .Some(rg) && rg.status == 200 && rg.body.contains("SKILL_GUIDES") && rg.body.contains("rust-audit")
 
-        let raw_sk = "GET /ns/tenant_a/bloodycontext/skills HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret_admin_42\r\n\r\n"
+        let raw_sk = "GET /ns/tenant_a/kakera/skills HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret_admin_42\r\n\r\n"
         let .Some(p_sk) = parse_http_request(raw_sk) else { assert false; return }
         let r_sk = px.handle_control_route(p_sk)
         assert r_sk is .Some(rs) && rs.status == 200 && rs.body.contains("\"active_skills\":1")
 
-        // 6. Proxy Cache-Mode prefix freeze + Dynamic CCR `bloodycontext_retrieve` injection + Anti-Loop Bypass Allowlist + Sessions!
+        // 6. Proxy Cache-Mode prefix freeze + Dynamic CCR `kakera_retrieve` injection + Anti-Loop Bypass Allowlist + Sessions!
         let cfg_c = ProxyConfig.default()
         cfg_c.model_preset = "anthropic-200k"
         cfg_c.mode = .Cache
@@ -1133,25 +1133,25 @@ test "proxy: prefix-diff DAG ingestion, SSE usage parsing, GLM-5.4 guard, admin 
         for k in 0..45 { big_log.push("2026-12-31 INFO worker=$k ok status=200 latency=12ms\\n") }
         let req_c1 = "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":\"Inspect logs\"},{\"role\":\"tool\",\"name\":\"run_cmd\",\"content\":\"$big_log\"}]}"
         let tr_c1 = px_c.transform_llm_request("t_cache", req_c1)
-        assert tr_c1.tokens_saved > 0 && tr_c1.retrieve_tool_injected && tr_c1.body_json.contains("bloodycontext_retrieve")
-        // Second turn reuses 2 frozen prefix messages byte-for-byte AND bypasses compression on `bloodycontext_retrieve` response!
-        let req_c2 = "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":\"Inspect logs\"},{\"role\":\"tool\",\"name\":\"run_cmd\",\"content\":\"$big_log\"},{\"role\":\"tool\",\"name\":\"bloodycontext_retrieve\",\"content\":\"$big_log\"}]}"
+        assert tr_c1.tokens_saved > 0 && tr_c1.retrieve_tool_injected && tr_c1.body_json.contains("kakera_retrieve")
+        // Second turn reuses 2 frozen prefix messages byte-for-byte AND bypasses compression on `kakera_retrieve` response!
+        let req_c2 = "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":\"Inspect logs\"},{\"role\":\"tool\",\"name\":\"run_cmd\",\"content\":\"$big_log\"},{\"role\":\"tool\",\"name\":\"kakera_retrieve\",\"content\":\"$big_log\"}]}"
         let tr_c2 = px_c.transform_llm_request("t_cache", req_c2)
         assert tr_c2.prefix_frozen_msgs == 2 && tr_c2.ccr_bypass_hits == 1
 
-        let raw_sess = "GET /ns/t_cache/bloodycontext/sessions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer tok_c\r\n\r\n"
+        let raw_sess = "GET /ns/t_cache/kakera/sessions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer tok_c\r\n\r\n"
         let .Some(p_se) = parse_http_request(raw_sess) else { assert false; return }
         let r_se = px_c.handle_control_route(p_se)
         assert r_se is .Some(rse) && rse.status == 200 && rse.body.contains("\"ccr_bypass_hits\":1")
 
-        // 7. v10 OpenAI Responses API (`input`), Gemini `generateContent` (`contents`), & `/bloodycontext/consolidate`!
+        // 7. v10 OpenAI Responses API (`input`), Gemini `generateContent` (`contents`), & `/kakera/consolidate`!
         let req_resp = "{\"model\":\"gpt-5\",\"input\":[{\"role\":\"user\",\"content\":\"Inspect worker logs\"},{\"type\":\"function_call_output\",\"output\":\"$big_log\"}]}"
         let tr_resp = px_c.transform_llm_request("t_resp", req_resp)
         assert tr_resp.messages_ingested == 2 && tr_resp.tokens_saved > 0
         let req_gem = "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Check worker status\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"$big_log\"}]}]}"
         let tr_gem = px_c.transform_llm_request("t_gem", req_gem)
         assert tr_gem.messages_ingested == 2 && tr_gem.tokens_saved > 0
-        let raw_cons = "POST /ns/t_resp/bloodycontext/consolidate HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer tok_c\r\n\r\n"
+        let raw_cons = "POST /ns/t_resp/kakera/consolidate HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer tok_c\r\n\r\n"
         let .Some(p_co) = parse_http_request(raw_cons) else { assert false; return }
         let r_co = px_c.handle_control_route(p_co)
         assert r_co is .Some(rco) && rco.status == 200 && rco.body.contains("\"consolidation_runs\"")

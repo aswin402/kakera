@@ -1,4 +1,4 @@
-namespace bloodycontext.transform
+namespace kakera.transform
 
 // Zero-regex single-pass polyglot lexical FSM, Serena-style symbol span extractor,
 // and deterministic file-path scanner. Handles nested `/* */`, Rust raw strings (`r"..."`
@@ -56,11 +56,11 @@ pub struct SymbolBody {
 }
 
 priv fn is_ident_start(b: u8) -> bool {
-    bloodycontext.is_ascii_alpha(b) || b == '_' || b == '$'
+    kakera.is_ascii_alpha(b) || b == '_' || b == '$'
 }
 
 priv fn is_ident_cont(b: u8) -> bool {
-    bloodycontext.is_ascii_alnum(b) || b == '_' || b == '$'
+    kakera.is_ascii_alnum(b) || b == '_' || b == '$'
 }
 
 /// Checks if `bytes[pos]` (`'`) begins a Rust lifetime (`'a`, `'static`) or loop label (`'outer:`)
@@ -69,12 +69,12 @@ priv fn is_rust_lifetime_or_label(bytes: [u8], pos: u64) -> bool {
     let n = bytes.len()
     if pos + 1 >= n || bytes[pos] != '\'' { return false }
     let next = bytes[pos + 1]
-    if !bloodycontext.is_ascii_alpha(next) && next != '_' { return false }
+    if !kakera.is_ascii_alpha(next) && next != '_' { return false }
     // A single-char literal has closing quote at pos + 2: `'a'`
     if pos + 2 < n && bytes[pos + 2] == '\'' { return false }
     // Scan identifier after `'`
     let j = pos + 2
-    while j < n && (bloodycontext.is_ascii_alnum(bytes[j]) || bytes[j] == '_') {
+    while j < n && (kakera.is_ascii_alnum(bytes[j]) || bytes[j] == '_') {
         j += 1
     }
     // If closed by `'`, it's a single-quoted string (Python/JS/Ruby), not a Rust lifetime/label.
@@ -220,7 +220,7 @@ pub fn lex_source(src: str, hash_is_comment: bool) -> Vec<LexToken> {
         if b == '\'' {
             if !hash_is_comment && is_rust_lifetime_or_label(bytes, i) {
                 i += 1
-                while i < n && (bloodycontext.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
+                while i < n && (kakera.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
                 continue
             }
             i += 1
@@ -716,7 +716,7 @@ pub fn read_symbol_body(src: str, symbol_name: str) -> Option<SymbolBody> {
 }
 
 priv fn is_path_byte(b: u8) -> bool {
-    bloodycontext.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.' || b == '/'
+    kakera.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.' || b == '/'
 }
 
 priv fn is_canonical_root_file(tok: str) -> bool {
@@ -769,8 +769,8 @@ pub fn extract_file_paths(text: str) -> Vec<str> {
                                 let has_alpha = false
                                 let all_alnum = true
                                 for ei in (dot_pos + 1)..cb.len() {
-                                    if bloodycontext.is_ascii_alpha(cb[ei]) { has_alpha = true }
-                                    if !bloodycontext.is_ascii_alnum(cb[ei]) { all_alnum = false }
+                                    if kakera.is_ascii_alpha(cb[ei]) { has_alpha = true }
+                                    if !kakera.is_ascii_alnum(cb[ei]) { all_alnum = false }
                                 }
                                 if has_alpha && all_alnum { keep = true }
                             }

@@ -1,4 +1,4 @@
-namespace bloodycontext.governance
+namespace kakera.governance
 
 // Wave-16 (`v17`) Pure-Core (`caps: []`) Frontier Modules:
 //   1. Git-History Temporal Coupling (Co-Change Mining) & Bug-Fix Churn Hotspots (`TemporalCouplingGraph`)
@@ -131,7 +131,7 @@ priv fn ingest_parsed_commit(
     }
 }
 
-/// Parses `git log --name-only --pretty=format:__BC_COMMIT__:%H:%at:%s` output deterministically (`caps: []`).
+/// Parses `git log --name-only --pretty=format:__KK_COMMIT__:%H:%at:%s` output deterministically (`caps: []`).
 /// Automatically skips bulk commits exceeding `max_files_per_commit` (default `30`) to reject formatting noise!
 pub fn TemporalCouplingGraph.parse_git_log(
     raw_log: str,
@@ -148,14 +148,14 @@ pub fn TemporalCouplingGraph.parse_git_log(
     for raw_ln in raw_log.split("\n") {
         let ln = raw_ln.trim()
         if ln.is_empty() { continue }
-        if ln.starts_with("__BC_COMMIT__:") {
+        if ln.starts_with("__KK_COMMIT__:") {
             if in_commit {
                 ingest_parsed_commit(mut g, cur_ts, cur_bug, cur_files, cap)
             }
             cur_files = []
             seen_in_commit = Set.new()
             in_commit = true
-            // Format: __BC_COMMIT__:<hash>:<unix_ts>:<subject>
+            // Format: __KK_COMMIT__:<hash>:<unix_ts>:<subject>
             let rest = ln[14..ln.len()].clone()
             let parts = rest.split(":")
             cur_ts = if parts.len() >= 2 { (try std.num.parse_u64(parts[1].trim())).ok() ?? 0 } else { 0 }
@@ -166,7 +166,7 @@ pub fn TemporalCouplingGraph.parse_git_log(
             cur_bug = is_bug_fix_subject(subj)
         } else if in_commit {
             let np = norm_git_path(ln)
-            if !np.is_empty() && !np.starts_with("__BC_COMMIT__") && seen_in_commit.insert(np.clone()) {
+            if !np.is_empty() && !np.starts_with("__KK_COMMIT__") && seen_in_commit.insert(np.clone()) {
                 cur_files.push(move np)
             }
         }
@@ -228,7 +228,7 @@ pub fn TemporalCouplingGraph.partners_for(
     }
 
     out.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.conditional_prob, b.conditional_prob)
+        let c = kakera.cmp_f64_desc(a.conditional_prob, b.conditional_prob)
         if c != .Equal { c }
         else {
             let c2 = b.co_changes.cmp(a.co_changes)
@@ -341,7 +341,7 @@ pub fn TemporalCouplingGraph.match_alerts(
     let ql = std.text.ascii_lower_str(query.trim())
     let asks_temp = ql.contains("co-change") || ql.contains("cochange") || ql.contains("temporal")
         || ql.contains("coupling") || ql.contains("churn") || ql.contains("hotspot") || ql.contains("git history")
-    let q_paths = bloodycontext.transform.extract_file_paths(query)
+    let q_paths = kakera.transform.extract_file_paths(query)
     let norm_paths: Vec<str> = []
     for ap in active_paths { norm_paths.push(std.text.ascii_lower_str(norm_git_path(ap))) }
     for qp in q_paths { norm_paths.push(std.text.ascii_lower_str(norm_git_path(qp))) }
@@ -653,7 +653,7 @@ pub fn ObservationalMemoryLog.query(
 ) -> Vec<ObservationEntry> {
     let lim = std.num.max(limit, 1)
     let ql = std.text.ascii_lower_str(query.trim())
-    let q_toks = bloodycontext.info.tokenize_info_terms(query)
+    let q_toks = kakera.info.tokenize_info_terms(query)
     let p_filt = match priority_filter {
         .Some(pf) if !pf.trim().is_empty() => norm_obs_priority(pf)
         _ => ""
@@ -739,17 +739,17 @@ pub fn ObservationalMemoryLog.scrub_matching(mut om: ObservationalMemoryLog, nee
 test "governance v17: Git temporal co-change coupling, bulk-commit filtering, bug churn & ObservationalMemoryLog Observer/Reflector" {
     // 1. Git temporal coupling & hidden co-change detection
     let git_log = """
-__BC_COMMIT__:aaa1:1700000100:fix(auth): guard Ed25519 clock skew
+__KK_COMMIT__:aaa1:1700000100:fix(auth): guard Ed25519 clock skew
 src/auth/token.rs
 deploy/gateway.yaml
-__BC_COMMIT__:aaa2:1700000200:fix(auth): rotate signing key format
+__KK_COMMIT__:aaa2:1700000200:fix(auth): rotate signing key format
 src/auth/token.rs
 deploy/gateway.yaml
 src/billing/webhook.rs
-__BC_COMMIT__:aaa3:1700000300:feat(auth): tighten token leeway
+__KK_COMMIT__:aaa3:1700000300:feat(auth): tighten token leeway
 src/auth/token.rs
 deploy/gateway.yaml
-__BC_COMMIT__:aaa4:1700000400:chore: bulk reformat 5 files
+__KK_COMMIT__:aaa4:1700000400:chore: bulk reformat 5 files
 src/auth/token.rs
 src/a.rs
 src/b.rs

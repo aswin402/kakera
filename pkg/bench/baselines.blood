@@ -1,4 +1,4 @@
-namespace bloodycontext.bench
+namespace kakera.bench
 
 // All 7 Industry Reference Baselines (`B0`..`B6`) evaluated symmetrically with exact wire KV billing,
 // ground-truth oracle recall, constraint/forbidden-leak checks, Context Rot, and crash detection!
@@ -62,7 +62,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
     items.push(BaselineItem {
         id: 0, is_tool: false, masked: false,
         tokens: est_b_tokens(workload.system_prompt),
-        content_hash: bloodycontext.ledger.hash_str(workload.system_prompt).hex,
+        content_hash: kakera.ledger.hash_str(workload.system_prompt).hex,
         rendered_text: workload.system_prompt.clone(),
         resources: [], constraints: [], last_used_step: 0, is_stale_snapshot: false
     })
@@ -93,20 +93,20 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 items[0] = BaselineItem {
                     id: 0, is_tool: false, masked: false,
                     tokens: est_b_tokens(new_system_prompt),
-                    content_hash: bloodycontext.ledger.hash_str(new_system_prompt).hex,
+                    content_hash: kakera.ledger.hash_str(new_system_prompt).hex,
                     rendered_text: new_system_prompt.clone(),
                     resources: [], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
                 }
             }
             .RegisterContract { scope_path, markdown } => {
-                let lat = bloodycontext.governance.ContractLattice.new()
+                let lat = kakera.governance.ContractLattice.new()
                 let _ = lat.register_file(scope_path, markdown)
                 let rules: Vec<str> = []
                 for r in lat.rules { rules.push(r.text.clone()) }
                 items.push(BaselineItem {
                     id: next_id, is_tool: false, masked: false,
                     tokens: std.num.max(est_b_tokens(markdown), 12),
-                    content_hash: bloodycontext.ledger.hash_str(markdown).hex,
+                    content_hash: kakera.ledger.hash_str(markdown).hex,
                     rendered_text: markdown.clone(),
                     resources: [], constraints: move rules, last_used_step: step_idx, is_stale_snapshot: false
                 })
@@ -114,7 +114,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
             }
             .ExternalFileMutation { key, new_content } => {
                 let rk = key.display()
-                cur_res_hash.insert(rk.clone(), bloodycontext.ledger.hash_str(new_content).hex.clone())
+                cur_res_hash.insert(rk.clone(), kakera.ledger.hash_str(new_content).hex.clone())
                 for i in 0..items.len() {
                     if !items[i].masked && items[i].resources.contains(rk) {
                         items[i].is_stale_snapshot = true
@@ -123,11 +123,11 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
             }
             .UserMessage { text, constraints, .. } => {
                 latest_query_terms = Set.new()
-                for t in bloodycontext.info.tokenize_info_terms(text) { let _ = latest_query_terms.insert(t.clone()) }
+                for t in kakera.info.tokenize_info_terms(text) { let _ = latest_query_terms.insert(t.clone()) }
                 items.push(BaselineItem {
                     id: next_id, is_tool: false, masked: false,
                     tokens: est_b_tokens(text),
-                    content_hash: bloodycontext.ledger.hash_str(text).hex,
+                    content_hash: kakera.ledger.hash_str(text).hex,
                     rendered_text: text.clone(),
                     resources: [], constraints: constraints.clone(), last_used_step: step_idx, is_stale_snapshot: false
                 })
@@ -137,7 +137,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 items.push(BaselineItem {
                     id: next_id, is_tool: false, masked: false,
                     tokens: est_b_tokens(text),
-                    content_hash: bloodycontext.ledger.hash_str(text).hex,
+                    content_hash: kakera.ledger.hash_str(text).hex,
                     rendered_text: text.clone(),
                     resources: [], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
                 })
@@ -148,7 +148,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 items.push(BaselineItem {
                     id: next_id, is_tool: true, masked: false,
                     tokens: est_b_tokens(txt),
-                    content_hash: bloodycontext.ledger.hash_str(txt).hex,
+                    content_hash: kakera.ledger.hash_str(txt).hex,
                     rendered_text: move txt,
                     resources: [], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
                 })
@@ -159,7 +159,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 items.push(BaselineItem {
                     id: next_id, is_tool: true, masked: false,
                     tokens: est_b_tokens(txt),
-                    content_hash: bloodycontext.ledger.hash_str(txt).hex,
+                    content_hash: kakera.ledger.hash_str(txt).hex,
                     rendered_text: move txt,
                     resources: ["skill:$skill_name"], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
                 })
@@ -182,7 +182,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 items.push(BaselineItem {
                     id: next_id, is_tool: true, masked: false,
                     tokens: est_b_tokens(txt),
-                    content_hash: bloodycontext.ledger.hash_str(txt).hex,
+                    content_hash: kakera.ledger.hash_str(txt).hex,
                     rendered_text: move txt,
                     resources: ["spec:$spec_id"], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
                 })
@@ -193,7 +193,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 items.push(BaselineItem {
                     id: next_id, is_tool: false, masked: false,
                     tokens: est_b_tokens(txt),
-                    content_hash: bloodycontext.ledger.hash_str(txt).hex,
+                    content_hash: kakera.ledger.hash_str(txt).hex,
                     rendered_text: move txt,
                     resources: [], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
                 })
@@ -204,7 +204,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 items.push(BaselineItem {
                     id: next_id, is_tool: false, masked: false,
                     tokens: est_b_tokens(txt),
-                    content_hash: bloodycontext.ledger.hash_str(txt).hex,
+                    content_hash: kakera.ledger.hash_str(txt).hex,
                     rendered_text: move txt,
                     resources: [], constraints: [], last_used_step: step_idx, is_stale_snapshot: false
                 })
@@ -256,15 +256,15 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                     }
                 }
                 let eff_out = if kind == .HeadroomCrusherOnly {
-                    let h = bloodycontext.ledger.hash_str(raw_output)
+                    let h = kakera.ledger.hash_str(raw_output)
                     let is_dir = (tool_name == "read_file" || tool_name == "edit_file" || tool_name == "write_file") && !res_list.is_empty()
-                    let ctx = bloodycontext.transform.CrushContext {
+                    let ctx = kakera.transform.CrushContext {
                         hash: h, tool_name: tool_name.clone(), query_terms: latest_query_terms.clone(),
                         active_symbols: Set.new(), forward_ref_keys: Map.new(), bytes_per_token: 3.6,
                         target_tokens: std.num.clamp(model.effective_window / 8, 256, 2_048),
                         fidelity_multiplier: 1.0, is_direct_resource_read: is_dir, density_rho: .None
                     }
-                    match bloodycontext.transform.route_and_crush(raw_output, ctx) {
+                    match kakera.transform.route_and_crush(raw_output, ctx) {
                         .Some(c) => c.body
                         .None => raw_output.clone()
                     }
@@ -275,7 +275,7 @@ pub fn run_baseline(kind: BaselineKind, workload: BenchmarkWorkload) -> (Strateg
                 items.push(BaselineItem {
                     id: next_id, is_tool: true, masked: false,
                     tokens: est_b_tokens(full_txt),
-                    content_hash: bloodycontext.ledger.hash_str(full_txt).hex,
+                    content_hash: kakera.ledger.hash_str(full_txt).hex,
                     rendered_text: move full_txt,
                     resources: move res_list, constraints: [], last_used_step: step_idx, is_stale_snapshot: false
                 })

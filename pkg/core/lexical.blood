@@ -1,4 +1,4 @@
-namespace bloodycontext.info
+namespace kakera.info
 
 // Information-Theoretic Lexical Retrieval, Associative Bridges & Phase-Boundary Detection:
 //   - L1 `u32` CSR `CorpusBm25` (exact BM25 + Glossary max-envelope fusion + clean doc removal)
@@ -17,9 +17,9 @@ pub fn tokenize_info_terms(text: str) -> Vec<str> {
     let n = bytes.len()
     let i: u64 = 0
     while i < n && out.len() < 2_048 {
-        while i < n && !(bloodycontext.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
+        while i < n && !(kakera.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
         let start = i
-        while i < n && (bloodycontext.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
+        while i < n && (kakera.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
         let len = i - start
         if len >= 2 && len <= 64 {
             let tok = std.text.ascii_lower_str(text[start..i].clone())
@@ -142,7 +142,7 @@ priv fn add_rrf_channel(mut fused: std.OrderedMap<u64, f64>, ch: std.OrderedMap<
     }
     if ranked.is_empty() { return }
     ranked.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { a.0.cmp(b.0) }
     }
     let lim = std.num.min(ranked.len(), 24)
@@ -321,7 +321,7 @@ pub fn CorpusBm25.score_doc_weighted(idx: CorpusBm25, doc_id: u64, weighted_term
 pub fn CorpusBm25.score_all(
     idx: CorpusBm25,
     query_text: str,
-    glossary: bloodycontext.compiler.GlossaryGraph,
+    glossary: kakera.compiler.GlossaryGraph,
 ) -> std.OrderedMap<u64, f64> {
     let raw_terms = tokenize_info_terms(query_text)
     if raw_terms.is_empty() { return std.OrderedMap.new() }
@@ -359,7 +359,7 @@ pub fn CorpusBm25.score_all(
 pub fn CorpusBm25.score_all_with_concepts(
     idx: CorpusBm25,
     query_text: str,
-    glossary: bloodycontext.compiler.GlossaryGraph,
+    glossary: kakera.compiler.GlossaryGraph,
 ) -> std.OrderedMap<u64, f64> {
     let raw_terms = tokenize_info_terms(query_text)
     if raw_terms.is_empty() { return std.OrderedMap.new() }
@@ -660,7 +660,7 @@ pub fn PpmiAssociationIndex.expand_bridges(
         if cands.get_cloned(k) is .Some(w) { ranked.push((k.clone(), w)) }
     }
     ranked.sort_by { a, b =>
-        let c = bloodycontext.cmp_f64_desc(a.1, b.1)
+        let c = kakera.cmp_f64_desc(a.1, b.1)
         if c != .Equal { c } else { a.0.cmp(b.0) }
     }
     let out: Vec<(str, f64)> = []
@@ -924,7 +924,7 @@ test "lexical: CorpusBm25, Char3 Dice, PPMI bridges, Lanczos BOCPD & Conformal E
     let bm = CorpusBm25.new()
     bm.index_doc(1, "verify jwt bearer signature expiry auth token")
     bm.index_doc(2, "postgres vacuum analyze index query planner")
-    let gl = bloodycontext.compiler.GlossaryGraph.new()
+    let gl = kakera.compiler.GlossaryGraph.new()
     gl.add_synonym("json_web_token", "jwt")
     let scores = bm.score_all("json_web_token signature", gl)
     assert (scores.get_cloned(1) ?? 0.0) > (scores.get_cloned(2) ?? 0.0)

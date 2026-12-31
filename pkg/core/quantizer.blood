@@ -1,4 +1,4 @@
-namespace bloodycontext.info
+namespace kakera.info
 
 // Compact Zero-LLM Vector Quantization & Bit-Parallel Signatures:
 //   - `FeatureInterner` with compaction/erasure scrub (fixes Bug #8 interner residue!)
@@ -124,11 +124,11 @@ pub fn ZeroFnBitSignature.from_text_fast(text: str) -> ZeroFnBitSignature {
     let n = std.num.min(bytes.len(), 2_048)
     let i: u64 = 0
     while i < n {
-        while i < n && !bloodycontext.is_ascii_alnum(bytes[i]) && bytes[i] != '_' { i += 1 }
+        while i < n && !kakera.is_ascii_alnum(bytes[i]) && bytes[i] != '_' { i += 1 }
         if i >= n { break }
         let start = i
         let h: u64 = 0xcbf29ce484222325
-        while i < n && (bloodycontext.is_ascii_alnum(bytes[i]) || bytes[i] == '_') {
+        while i < n && (kakera.is_ascii_alnum(bytes[i]) || bytes[i] == '_') {
             let rb = bytes[i]
             let b = if rb >= 'A' && rb <= 'Z' { rb + 32 } else { rb }
             h = (h ^ b.to_u64()) * 0x100000001b3

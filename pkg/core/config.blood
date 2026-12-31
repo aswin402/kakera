@@ -1,4 +1,4 @@
-namespace bloodycontext
+namespace kakera
 
 /// Orthogonal feature flags grouped cleanly by architectural layer.
 /// Replaces Rust LATTICE's 46 flat tangled booleans while still supporting
@@ -134,8 +134,8 @@ pub struct FeatureFlags {
     pub adapters: AdapterFlags = AdapterFlags {}
 }
 
-pub fn FeatureFlags.bloody_v17() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v16()
+pub fn FeatureFlags.kakera_v17() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v16()
     FeatureFlags {
         graph: GraphFlags {
             observational_and_temporal: true
@@ -145,8 +145,8 @@ pub fn FeatureFlags.bloody_v17() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v16() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v15()
+pub fn FeatureFlags.kakera_v16() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v15()
     FeatureFlags {
         graph: GraphFlags {
             change_contract_and_flows: true
@@ -156,8 +156,8 @@ pub fn FeatureFlags.bloody_v16() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v15() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v14()
+pub fn FeatureFlags.kakera_v15() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v14()
     FeatureFlags {
         graph: GraphFlags {
             concept_graph_and_arch_metrics: true
@@ -167,8 +167,8 @@ pub fn FeatureFlags.bloody_v15() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v14() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v13()
+pub fn FeatureFlags.kakera_v14() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v13()
     FeatureFlags {
         graph: GraphFlags {
             hypergraph_nary_and_stack_scope: true
@@ -178,8 +178,8 @@ pub fn FeatureFlags.bloody_v14() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v13() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v12()
+pub fn FeatureFlags.kakera_v13() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v12()
     FeatureFlags {
         graph: GraphFlags {
             codegraph_explore_and_diff: true
@@ -189,8 +189,8 @@ pub fn FeatureFlags.bloody_v13() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v12() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v11()
+pub fn FeatureFlags.kakera_v12() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v11()
     FeatureFlags {
         graph: GraphFlags {
             basinkv_dual_sphere: true
@@ -201,8 +201,8 @@ pub fn FeatureFlags.bloody_v12() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v11() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v10()
+pub fn FeatureFlags.kakera_v11() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v10()
     FeatureFlags {
         graph: GraphFlags {
             indexed_project_graph: true
@@ -212,8 +212,8 @@ pub fn FeatureFlags.bloody_v11() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v10() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v9()
+pub fn FeatureFlags.kakera_v10() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v9()
     FeatureFlags {
         governance: GovernanceFlags {
             episodic_memory_bank: true
@@ -231,8 +231,8 @@ pub fn FeatureFlags.bloody_v10() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v9() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v8()
+pub fn FeatureFlags.kakera_v9() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v8()
     FeatureFlags {
         graph: GraphFlags {
             magma_multiview_routing: true
@@ -246,8 +246,8 @@ pub fn FeatureFlags.bloody_v9() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v8() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v7()
+pub fn FeatureFlags.kakera_v8() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v7()
     FeatureFlags {
         storage: StorageFlags {
             query_safety_abstain: true
@@ -263,8 +263,8 @@ pub fn FeatureFlags.bloody_v8() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v7() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v6()
+pub fn FeatureFlags.kakera_v7() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v6()
     FeatureFlags {
         storage: StorageFlags {
             ansi_terminal_scrub: true
@@ -279,8 +279,8 @@ pub fn FeatureFlags.bloody_v7() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v6() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v5()
+pub fn FeatureFlags.kakera_v6() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v5()
     FeatureFlags {
         governance: GovernanceFlags {
             dox_monotonic_drift: true
@@ -291,8 +291,8 @@ pub fn FeatureFlags.bloody_v6() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v5() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v4()
+pub fn FeatureFlags.kakera_v5() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v4()
     FeatureFlags {
         graph: GraphFlags {
             unified_typed_context_graph: true
@@ -306,8 +306,8 @@ pub fn FeatureFlags.bloody_v5() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v4() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v3()
+pub fn FeatureFlags.kakera_v4() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v3()
     FeatureFlags {
         graph: GraphFlags {
             lastkv_cross_depth_feedback: true
@@ -326,8 +326,8 @@ pub fn FeatureFlags.bloody_v4() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v3() -> FeatureFlags {
-    let f = FeatureFlags.bloody_v2()
+pub fn FeatureFlags.kakera_v3() -> FeatureFlags {
+    let f = FeatureFlags.kakera_v2()
     FeatureFlags {
         compiler: CompilerFlags {
             contexture_write_read_alias: true
@@ -350,7 +350,7 @@ pub fn FeatureFlags.bloody_v3() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v2() -> FeatureFlags {
+pub fn FeatureFlags.kakera_v2() -> FeatureFlags {
     let f = FeatureFlags {}
     FeatureFlags {
         cache: CacheFlags {
@@ -363,7 +363,7 @@ pub fn FeatureFlags.bloody_v2() -> FeatureFlags {
     }
 }
 
-pub fn FeatureFlags.bloody_v1() -> FeatureFlags {
+pub fn FeatureFlags.kakera_v1() -> FeatureFlags {
     FeatureFlags {}
 }
 
@@ -489,75 +489,75 @@ pub struct EngineConfig {
 }
 
 pub fn EngineConfig.default() -> EngineConfig {
-    EngineConfig.bloody_v17()
+    EngineConfig.kakera_v17()
 }
 
-pub fn EngineConfig.bloody_v1() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v1() }
+pub fn EngineConfig.kakera_v1() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v1() }
 }
 
-pub fn EngineConfig.bloody_v2() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v2() }
+pub fn EngineConfig.kakera_v2() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v2() }
 }
 
-pub fn EngineConfig.bloody_v3() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v3() }
+pub fn EngineConfig.kakera_v3() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v3() }
 }
 
-pub fn EngineConfig.bloody_v4() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v4() }
+pub fn EngineConfig.kakera_v4() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v4() }
 }
 
-pub fn EngineConfig.bloody_v5() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v5() }
+pub fn EngineConfig.kakera_v5() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v5() }
 }
 
-pub fn EngineConfig.bloody_v6() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v6() }
+pub fn EngineConfig.kakera_v6() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v6() }
 }
 
-pub fn EngineConfig.bloody_v7() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v7() }
+pub fn EngineConfig.kakera_v7() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v7() }
 }
 
-pub fn EngineConfig.bloody_v8() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v8() }
+pub fn EngineConfig.kakera_v8() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v8() }
 }
 
-pub fn EngineConfig.bloody_v9() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v9() }
+pub fn EngineConfig.kakera_v9() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v9() }
 }
 
-pub fn EngineConfig.bloody_v10() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v10() }
+pub fn EngineConfig.kakera_v10() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v10() }
 }
 
-pub fn EngineConfig.bloody_v11() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v11() }
+pub fn EngineConfig.kakera_v11() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v11() }
 }
 
-pub fn EngineConfig.bloody_v12() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v12() }
+pub fn EngineConfig.kakera_v12() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v12() }
 }
 
-pub fn EngineConfig.bloody_v13() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v13() }
+pub fn EngineConfig.kakera_v13() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v13() }
 }
 
-pub fn EngineConfig.bloody_v14() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v14() }
+pub fn EngineConfig.kakera_v14() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v14() }
 }
 
-pub fn EngineConfig.bloody_v15() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v15() }
+pub fn EngineConfig.kakera_v15() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v15() }
 }
 
-pub fn EngineConfig.bloody_v16() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v16() }
+pub fn EngineConfig.kakera_v16() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v16() }
 }
 
-pub fn EngineConfig.bloody_v17() -> EngineConfig {
-    EngineConfig { flags: FeatureFlags.bloody_v17() }
+pub fn EngineConfig.kakera_v17() -> EngineConfig {
+    EngineConfig { flags: FeatureFlags.kakera_v17() }
 }
 
 pub fn EngineConfig.with_flags(flags: FeatureFlags) -> EngineConfig {

@@ -1,4 +1,4 @@
-namespace bloodycontext.store
+namespace kakera.store
 
 // Confined, Symlink-Safe `O(diff)` & `O(match)` Precision Workspace Tools (`ckanthony/Chisel` inspiration):
 //   - `WorkspaceJail`: root confinement checking EVERY path component with `lstat` (rejects `..` and symlinks!),
@@ -63,23 +63,23 @@ priv fn validate_and_resolve_confined(
     jail: WorkspaceJail,
     rel_path: str,
     allow_missing_leaf: bool,
-) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     let clean = rel_path.trim().replace("\\", "/")
     while clean.starts_with("./") { clean = clean[2..clean.len()].clone() }
     if clean.is_empty() || clean.starts_with("/") || clean.contains("\0") {
-        fail bloodycontext.security_err("invalid or absolute workspace path rejected: $rel_path")
+        fail kakera.security_err("invalid or absolute workspace path rejected: $rel_path")
     }
     let segs = clean.split("/")
     let norm_segs: Vec<str> = []
     for s in segs {
         if s.is_empty() || s == "." { continue }
         if s == ".." {
-            fail bloodycontext.security_err("parent traversal rejected in workspace jail: $rel_path")
+            fail kakera.security_err("parent traversal rejected in workspace jail: $rel_path")
         }
         norm_segs.push(s.clone())
     }
     if norm_segs.is_empty() {
-        fail bloodycontext.security_err("empty workspace path rejected")
+        fail kakera.security_err("empty workspace path rejected")
     }
     let norm_rel = std.text.join(norm_segs, "/")
     // Walk EVERY component under `root_dir` via `lstat` to block intermediate or leaf symlink escapes!
@@ -90,13 +90,13 @@ priv fn validate_and_resolve_confined(
         if std.sys.Fs.exists(cur)? {
             let st = std.sys.Fs.lstat(cur)?
             if st.kind == .Symlink {
-                fail bloodycontext.security_err("symlink escape rejected in workspace jail: $norm_rel")
+                fail kakera.security_err("symlink escape rejected in workspace jail: $norm_rel")
             }
             if !is_leaf && st.kind != .Dir {
-                fail bloodycontext.security_err("non-directory component in path: $norm_rel")
+                fail kakera.security_err("non-directory component in path: $norm_rel")
             }
         } else if !(is_leaf && allow_missing_leaf) {
-            fail bloodycontext.invalid_dag_err("workspace file not found: $norm_rel")
+            fail kakera.invalid_dag_err("workspace file not found: $norm_rel")
         }
     }
     (move norm_rel, move cur)
@@ -109,7 +109,7 @@ pub fn WorkspaceJail.read_slice(
     start_line: Option<u64>,
     end_line: Option<u64>,
     symbol_name: Option<str>,
-) -> SliceReadResult needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+) -> SliceReadResult needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     let (norm_rel, full_path) = validate_and_resolve_confined(jail, rel_path, false)?
     let raw_b = std.sys.Fs.read_regular_bounded_nofollow(full_path, jail.max_file_bytes)?
     let text = raw_b.to_str() catch { std.Malformed { .. } => std.text.from_utf8_lossy(raw_b.view_of()) }
@@ -123,7 +123,7 @@ pub fn WorkspaceJail.read_slice(
     if symbol_name is .Some(sym) {
         let sym_t = sym.trim()
         if !sym_t.is_empty() {
-            let spans = bloodycontext.transform.extract_symbol_spans(text)
+            let spans = kakera.transform.extract_symbol_spans(text)
             for sp in spans {
                 if sp.name == sym_t || sp.name.ends_with(".$sym_t") || sp.name.ends_with("::$sym_t") {
                     s_ln = std.num.max(sp.start_line, 1)
@@ -147,7 +147,7 @@ pub fn WorkspaceJail.read_slice(
             out_txt.push("L${idx + 1}: ${lines[idx]}\n")
         }
     }
-    let h = bloodycontext.ledger.hash_str(text)
+    let h = kakera.ledger.hash_str(text)
     SliceReadResult {
         rel_path: move norm_rel
         total_lines: total
@@ -280,9 +280,9 @@ pub fn WorkspaceJail.patch_apply(
     rel_path: str,
     unified_diff: str,
     dry_run: bool,
-) -> PatchApplyResult needs { std.sys.Fs } fails { std.sys.IoError, bloodycontext.ContextError } {
+) -> PatchApplyResult needs { std.sys.Fs } fails { std.sys.IoError, kakera.ContextError } {
     if jail.read_only && !dry_run {
-        fail bloodycontext.security_err("patch_apply rejected: workspace jail is read-only")
+        fail kakera.security_err("patch_apply rejected: workspace jail is read-only")
     }
     let (norm_rel, full_path) = validate_and_resolve_confined(jail, rel_path, false)?
     let raw_b = std.sys.Fs.read_regular_bounded_nofollow(full_path, jail.max_file_bytes)?
@@ -292,7 +292,7 @@ pub fn WorkspaceJail.patch_apply(
 
     let hunks = parse_unified_diff(unified_diff)
     if hunks.is_empty() {
-        fail bloodycontext.invalid_dag_err("no valid @@ unified diff hunks found")
+        fail kakera.invalid_dag_err("no valid @@ unified diff hunks found")
     }
 
     let out_lines: Vec<str> = []
@@ -303,7 +303,7 @@ pub fn WorkspaceJail.patch_apply(
     for h in hunks {
         let target_idx = if h.old_start > 0 { h.old_start - 1 } else { 0 }
         if target_idx < cursor || target_idx > orig_lines.len() {
-            fail bloodycontext.invalid_dag_err("patch hunk out of bounds at line ${h.old_start}")
+            fail kakera.invalid_dag_err("patch hunk out of bounds at line ${h.old_start}")
         }
         while cursor < target_idx {
             out_lines.push(orig_lines[cursor].clone())
@@ -312,13 +312,13 @@ pub fn WorkspaceJail.patch_apply(
         for (op, txt) in h.ops {
             if op == ' ' {
                 if cursor >= orig_lines.len() || orig_lines[cursor] != txt {
-                    fail bloodycontext.invalid_dag_err("patch context mismatch near line ${cursor + 1}")
+                    fail kakera.invalid_dag_err("patch context mismatch near line ${cursor + 1}")
                 }
                 out_lines.push(orig_lines[cursor].clone())
                 cursor += 1
             } else if op == '-' {
                 if cursor >= orig_lines.len() || orig_lines[cursor] != txt {
-                    fail bloodycontext.invalid_dag_err("patch deletion mismatch near line ${cursor + 1}")
+                    fail kakera.invalid_dag_err("patch deletion mismatch near line ${cursor + 1}")
                 }
                 cursor += 1
                 dels += 1
@@ -335,7 +335,7 @@ pub fn WorkspaceJail.patch_apply(
 
     let new_text = std.text.join(out_lines, "\n")
     if had_trailing_nl && !new_text.ends_with("\n") { new_text.push("\n") }
-    let h_new = bloodycontext.ledger.hash_str(new_text)
+    let h_new = kakera.ledger.hash_str(new_text)
     if !dry_run {
         std.sys.Fs.write_atomic(full_path, new_text)?
     }

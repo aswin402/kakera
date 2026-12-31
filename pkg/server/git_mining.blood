@@ -1,7 +1,7 @@
-namespace bloodycontext.server
+namespace kakera.server
 
 // Zero-FFI Native Git-History Temporal Coupling Collector (`v17`, `caps: [.Process]`):
-// Runs `git -C <root_dir> log --name-only --pretty=format:__BC_COMMIT__:%H:%at:%s -n <max_commits>`
+// Runs `git -C <root_dir> log --name-only --pretty=format:__KK_COMMIT__:%H:%at:%s -n <max_commits>`
 // once at startup or on-demand CLI invocation; degrades gracefully to empty string outside Git repos.
 
 /// Collects raw commit-to-files history from `root_dir` via native `git` subprocess (safe, read-only).
@@ -14,7 +14,7 @@ pub fn collect_git_log_text(root_dir: str, max_commits: u64) -> str needs { std.
     cmd.args.push("log")
     cmd.args.push("--name-only")
     cmd.args.push("--no-merges")
-    cmd.args.push("--pretty=format:__BC_COMMIT__:%H:%at:%s")
+    cmd.args.push("--pretty=format:__KK_COMMIT__:%H:%at:%s")
     cmd.args.push("-n")
     cmd.args.push("$lim")
     let opts = std.sys.SpawnOptions {

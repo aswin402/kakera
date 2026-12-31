@@ -1,7 +1,7 @@
-# Frontier Wave-3 Research & Ablation Proof: `Zefan-Cai/LastKV` -> `BloodyContext v4` (`v0.0.3`)
+# Frontier Wave-3 Research & Ablation Proof: `Zefan-Cai/LastKV` -> `Kakera v4` (`v0.0.3`)
 
 **Date:** 2026-12-31  
-**Target Release:** `v0.0.3` (`BloodyContext v4`, now `EngineConfig.default()`)  
+**Target Release:** `v0.0.3` (`Kakera v4`, now `EngineConfig.default()`)  
 **Primary Source:** [`Zefan-Cai/LastKV`](https://github.com/Zefan-Cai/LastKV) — *"Last Layer KV Cache is All You Need"* (UW–Madison & Adobe Research; `LastKV-Qwen4-Preview`, `lastkv-patch-vllm`)
 
 ---
@@ -19,11 +19,11 @@
 
 ---
 
-## 2. Zero-LLM Context-Compiler Translation (`BloodyContext v4`)
+## 2. Zero-LLM Context-Compiler Translation (`Kakera v4`)
 
-Every `LastKV` mechanism maps cleanly to deterministic, zero-LLM, zero-FFI compiler primitives inside `pkg/core` (`caps: []`), gated behind orthogonal `FeatureFlags.bloody_v4()` flags so `v1`/`v2`/`v3` remain 100% reproducible:
+Every `LastKV` mechanism maps cleanly to deterministic, zero-LLM, zero-FFI compiler primitives inside `pkg/core` (`caps: []`), gated behind orthogonal `FeatureFlags.kakera_v4()` flags so `v1`/`v2`/`v3` remain 100% reproducible:
 
-| # | `LastKV` Mechanism | `BloodyContext v4` Primitive | Flag & File |
+| # | `LastKV` Mechanism | `Kakera v4` Primitive | Flag & File |
 | :---: | :--- | :--- | :--- |
 | **1** | Completed-Chunk Last-Layer Distillation | **Completed-Chunk "Last-State" Distillation** + Denning-adaptive uncached local working set (`1,650` tok base + active SSA `version >= 2` / CacheScout cyclic floor) folding completed epochs (`epoch + 2 <= current_epoch`) to lossless `.Folded` Merkle stubs with transparent `unfold_tool_node` demand-paging | `cache.lastkv_chunk_distill` (`pkg/core/engine.blood`) |
 | **2** | 2-Chunk Boundary Blending | **Smooth $C^1$ Cosine Boundary Decay** replacing the hard 6-node recency cliff (`0.35` -> `0.0` at `pos = 6`) with full weight on `[0..3)` and smooth cosine decay `0.35 * 0.5 * (1 + cos(pi*(d-3)/3))` across `[3..6)` | `opt.lastkv_boundary_blend` (`pkg/core/engine.blood`) |
@@ -37,7 +37,7 @@ Every `LastKV` mechanism maps cleanly to deterministic, zero-LLM, zero-FFI compi
 
 We added two authentic LastKV evaluation workloads (`W35_LastKvShared128K` on `ModelSpec.lastkv_128k()` and `W36_CompletedChunkFold` multi-epoch completed-subtask folding) to form a **36-workload / 731-turn** arena, then iterated strictly against single-layer controlled ablations:
 
-| Round | Hypothesis / Change | Arena Result (`BloodyContext v4` vs `v3`) | Honest Finding & Next Action |
+| Round | Hypothesis / Change | Arena Result (`Kakera v4` vs `v3`) | Honest Finding & Next Action |
 | :---: | :--- | :--- | :--- |
 | **R1** | Initial 5 LastKV upgrades (`140`-tok scratchpad threshold, `chunk_frag_pen` on all `C >= 64`) | Cost `$1.1424 -> $1.1311` (`W36` `-12.5%`); `Recall 100.0%`, `Fault 0.0%` | Ablation revealed `chunk_frag_pen` slightly hurt non-LastKV workloads (`+$0.0008`), and `140`-tok floor missed crushed logs (`80–139` tok) |
 | **R2** | Lowered floor to `70` tok, enabled `.Folded` cold-chunk distillation on Uncached regimes (`2,000`-tok cap), widened demand-paging to `.Folded` stubs | Cost plunged `$1.1444 -> $1.0929` (`-$0.0515`), `W36` `-19.6%`, `W33` `-23.0%` | **Caught 1-turn recall drop (`99.9%`) on `W33`**: when `clock_sync.rs` stayed `Full`, `unfold_cands` only scanned stubs so Episode 1 peer `token_ring.rs` wasn't unfolded! Also `ep_age == 0` inflated single-epoch bursts in `BoundaryBlend` |
@@ -49,9 +49,9 @@ We added two authentic LastKV evaluation workloads (`W35_LastKvShared128K` on `M
 
 ## 4. Final Verified 36-Workload Arena & Controlled Ablation Proof
 
-Measured natively on `--release` via `./target/bloodycontext bench && ./target/bloodycontext ablate` (`731` turns, 36 workloads, 15 providers / 20 model presets):
+Measured natively on `--release` via `./target/kakera bench && ./target/kakera ablate` (`731` turns, 36 workloads, 15 providers / 20 model presets):
 
-### Per-Workload `BloodyContext(v4)` vs `BloodyContext(v3)` Deltas (Zero Regressions)
+### Per-Workload `Kakera(v4)` vs `Kakera(v3)` Deltas (Zero Regressions)
 
 | Workload | `v3` Goldi / Cost / KV / Tok | `v4` Goldi / Cost / KV / Tok | Improvement |
 | :--- | :--- | :--- | :--- |
@@ -65,7 +65,7 @@ Measured natively on `--release` via `./target/bloodycontext bench && ./target/b
 
 | Configuration | Goldi | Goldi$ | Recall% | Fault% | Rot | Cost ($) | KVHit% | MeanTok |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`Full(BloodyContext-v4)`** | **`95.5`** | **`94.8`** | **`100.0%`** | **`0.0%`** | **`0.01`** | **`$1.0668`** | **`55.6%`** | **`2,196`** |
+| **`Full(Kakera-v4)`** | **`95.5`** | **`94.8`** | **`100.0%`** | **`0.0%`** | **`0.01`** | **`$1.0668`** | **`55.6%`** | **`2,196`** |
 | `-LastKV_ChunkDistill` | `95.5` | `94.7` | `100.0%` | `0.0%` | `0.01` | `$1.1466` (`+$0.0798`) | `55.6%` | `2,246` |
 | `-LastKV_SharedRent` | `95.5` | `94.8` | `100.0%` | `0.0%` | `0.01` | `$1.0667` | `55.5%` (`-3.0%` on `W35`) | `2,164` |
 | `-LastKV_BoundaryBlend` | `95.5` | `94.8` | `100.0%` | `0.0%` | `0.01` | `$1.0677` (`+$0.0009`) | `55.6%` | `2,197` |
@@ -79,4 +79,4 @@ Measured natively on `--release` via `./target/bloodycontext bench && ./target/b
 | `-SSA_Kill` | `92.0` | `91.4` | `100.0%` | `1.9%` | `0.35` | `$1.4724` | `56.1%` | `2,514` |
 | `-LazySweep` | `94.6` | `93.8` | `100.0%` | `0.0%` | `0.00` | `$1.2169` | `46.8%` | `1,785` |
 
-- **Paired Exact Two-Sided McNemar (731 turns):** `BloodyContext(v4)` vs `B3:ObsMask(M=10)` -> **`wins=57, losses=0, p=0.000000`** (`significant at p < 0.05`); vs `B6:HeadroomCrush` -> **`wins=4, losses=0`**.
+- **Paired Exact Two-Sided McNemar (731 turns):** `Kakera(v4)` vs `B3:ObsMask(M=10)` -> **`wins=57, losses=0, p=0.000000`** (`significant at p < 0.05`); vs `B6:HeadroomCrush` -> **`wins=4, losses=0`**.

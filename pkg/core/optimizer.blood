@@ -1,4 +1,4 @@
-namespace bloodycontext.optimizer
+namespace kakera.optimizer
 
 // Layer 4: Submodular Context Optimizer —
 //   - Typed `OptimizeRequest` -> `OptimizeResult` (zero telescoping arg lists!)
@@ -31,7 +31,7 @@ pub struct OptimizeRequest {
     pub hard_budget_tokens: u64
     pub lambda_dual: f64
     pub dtaci_alpha: f64
-    pub pricing: bloodycontext.ProviderPricing
+    pub pricing: kakera.ProviderPricing
     pub use_quartic_barrier: bool
     pub use_celf_novelty: bool
     pub use_twilight_nucleus: bool
@@ -211,17 +211,17 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
         if !c.is_dead { total_non_dead_toks += c.tokens }
     }
     let use_submod_novelty = req.use_celf_novelty && total_non_dead_toks > (sweet * 7) / 10
-    let cand_sigs: Vec<bloodycontext.info.ZeroFnBitSignature> = Vec.with_capacity(n)
+    let cand_sigs: Vec<kakera.info.ZeroFnBitSignature> = Vec.with_capacity(n)
     if use_submod_novelty {
         for c in req.candidates {
             if !c.is_dead && !c.raw_text.is_empty() {
-                cand_sigs.push(bloodycontext.info.ZeroFnBitSignature.from_text_fast(c.raw_text))
+                cand_sigs.push(kakera.info.ZeroFnBitSignature.from_text_fast(c.raw_text))
             } else {
-                cand_sigs.push(bloodycontext.info.ZeroFnBitSignature.empty())
+                cand_sigs.push(kakera.info.ZeroFnBitSignature.empty())
             }
         }
     }
-    let selected_sig = bloodycontext.info.ZeroFnBitSignature.empty()
+    let selected_sig = kakera.info.ZeroFnBitSignature.empty()
 
     // Phase 1: Always admit pinned invariants first (respecting hard budget).
     for i in 0..n {
@@ -231,7 +231,7 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
                 let _ = selected_set.insert(c.node_id)
                 live_tokens += c.tokens
                 if use_submod_novelty {
-                    selected_sig = bloodycontext.info.ZeroFnBitSignature.union(selected_sig, cand_sigs[i])
+                    selected_sig = kakera.info.ZeroFnBitSignature.union(selected_sig, cand_sigs[i])
                 }
                 attributions[i] = NodeAttribution {
                     node_id: c.node_id
@@ -299,7 +299,7 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
 
         // Lazy CELF re-evaluation of Sub-CP 256-bit monotone submodular marginal novelty (4 CPU instructions!).
         let nov_ratio = if use_submod_novelty && !c.raw_text.is_empty() {
-            bloodycontext.info.ZeroFnBitSignature.marginal_novelty(selected_sig, cand_sigs[ci])
+            kakera.info.ZeroFnBitSignature.marginal_novelty(selected_sig, cand_sigs[ci])
         } else {
             1.0
         }
@@ -352,7 +352,7 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
             ssd_tokens += c.tokens
         }
         if use_submod_novelty {
-            selected_sig = bloodycontext.info.ZeroFnBitSignature.union(selected_sig, cand_sigs[ci])
+            selected_sig = kakera.info.ZeroFnBitSignature.union(selected_sig, cand_sigs[ci])
         }
         attributions[ci] = NodeAttribution {
             node_id: c.node_id
@@ -384,7 +384,7 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
             let slope = (0.42 * std.f64.max(base_utils[i], 0.10)) / atoks.to_f64()
             badge_cands.push((i, slope, atoks))
         }
-        badge_cands.sort_by { a, b => bloodycontext.cmp_f64_desc(a.1, b.1) }
+        badge_cands.sort_by { a, b => kakera.cmp_f64_desc(a.1, b.1) }
         let badge_budget_cap = std.num.min(hard.saturating_sub(64), live_tokens + 160)
         for bc in badge_cands {
             if badge_anchor_ids.len() >= 8 { break }
@@ -454,7 +454,7 @@ pub fn optimize_context(req: OptimizeRequest, current_turn: u64) -> OptimizeResu
 
 test "optimizer: quartic barrier, CELF diminishing duplicate utility, live DtACI Twilight, MFlashKV SSD split" {
     assert quartic_barrier(1.0) > 0.34 && quartic_barrier_deriv(1.0) > 1.30
-    let mflash = bloodycontext.ModelSpec.from_preset("mflashkv-1m").pricing
+    let mflash = kakera.ModelSpec.from_preset("mflashkv-1m").pricing
     let cands: Vec<CandidateItem> = [
         CandidateItem {
             node_id: 1, turn: 1, tokens: 400, is_pinned: true, is_dead: false,

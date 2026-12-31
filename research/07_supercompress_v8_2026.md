@@ -1,4 +1,4 @@
-# Frontier Wave-7 Research & Verification (`BloodyContext v8` / `v0.0.7`)
+# Frontier Wave-7 Research & Verification (`Kakera v8` / `v0.0.7`)
 
 ## 1. Source Research: `supercompress/supercompress`
 
@@ -17,33 +17,33 @@ Eight concrete failure modes and capabilities were identified and adapted native
 4. **Harness-Stripping Task Difficulty Classifier & Adaptive Fidelity (`task_tier_adaptive_fidelity`):**
    - Single-pass `O(N)` XML harness-tag stripper (`<system-reminder>`, `<environment_context>`, `<ide_selection>`, `<user_instructions>`, etc.), bare-continuation inheritance (`"keep going"`, `"yes"`, `"proceed"`), deterministic Tier `0..3` intent/scope grading + zero-GPU lexical difficulty probability + consecutive tool-failure escalation (`Simple: 0.82x`, `Medium: 0.92x`, `Complex: 1.00x`, `Reasoning: 1.15x`).
 5. **Pre-Model Shell Squeezer & `PreToolUse` / `UserPromptSubmit` Hooks (`pkg/server/hooks.blood`):**
-   - `bloodycontext squeeze [--save-dir DIR] [--min-chars N]`: strips ANSI/progress redraws, protects head(8)/tail(12)/`-2..+12` error windows, collapses `>= 6` repeated templates, saves raw log losslessly to disk, and forwards original exit status via `__BC_EXIT=<code>`.
-   - `bloodycontext hook pre-tool-use`: wraps noisy Bash commands (`cargo`, `blood`, `pytest`, `npm/pnpm/bun`, `docker`, `kubectl`) while skipping stateful (`cd`, `export`, `source`), interactive (`vim`, `ssh`, `tail -f`), and exact-byte (`cat`, `sed`, `git diff`, `jq`) commands.
-   - `bloodycontext hook user-prompt-submit`: splits long pastes on `\n\n` so the user ask is never compressed while bulky pasted dumps shrink against it.
+   - `kakera squeeze [--save-dir DIR] [--min-chars N]`: strips ANSI/progress redraws, protects head(8)/tail(12)/`-2..+12` error windows, collapses `>= 6` repeated templates, saves raw log losslessly to disk, and forwards original exit status via `__BC_EXIT=<code>`.
+   - `kakera hook pre-tool-use`: wraps noisy Bash commands (`cargo`, `blood`, `pytest`, `npm/pnpm/bun`, `docker`, `kubectl`) while skipping stateful (`cd`, `export`, `source`), interactive (`vim`, `ssh`, `tail -f`), and exact-byte (`cat`, `sed`, `git diff`, `jq`) commands.
+   - `kakera hook user-prompt-submit`: splits long pastes on `\n\n` so the user ask is never compressed while bulky pasted dumps shrink against it.
 6. **Per-Turn Ask-Pinned Proxy Block Memoization (`pkg/server/proxy.blood`):**
    - Tracks each turn's stripped user ask (`turn_ask`) and memoizes compressed tool blocks in `HttpProxy.block_memo` keyed by `SHA-256(ns || turn_ask || content)` so historical wire messages remain byte-identical across subsequent turns.
 7. **One-Command Harness Auto-Discovery, Surgical Setup, Clean Uninstall & Live MCP `doctor` (`pkg/server/setup.blood`):**
-   - Detects Claude Code, Cursor, Codex, Windsurf, Cline, Gemini CLI, OpenCode, Zed, and Aider; snapshots pre-setup originals once in `~/.bloodycontext/backups.json`; surgically upserts/removes ONLY `bloodycontext` entries; and `bloodycontext doctor` spawns a live stdio MCP `initialize` + `tools/list` probe.
+   - Detects Claude Code, Cursor, Codex, Windsurf, Cline, Gemini CLI, OpenCode, Zed, and Aider; snapshots pre-setup originals once in `~/.kakera/backups.json`; surgically upserts/removes ONLY `kakera` entries; and `kakera doctor` spawns a live stdio MCP `initialize` + `tools/list` probe.
 
 ---
 
 ## 2. Verified 54-Workload / 892-Turn Arena (`--release`)
 
-Command: `./target/bloodycontext bench && ./target/bloodycontext ablate`
+Command: `./target/kakera bench && ./target/kakera ablate`
 
 | Strategy | Goldi | Goldi$ | Recall% | Fault% | Rot | Cost ($) | KVHit% | MeanTok | Inv% | Crash | p95 (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`BloodyContext(v8)`** | **`94.0`** | **`93.4`** | **`100.0%`** | **`0.0%`** | **`0.01`** | **`$1.2919`** | **`41.5%`** | **`1,748`** | **`100.0%`** | **`0`** | **`1.52`** |
-| `BloodyContext(v7)` | `93.4` | `92.9` | `98.0%` | `0.0%` | `0.01` | `$1.2935` | `41.5%` | `1,751` | `100.0%` | `0` | `1.15` |
-| `BloodyContext(v6)` | `93.2` | `92.8` | `97.8%` | `0.0%` | `0.02` | `$1.3074` | `41.5%` | `1,764` | `99.8%` | `0` | `1.04` |
-| `BloodyContext(v1)` | `92.4` | `91.8` | `97.6%` | `0.0%` | `0.05` | `$1.7135` | `37.2%` | `1,743` | `99.5%` | `0` | `0.95` |
+| **`Kakera(v8)`** | **`94.0`** | **`93.4`** | **`100.0%`** | **`0.0%`** | **`0.01`** | **`$1.2919`** | **`41.5%`** | **`1,748`** | **`100.0%`** | **`0`** | **`1.52`** |
+| `Kakera(v7)` | `93.4` | `92.9` | `98.0%` | `0.0%` | `0.01` | `$1.2935` | `41.5%` | `1,751` | `100.0%` | `0` | `1.15` |
+| `Kakera(v6)` | `93.2` | `92.8` | `97.8%` | `0.0%` | `0.02` | `$1.3074` | `41.5%` | `1,764` | `99.8%` | `0` | `1.04` |
+| `Kakera(v1)` | `92.4` | `91.8` | `97.6%` | `0.0%` | `0.05` | `$1.7135` | `37.2%` | `1,743` | `99.5%` | `0` | `0.95` |
 | `B6:HeadroomCrush` | `88.9` | `88.3` | `97.4%` | `0.0%` | `0.29` | `$2.9887` | `39.2%` | `2,414` | `99.2%` | `5` | `1.07` |
 | `B0:KeepAll` | `88.5` | `87.6` | `99.4%` | `0.0%` | `0.27` | `$3.5673` | `42.1%` | `3,731` | `99.0%` | `8` | `0.03` |
 | `B3:ObsMask(M=10)` | `86.8` | `85.8` | `96.5%` | `0.1%` | `0.20` | `$3.9845` | `24.3%` | `2,875` | `99.0%` | `7` | `0.02` |
 
 ### Paired Exact Two-Sided McNemar Significance (892 Turns)
-- **`BloodyContext(v8)` vs `B3:ObsMask(M=10)`:** `wins = 72, losses = 0, p = 0.000000` (`significant at p < 0.05`)
-- **`BloodyContext(v8)` vs `B6:HeadroomCrush`:** `wins = 22, losses = 0, p = 0.000000` (`significant at p < 0.05`)
+- **`Kakera(v8)` vs `B3:ObsMask(M=10)`:** `wins = 72, losses = 0, p = 0.000000` (`significant at p < 0.05`)
+- **`Kakera(v8)` vs `B6:HeadroomCrush`:** `wins = 22, losses = 0, p = 0.000000` (`significant at p < 0.05`)
 
 ### Per-Workload Deltas (`v8` vs `v7`, Zero Regressions Across `W1`–`W48`)
 - **`W49_SeverityAwareErrorDigits`:** Goldi `80.0 -> 90.0` (`+10.0`), Recall `66.7% -> 100.0%` (`+33.3%`)

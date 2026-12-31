@@ -1,4 +1,4 @@
-namespace bloodycontext.store
+namespace kakera.store
 
 // Event-Sourced Write-Ahead Log (`trajectory.wal`) persisting EVERY `LedgerEvent`
 // (including `BranchCreated`, `BranchSwitched`, `Rewound`, `NodeAppended`, `NodeReplaced` — Bug #3 Fix!).
@@ -26,7 +26,7 @@ pub fn WalLedger.open(dir: str) -> WalLedger needs { std.sys.Fs } fails { std.sy
 /// Appends new `LedgerEvent`s as newline-framed canonical JSON records.
 pub fn WalLedger.append_events(
     mut w: WalLedger,
-    events: [bloodycontext.ledger.LedgerEvent],
+    events: [kakera.ledger.LedgerEvent],
 ) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     if events.is_empty() { return 0 }
     let buf = std.bytes.Bytes.new()
@@ -45,7 +45,7 @@ pub fn WalLedger.append_events(
 /// Atomically rewrites the entire WAL (e.g. after GDPR erasure so erased bytes never linger in old WAL lines!).
 pub fn WalLedger.rewrite_atomic(
     mut w: WalLedger,
-    events: [bloodycontext.ledger.LedgerEvent],
+    events: [kakera.ledger.LedgerEvent],
 ) needs { std.sys.Fs } fails { std.sys.IoError } {
     let buf = std.bytes.Bytes.new()
     for ev in events {
@@ -57,15 +57,15 @@ pub fn WalLedger.rewrite_atomic(
 }
 
 /// Reads and decodes all persisted `LedgerEvent`s in exact append order (skipping partial tail corruption cleanly).
-pub fn WalLedger.read_all(w: WalLedger) -> Vec<bloodycontext.ledger.LedgerEvent> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let out: Vec<bloodycontext.ledger.LedgerEvent> = []
+pub fn WalLedger.read_all(w: WalLedger) -> Vec<kakera.ledger.LedgerEvent> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<kakera.ledger.LedgerEvent> = []
     if !std.sys.Fs.exists(w.path)? { return out }
     let raw_bytes = std.sys.Fs.read(w.path)?
     let raw = std.text.from_utf8_lossy(raw_bytes.view_of())
     for ln in raw.lines() {
         let t = ln.trim()
         if t.is_empty() { continue }
-        if (try std.json.decode<bloodycontext.ledger.LedgerEvent>(t)).ok() is .Some(ev) {
+        if (try std.json.decode<kakera.ledger.LedgerEvent>(t)).ok() is .Some(ev) {
             out.push(move ev)
         }
     }
@@ -75,9 +75,9 @@ pub fn WalLedger.read_all(w: WalLedger) -> Vec<bloodycontext.ledger.LedgerEvent>
 test "wal: persists branches, switches, rewinds & supports atomic erasure rewrite" {
     provide { std.sys.MemFs } {
         let wal = WalLedger.open("/data/wal_t")?
-        let dag = bloodycontext.ledger.DagLedger.new()
-        let n1 = dag.append(bloodycontext.DagNode {
-            id: bloodycontext.NodeId.new(0)
+        let dag = kakera.ledger.DagLedger.new()
+        let n1 = dag.append(kakera.DagNode {
+            id: kakera.NodeId.new(0)
             parent_id: .None
             branch_id: "main"
             turn_index: 1
@@ -99,7 +99,7 @@ test "wal: persists branches, switches, rewinds & supports atomic erasure rewrit
 
         let reloaded = wal.read_all()?
         assert reloaded.len() == 3
-        let dag2 = bloodycontext.ledger.DagLedger.new()
+        let dag2 = kakera.ledger.DagLedger.new()
         for ev in move reloaded { dag2.apply_event(move ev)? }
         assert dag2.active_branch() == "exp" && dag2.head() == .Some(n1)
     }

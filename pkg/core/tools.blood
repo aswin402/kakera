@@ -1,4 +1,4 @@
-namespace bloodycontext.tools
+namespace kakera.tools
 
 // All 34 Pure-Core SDK Tool Commands (`caps: []`, zero disk I/O — disk-path OKF tools live in `pkg/store`!)
 
@@ -67,7 +67,7 @@ pub enum ToolCall {
     RegisterContract { path: str, markdown: str }
     ActiveContracts { paths: Vec<str> }
     AttestCommand { command: str, exit_code: i64, output_summary: str }
-    CheckSinkPolicy { node_id: u64, sink: bloodycontext.governance.SinkKind }
+    CheckSinkPolicy { node_id: u64, sink: kakera.governance.SinkKind }
     ForgetSemantic { query: str, reason: str, dry_run: bool }
 
     // 21-25: Epistemic TMS, Glossary, Bitemporal & Decision Precedents
@@ -78,7 +78,7 @@ pub enum ToolCall {
     QueryPrecedents { query: str, top_k: u64 }
 
     // 26-29: Pure In-Memory OKF v0.3, RepoMap, Profile & TTSR
-    ValidateOkfMemory { entries: Vec<bloodycontext.governance.OkfFileEntry> }
+    ValidateOkfMemory { entries: Vec<kakera.governance.OkfFileEntry> }
     RenderRepoMap { active_paths: Vec<str>, max_tokens: u64 }
     UpdateProfile { key: str, value: str, is_static: bool }
     RegisterTtsrRule { id: str, pattern: str, injection_text: str, priority: u64 }
@@ -88,9 +88,9 @@ pub enum ToolCall {
     SpawnSubagent { agent_id: str, read_only: bool, write_paths: Vec<str> }
     CompressPayload { payload: str, tool_name: str, query_hint: str, ingest: bool }
     GetStats
-    IngestTurn { event: bloodycontext.TurnEvent }
+    IngestTurn { event: kakera.TurnEvent }
     InspectContextGraph { max_nodes: u64 }
-    QueryByBadge { badge: bloodycontext.ContextBadge, limit: u64 }
+    QueryByBadge { badge: kakera.ContextBadge, limit: u64 }
     TraceNodeLineage { node_id: u64, max_hops: u64 }
     ManageSkill { action: str, skill_name: str, summary: str, instructions: str, triggers: Vec<str> }
     CheckDoxDrift
@@ -119,7 +119,7 @@ pub enum ToolCall {
         summary: str
         why: str
         file_refs: Vec<str>
-        links: Vec<bloodycontext.ConceptLinkSpec>
+        links: Vec<kakera.ConceptLinkSpec>
     }
     UnderstandConcepts { query: str, list_roots_only: bool, top_k: u64 }
     ListConceptConflicts

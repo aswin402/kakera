@@ -1,4 +1,4 @@
-namespace bloodycontext.rewrite
+namespace kakera.rewrite
 
 // Layer 6: Confluent Algebraic Rewrites, Two-Scale Folding, Markov Reset, Unified S1-S5 & Theorem Verifiers —
 //   - Confluent algebraic rewrite operators `{R_kill, R_stub, R_fold, R_unfold}`
@@ -9,10 +9,10 @@ namespace bloodycontext.rewrite
 
 @derive(Eq, Show, std.Json)
 pub enum RewriteOp {
-    Kill { node_id: bloodycontext.NodeId, resource: str, version: bloodycontext.SsaVersion }
-    Stub { node_id: bloodycontext.NodeId }
-    Fold { node_ids: Vec<bloodycontext.NodeId>, region_id: u64, summary: str, live_delta: Vec<bloodycontext.LiveDeltaEntry> }
-    Unfold { node_id: bloodycontext.NodeId }
+    Kill { node_id: kakera.NodeId, resource: str, version: kakera.SsaVersion }
+    Stub { node_id: kakera.NodeId }
+    Fold { node_ids: Vec<kakera.NodeId>, region_id: u64, summary: str, live_delta: Vec<kakera.LiveDeltaEntry> }
+    Unfold { node_id: kakera.NodeId }
 }
 
 @derive(Show, std.Json)
@@ -25,7 +25,7 @@ pub struct RewriteStats {
 }
 
 /// Ordinal resolution rank for Theorem 6.2 Strong Normalization: Full(2) > Crushed(1) > Stub/UnloadedSkill(0).
-pub fn node_resolution_rank(n: bloodycontext.DagNode) -> u64 {
+pub fn node_resolution_rank(n: kakera.DagNode) -> u64 {
     match n.kind {
         .ToolSpan(span) => span.outcome.resolution_rank()
         .Fold(_) => 0
@@ -41,18 +41,18 @@ priv fn est_tokens_str(s: str, bpt: f64) -> u64 {
     std.num.max(std.f64.ceil(s.len().to_f64() / d).to_u64(), 1)
 }
 
-priv fn make_stub_meta(body: str, kind: str, ssa_version: Option<bloodycontext.SsaVersion>, density_rho: f64) -> bloodycontext.StubMeta {
-    let gate = bloodycontext.IngressGate.new()
-    let syms = bloodycontext.transform.extract_code_identifiers(body)
+priv fn make_stub_meta(body: str, kind: str, ssa_version: Option<kakera.SsaVersion>, density_rho: f64) -> kakera.StubMeta {
+    let gate = kakera.IngressGate.new()
+    let syms = kakera.transform.extract_code_identifiers(body)
     gate.build_stub_meta(kind, .None, ssa_version, body, density_rho, syms)
 }
 
 /// Applies `R_kill` or `R_stub` to a `ToolSpan` node in the DAG, replacing its payload with a Merkle pointer stub.
 pub fn stub_tool_node(
-    mut ledger: bloodycontext.ledger.DagLedger,
-    mut merkle: bloodycontext.ledger.MerkleStore,
-    node_id: bloodycontext.NodeId,
-    status: bloodycontext.StubStatus,
+    mut ledger: kakera.ledger.DagLedger,
+    mut merkle: kakera.ledger.MerkleStore,
+    node_id: kakera.NodeId,
+    status: kakera.StubStatus,
     bpt: f64,
 ) -> u64 {
     let .Some(node) = ledger.get_cloned(node_id) else { return 0 }
@@ -109,9 +109,9 @@ pub fn stub_tool_node(
 
 /// Applies `R_unfold`: deterministically restores a `Stub` tool node back to `Full` from the lossless `MerkleStore`!
 pub fn unfold_tool_node(
-    mut ledger: bloodycontext.ledger.DagLedger,
-    merkle: bloodycontext.ledger.MerkleStore,
-    node_id: bloodycontext.NodeId,
+    mut ledger: kakera.ledger.DagLedger,
+    merkle: kakera.ledger.MerkleStore,
+    node_id: kakera.NodeId,
     bpt: f64,
 ) -> bool {
     let .Some(node) = ledger.get_cloned(node_id) else { return false }
@@ -163,21 +163,21 @@ pub fn unfold_tool_node(
 
 /// Applies a Deep-Scale `R_fold`: stubs each folded tool node and appends a compact `FoldNode` episode summary.
 pub fn apply_deep_fold(
-    mut ledger: bloodycontext.ledger.DagLedger,
-    mut merkle: bloodycontext.ledger.MerkleStore,
-    node_ids: [bloodycontext.NodeId],
+    mut ledger: kakera.ledger.DagLedger,
+    mut merkle: kakera.ledger.MerkleStore,
+    node_ids: [kakera.NodeId],
     region_id: u64,
     turn: u64,
     user_epoch: u64,
     summary: str,
-    live_delta: Vec<bloodycontext.LiveDeltaEntry>,
+    live_delta: Vec<kakera.LiveDeltaEntry>,
     bpt: f64,
-) -> (Option<bloodycontext.NodeId>, u64) {
+) -> (Option<kakera.NodeId>, u64) {
     if node_ids.is_empty() { return (.None, 0) }
     let saved: u64 = 0
     let orig_toks: u64 = 0
-    let hashes: Vec<bloodycontext.ArtifactHash> = []
-    let ids_vec: Vec<bloodycontext.NodeId> = []
+    let hashes: Vec<kakera.ArtifactHash> = []
+    let ids_vec: Vec<kakera.NodeId> = []
     for nid in node_ids {
         ids_vec.push(nid)
         if ledger.get_view(nid) is .Some(n0) {
@@ -194,13 +194,13 @@ pub fn apply_deep_fold(
     let entry_n = ids_vec[0]
     let exit_n = ids_vec[ids_vec.len() - 1]
     let fold_toks = est_tokens_str(summary, bpt) + 18
-    let fold_node = bloodycontext.DagNode {
-        id: bloodycontext.NodeId.new(0)
+    let fold_node = kakera.DagNode {
+        id: kakera.NodeId.new(0)
         parent_id: ledger.head()
         branch_id: ledger.active_branch()
         turn_index: turn
         user_turn_epoch: user_epoch
-        kind: .Fold(bloodycontext.FoldNode {
+        kind: .Fold(kakera.FoldNode {
             region_id
             entry_node: entry_n
             exit_node: exit_n
@@ -230,21 +230,21 @@ pub fn apply_deep_fold(
 
 /// Applies a Markov Reset: stubs all prior non-pinned/non-protected tool nodes and appends a pinned `FoldNode` Markov capsule!
 pub fn apply_markov_reset_protected(
-    mut ledger: bloodycontext.ledger.DagLedger,
-    mut merkle: bloodycontext.ledger.MerkleStore,
-    ssa: bloodycontext.compiler.SsaTracker,
-    guard: bloodycontext.governance.InvariantGuard,
+    mut ledger: kakera.ledger.DagLedger,
+    mut merkle: kakera.ledger.MerkleStore,
+    ssa: kakera.compiler.SsaTracker,
+    guard: kakera.governance.InvariantGuard,
     protected_ids: Set<u64>,
     turn: u64,
     user_epoch: u64,
     keep_recent: u64,
     bpt: f64,
-) -> (Option<bloodycontext.NodeId>, u64) {
+) -> (Option<kakera.NodeId>, u64) {
     let active_nodes = ledger.active_nodes()
     let cut = active_nodes.len().saturating_sub(keep_recent)
     let saved: u64 = 0
-    let folded_ids: Vec<bloodycontext.NodeId> = []
-    let refs: Vec<bloodycontext.ArtifactHash> = []
+    let folded_ids: Vec<kakera.NodeId> = []
+    let refs: Vec<kakera.ArtifactHash> = []
     let orig_toks: u64 = 0
     for i in 0..cut {
         let n = active_nodes[i]
@@ -259,23 +259,23 @@ pub fn apply_markov_reset_protected(
             }
         }
     }
-    let delta: Vec<bloodycontext.LiveDeltaEntry> = []
+    let delta: Vec<kakera.LiveDeltaEntry> = []
     for rk in ssa.resources.keys() {
         if ssa.resources.get_view(rk) is .Some(st) {
-            delta.push(bloodycontext.LiveDeltaEntry { resource: rk.clone(), version: st.current_version })
+            delta.push(kakera.LiveDeltaEntry { resource: rk.clone(), version: st.current_version })
         }
     }
     let cap_summary = "MARKOV_CAPSULE turn=$turn live_resources=${ssa.resources.len()} unresolved_errors=${ssa.active_errors.len()} pending_asks=${guard.pending_user_asks.len()} archived=${refs.len()}"
     let cap_toks = est_tokens_str(cap_summary, bpt) + 20
-    let entry_id = if folded_ids.is_empty() { bloodycontext.NodeId.new(1) } else { folded_ids[0] }
+    let entry_id = if folded_ids.is_empty() { kakera.NodeId.new(1) } else { folded_ids[0] }
     let exit_id = if folded_ids.is_empty() { entry_id } else { folded_ids[folded_ids.len() - 1] }
-    let cap_node = bloodycontext.DagNode {
-        id: bloodycontext.NodeId.new(0)
+    let cap_node = kakera.DagNode {
+        id: kakera.NodeId.new(0)
         parent_id: ledger.head()
         branch_id: ledger.active_branch()
         turn_index: turn
         user_turn_epoch: user_epoch
-        kind: .Fold(bloodycontext.FoldNode {
+        kind: .Fold(kakera.FoldNode {
             region_id: turn * 1000 + 999
             entry_node: entry_id
             exit_node: exit_id
@@ -305,23 +305,23 @@ pub fn apply_markov_reset_protected(
 
 /// Applies a Markov Reset: stubs all prior non-pinned tool nodes and appends a pinned `FoldNode` Markov capsule!
 pub fn apply_markov_reset(
-    mut ledger: bloodycontext.ledger.DagLedger,
-    mut merkle: bloodycontext.ledger.MerkleStore,
-    ssa: bloodycontext.compiler.SsaTracker,
-    guard: bloodycontext.governance.InvariantGuard,
+    mut ledger: kakera.ledger.DagLedger,
+    mut merkle: kakera.ledger.MerkleStore,
+    ssa: kakera.compiler.SsaTracker,
+    guard: kakera.governance.InvariantGuard,
     turn: u64,
     user_epoch: u64,
     keep_recent: u64,
     bpt: f64,
-) -> (Option<bloodycontext.NodeId>, u64) {
+) -> (Option<kakera.NodeId>, u64) {
     apply_markov_reset_protected(mut ledger, mut merkle, ssa, guard, Set.new(), turn, user_epoch, keep_recent, bpt)
 }
 
 /// Theorem 6.1 (Subject Reduction / Zero-Loss Conservation) runtime verifier:
 /// Checks that every `Stub` artifact hash resolves in `MerkleStore` and every required pinned node survived!
 pub fn verify_subject_reduction(
-    ledger: bloodycontext.ledger.DagLedger,
-    merkle: bloodycontext.ledger.MerkleStore,
+    ledger: kakera.ledger.DagLedger,
+    merkle: kakera.ledger.MerkleStore,
     required_pins: Set<u64>,
 ) -> bool {
     let seen_pins: Set<u64> = Set.new()
@@ -337,7 +337,7 @@ pub fn verify_subject_reduction(
 }
 
 /// Theorem 6.2 (Strong Normalization) verifier: every rewritten node strictly descends or stays equal in resolution rank.
-pub fn verify_strong_normalization(before_ranks: Map<u64, u64>, ledger: bloodycontext.ledger.DagLedger) -> bool {
+pub fn verify_strong_normalization(before_ranks: Map<u64, u64>, ledger: kakera.ledger.DagLedger) -> bool {
     for n in ledger.active_nodes() {
         if before_ranks.lookup(n.id.raw) is .Some(prev_r) {
             if node_resolution_rank(n) > prev_r {
@@ -348,7 +348,7 @@ pub fn verify_strong_normalization(before_ranks: Map<u64, u64>, ledger: bloodyco
     true
 }
 
-priv fn active_total_tokens(ledger: bloodycontext.ledger.DagLedger) -> u64 {
+priv fn active_total_tokens(ledger: kakera.ledger.DagLedger) -> u64 {
     let tot: u64 = 0
     for n in ledger.active_nodes() {
         tot += n.active_token_count()
@@ -358,10 +358,10 @@ priv fn active_total_tokens(ledger: bloodycontext.ledger.DagLedger) -> u64 {
 
 /// Unified S1-S5 Hard-Budget Ladder with demand-paged protection (never re-stubs nodes demanded on the current turn!).
 pub fn enforce_hard_budget_s1_s5_protected(
-    mut ledger: bloodycontext.ledger.DagLedger,
-    mut merkle: bloodycontext.ledger.MerkleStore,
-    ssa: bloodycontext.compiler.SsaTracker,
-    guard: bloodycontext.governance.InvariantGuard,
+    mut ledger: kakera.ledger.DagLedger,
+    mut merkle: kakera.ledger.MerkleStore,
+    ssa: kakera.compiler.SsaTracker,
+    guard: kakera.governance.InvariantGuard,
     dead_nodes: Set<u64>,
     protected_ids: Set<u64>,
     turn: u64,
@@ -399,7 +399,7 @@ pub fn enforce_hard_budget_s1_s5_protected(
             if n.pinned_override || n.stability_zone == .Zone0Immutable || protected_ids.contains(n.id.raw) { continue }
             if n.kind is .ToolSpan(sp) {
                 if sp.outcome is .Full { hash, body, ssa_version, raw_bytes, token_count } {
-                    let ctx = bloodycontext.transform.CrushContext {
+                    let ctx = kakera.transform.CrushContext {
                         hash: hash.clone()
                         tool_name: sp.tool_name.clone()
                         query_terms: Set.new()
@@ -411,7 +411,7 @@ pub fn enforce_hard_budget_s1_s5_protected(
                         is_direct_resource_read: false
                         density_rho: .Some(n.density_rho)
                     }
-                    if bloodycontext.transform.route_and_crush(body, ctx) is .Some(cr) {
+                    if kakera.transform.route_and_crush(body, ctx) is .Some(cr) {
                         let stored_h = merkle.put(body)
                         let use_h = if hash.is_valid() && merkle.contains(hash) { hash.clone() } else { stored_h }
                         let new_sp = sp.clone()
@@ -456,7 +456,7 @@ pub fn enforce_hard_budget_s1_s5_protected(
     // Stage S4: Deep-fold oldest contiguous non-pinned/non-protected episode.
     if active_total_tokens(ledger) > hard_budget {
         let path = ledger.active_nodes()
-        let fold_ids: Vec<bloodycontext.NodeId> = []
+        let fold_ids: Vec<kakera.NodeId> = []
         let lim = path.len().saturating_sub(2)
         for i in 0..lim {
             if !path[i].pinned_override && path[i].stability_zone != .Zone0Immutable && !protected_ids.contains(path[i].id.raw) {
@@ -488,10 +488,10 @@ pub fn enforce_hard_budget_s1_s5_protected(
 
 /// Unified S1-S5 Hard-Budget Ladder (Bug #11 fix: guarantees active trajectory NEVER exceeds `hard_budget`!).
 pub fn enforce_hard_budget_s1_s5(
-    mut ledger: bloodycontext.ledger.DagLedger,
-    mut merkle: bloodycontext.ledger.MerkleStore,
-    ssa: bloodycontext.compiler.SsaTracker,
-    guard: bloodycontext.governance.InvariantGuard,
+    mut ledger: kakera.ledger.DagLedger,
+    mut merkle: kakera.ledger.MerkleStore,
+    ssa: kakera.compiler.SsaTracker,
+    guard: kakera.governance.InvariantGuard,
     dead_nodes: Set<u64>,
     turn: u64,
     user_epoch: u64,
@@ -504,22 +504,22 @@ pub fn enforce_hard_budget_s1_s5(
 }
 
 test "rewrite: R_stub/R_unfold zero-loss round-trip, S1-S5 hard budget, Subject Reduction & Strong Normalization" {
-    let ledger = bloodycontext.ledger.DagLedger.new()
-    let merkle = bloodycontext.ledger.MerkleStore.new()
-    let ssa = bloodycontext.compiler.SsaTracker.new()
-    let guard = bloodycontext.governance.InvariantGuard.new()
+    let ledger = kakera.ledger.DagLedger.new()
+    let merkle = kakera.ledger.MerkleStore.new()
+    let ssa = kakera.compiler.SsaTracker.new()
+    let guard = kakera.governance.InvariantGuard.new()
 
     let body = "fn main() { println!(\"hello\"); }\n"
     for _ in 0..40 { body.push("let x = compute_value(12345);\n") }
     let h = merkle.put(body)
     let args_h = merkle.put("{}")
-    let nid = ledger.append(bloodycontext.DagNode {
-        id: bloodycontext.NodeId.new(0)
+    let nid = ledger.append(kakera.DagNode {
+        id: kakera.NodeId.new(0)
         parent_id: .None
         branch_id: "main"
         turn_index: 1
         user_turn_epoch: 1
-        kind: .ToolSpan(bloodycontext.ToolSpan {
+        kind: .ToolSpan(kakera.ToolSpan {
             call_id: "c1"
             tool_name: "read_file"
             canonical_args_json: "{}"

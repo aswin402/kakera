@@ -1,6 +1,6 @@
-namespace bloodycontext
+namespace kakera
 
-/// Typed errors for `bloodycontext`. Library paths propagate these cleanly without panics.
+/// Typed errors for `kakera`. Library paths propagate these cleanly without panics.
 @derive(Eq, Show)
 pub enum ContextError {
     Io { msg: str }

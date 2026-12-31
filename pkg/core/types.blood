@@ -1,4 +1,4 @@
-namespace bloodycontext
+namespace kakera
 
 /// Monotonic node identifier inside the immutable trajectory DAG.
 @derive(Copy, Eq, Ord, Hash, Show, Default, std.Json)
@@ -1832,7 +1832,7 @@ pub fn cmp_f64_desc(a: f64, b: f64) -> Ordering {
 }
 
 test "types: ArtifactHash validation, ResourceKey covers, canonical JSON, next_down" {
-    let digest = std.crypto.sha256("hello bloodycontext")
+    let digest = std.crypto.sha256("hello kakera")
     let h = ArtifactHash.new(std.enc.hex_32(digest))
     assert h.is_valid()
     assert h.short().len() == 12

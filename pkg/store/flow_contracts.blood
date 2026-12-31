@@ -1,4 +1,4 @@
-namespace bloodycontext.store
+namespace kakera.store
 
 // Wave-15 (`v16`) CodeGraph Analyzers Inspired by `tirth8205/code-review-graph` & `zzet/gortex`:
 //   1. Weighted Entry-Point Execution Flow Tracing & Criticality (`trace_execution_flows`)
@@ -459,7 +459,7 @@ priv fn extract_sql_table_contracts(content: str) -> (Vec<str>, Vec<str>) {
                 let tok = ""
                 let rb: [u8] = rest
                 for b in rb {
-                    if bloodycontext.is_ascii_alnum(b) || b == '_' {
+                    if kakera.is_ascii_alnum(b) || b == '_' {
                         let s_ch = (try std.text.from_utf8([b])).ok() ?? ""
                         tok.push(s_ch)
                     } else {
@@ -485,7 +485,7 @@ priv fn extract_env_consumer_keys(content: str) -> Vec<str> {
         let reads_env = low.contains("env.var(") || low.contains("env::var(") || low.contains("getenv(")
             || low.contains("process.env") || low.contains("os.environ") || low.contains("env::var_os(")
         if !reads_env { continue }
-        for id in bloodycontext.transform.extract_code_identifiers(ln) {
+        for id in kakera.transform.extract_code_identifiers(ln) {
             if id.len() >= 4 && id.contains("_") && id.byte(0) >= 65 && id.byte(0) <= 90 {
                 let all_up = for bi in 0..id.len() {
                     let b = id.byte(bi)
@@ -507,7 +507,7 @@ priv fn extract_grpc_services(content: str) -> Vec<str> {
             let tok = ""
             let rb: [u8] = rest
             for b in rb {
-                if bloodycontext.is_ascii_alnum(b) || b == '_' {
+                if kakera.is_ascii_alnum(b) || b == '_' {
                     let s_ch = (try std.text.from_utf8([b])).ok() ?? ""
                     tok.push(s_ch)
                 } else { break }
@@ -678,11 +678,11 @@ priv fn slice_file_lines_bounded(content: str, start_line: u64, end_line: u64, m
     out
 }
 
-/// One-Shot Pre-Edit Minimal Context Bundle (`gortex` `get_editing_context` + BloodyContext DOX & ConceptGraph!).
+/// One-Shot Pre-Edit Minimal Context Bundle (`gortex` `get_editing_context` + Kakera DOX & ConceptGraph!).
 pub fn CodeGraphCache.get_editing_context(
     mut cache: CodeGraphCache,
     jail: WorkspaceJail,
-    eng: bloodycontext.engine.Engine,
+    eng: kakera.engine.Engine,
     target_path: str,
     symbol_opt: Option<str>,
     max_tokens: u64,
@@ -704,7 +704,7 @@ pub fn CodeGraphCache.get_editing_context(
             let snip = match symbol_opt {
                 .Some(sym) if !sym.trim().is_empty() => {
                     let s_trim = sym.trim()
-                    let found_sp: Option<bloodycontext.transform.SymbolSpan> = for sp in f.symbol_spans {
+                    let found_sp: Option<kakera.transform.SymbolSpan> = for sp in f.symbol_spans {
                         if sp.name == s_trim || sp.name.ends_with(".$s_trim") { break .Some(sp.clone()) }
                     } else { .None }
                     match found_sp {
@@ -829,7 +829,7 @@ pub fn CodeGraphCache.static_neighbors_for(
 pub fn CodeGraphCache.verify_change_contract(
     mut cache: CodeGraphCache,
     jail: WorkspaceJail,
-    mut eng: bloodycontext.engine.Engine,
+    mut eng: kakera.engine.Engine,
     target_path: str,
     symbol_opt: Option<str>,
     unified_diff_opt: Option<str>,
@@ -992,7 +992,7 @@ pub fn CodeGraphCache.verify_change_contract(
 
 test "store v16: execution flows, hotspots/dead-code, cross-service contracts, editing context & change_contract gate" {
     provide { std.sys.MemFs } {
-        provide { bloodycontext.adapters.PatternMatcher.Literal } {
+        provide { kakera.adapters.PatternMatcher.Literal } {
             let root = "/ws_v16"
             std.sys.Fs.make_dir_all("$root/src/server")?
             std.sys.Fs.make_dir_all("$root/src/auth")?
@@ -1009,7 +1009,7 @@ test "store v16: execution flows, hotspots/dead-code, cross-service contracts, e
 
             let jail = WorkspaceJail.new(root, false)
             let cache = CodeGraphCache.new(root)
-            let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.slm_8k(), bloodycontext.EngineConfig.bloody_v16())
+            let eng = kakera.engine.Engine.new(kakera.ModelSpec.slm_8k(), kakera.EngineConfig.kakera_v16())
             let _ = eng.ingest(.ConceptUpserted {
                 concept_id: "auth_token"
                 kind: "module"

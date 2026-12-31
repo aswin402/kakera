@@ -1,22 +1,22 @@
 #!/usr/bin/env sh
-# BloodyContext Installer & Setup Script
-# Installs the native Blood `bloodycontext` binary, installs the agent SKILL.md,
+# Kakera Installer & Setup Script
+# Installs the native Blood `kakera` binary, installs the agent SKILL.md,
 # wires PATH, configures detected coding agents (MCP), and verifies health via `doctor`.
 #
 # Usage:
 #   ./install.sh [OPTIONS]
-#   curl -fsSL https://raw.githubusercontent.com/aswin402/bloodycontext/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/aswin402/bloodycontext/main/install.sh | sh -s -- --install-blood
+#   curl -fsSL https://raw.githubusercontent.com/aswin402/kakera/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/aswin402/kakera/main/install.sh | sh -s -- --install-blood
 
 set -eu
 
-VERSION="${BLOODYCONTEXT_VERSION:-0.1.6}"
+VERSION="${KAKERA_VERSION:-0.2.0}"
 BLOOD_VERSION="${BLOOD_VERSION:-0.0.24}"
-REPO_URL="${BLOODYCONTEXT_REPO_URL:-https://github.com/aswin402/bloodycontext.git}"
-RELEASE_BASE="${BLOODYCONTEXT_RELEASE_BASE:-https://github.com/aswin402/bloodycontext/releases}"
+REPO_URL="${KAKERA_REPO_URL:-https://github.com/aswin402/kakera.git}"
+RELEASE_BASE="${KAKERA_RELEASE_BASE:-https://github.com/aswin402/kakera/releases}"
 
-BIN_DIR="${BLOODYCONTEXT_BIN_DIR:-$HOME/.local/bin}"
-DATA_DIR="${BLOODYCONTEXT_DATA_DIR:-$HOME/.bloodycontext}"
+BIN_DIR="${KAKERA_BIN_DIR:-$HOME/.local/bin}"
+DATA_DIR="${KAKERA_DATA_DIR:-$HOME/.kakera}"
 SRC_REF=""
 FROM_SOURCE=0
 INSTALL_BLOOD=0
@@ -31,25 +31,25 @@ DO_PURGE=0
 TMP_DIR=""
 
 log() {
-    printf '[bloodycontext] %s\n' "$*"
+    printf '[kakera] %s\n' "$*"
 }
 
 warn() {
-    printf '[bloodycontext] WARNING: %s\n' "$*" >&2
+    printf '[kakera] WARNING: %s\n' "$*" >&2
 }
 
 die() {
-    printf '[bloodycontext] ERROR: %s\n' "$*" >&2
+    printf '[kakera] ERROR: %s\n' "$*" >&2
     exit 1
 }
 
 usage() {
     cat <<'EOF'
-BloodyContext Installer & Setup (v0.1.6)
+Kakera Installer & Setup (v0.2.0)
 
 USAGE:
   ./install.sh [OPTIONS]
-  curl -fsSL https://raw.githubusercontent.com/aswin402/bloodycontext/main/install.sh | sh -s -- [OPTIONS]
+  curl -fsSL https://raw.githubusercontent.com/aswin402/kakera/main/install.sh | sh -s -- [OPTIONS]
 
 OPTIONS:
   --bin-dir DIR      Install binary into DIR (default: ~/.local/bin)
@@ -57,19 +57,19 @@ OPTIONS:
   --ref REF          Git tag or branch to clone when installing remotely
   --from-source      Force building from source with the Blood compiler
   --install-blood    Auto-install SHA-256-verified Blood 0.0.24 if `blood` is missing
-  --no-setup         Skip wiring detected coding-agent MCP configs (`bloodycontext setup`)
+  --no-setup         Skip wiring detected coding-agent MCP configs (`kakera setup`)
   --no-skill         Skip installing SKILL.md for AI coding agents
   --no-path          Do not edit shell profile files for PATH
-  --no-doctor        Skip live MCP handshake verification (`bloodycontext doctor`)
+  --no-doctor        Skip live MCP handshake verification (`kakera doctor`)
   --dry-run          Preview every step without modifying files or agent configs
-  --uninstall        Surgically remove BloodyContext from coding agents, binary & skills
-  --purge            With --uninstall, also delete ~/.bloodycontext (memory bank & backups)
+  --uninstall        Surgically remove Kakera from coding agents, binary & skills
+  --purge            With --uninstall, also delete ~/.kakera (memory bank & backups)
   -h, --help         Show this help message
 
 ENVIRONMENT:
-  BLOODYCONTEXT_BIN_DIR     Override binary install directory
-  BLOODYCONTEXT_DATA_DIR    Override ~/.bloodycontext data directory
-  BLOODYCONTEXT_REPO_URL    Override git clone URL
+  KAKERA_BIN_DIR     Override binary install directory
+  KAKERA_DATA_DIR    Override ~/.kakera data directory
+  KAKERA_REPO_URL    Override git clone URL
   BLOOD_BIN                 Explicit path to the `blood` compiler binary
 
 EXAMPLES:
@@ -77,7 +77,7 @@ EXAMPLES:
   ./install.sh
 
   # One-liner remote install (auto-installs Blood 0.0.24 if needed)
-  curl -fsSL https://raw.githubusercontent.com/aswin402/bloodycontext/main/install.sh | sh -s -- --install-blood
+  curl -fsSL https://raw.githubusercontent.com/aswin402/kakera/main/install.sh | sh -s -- --install-blood
 
   # Preview what would happen without changing anything
   ./install.sh --dry-run
@@ -299,7 +299,7 @@ try_install_prebuilt_release() {
         return 1
     fi
 
-    archive="bloodycontext-$VERSION-$host.tar.gz"
+    archive="kakera-$VERSION-$host.tar.gz"
     sums_url="$RELEASE_BASE/download/v$VERSION/SHA256SUMS.txt"
     arch_url="$RELEASE_BASE/download/v$VERSION/$archive"
     dl_dir="$TMP_DIR/release_dl"
@@ -315,7 +315,7 @@ try_install_prebuilt_release() {
 
     if [ "$DRY_RUN" -eq 1 ]; then
         log "[dry-run] Would download prebuilt release $archive and verify SHA-256"
-        STAGED_BIN="$ex_dir/bloodycontext"
+        STAGED_BIN="$ex_dir/kakera"
         return 0
     fi
 
@@ -323,10 +323,10 @@ try_install_prebuilt_release() {
     download_file "$arch_url" "$dl_dir/$archive" || return 1
     verify_sha256 "$dl_dir/SHA256SUMS.txt" "$archive" "$dl_dir" || die "SHA-256 verification failed for $archive"
     tar -xzf "$dl_dir/$archive" -C "$ex_dir" || return 1
-    if [ ! -x "$ex_dir/bloodycontext" ]; then
+    if [ ! -x "$ex_dir/kakera" ]; then
         return 1
     fi
-    STAGED_BIN="$ex_dir/bloodycontext"
+    STAGED_BIN="$ex_dir/kakera"
     if [ -f "$ex_dir/SKILL.md" ]; then
         SKILL_SOURCE="$ex_dir/SKILL.md"
     fi
@@ -351,19 +351,19 @@ install_all_skills() {
         warn "SKILL.md not found at $src; skipping skill installation"
         return 0
     }
-    install_skill_file "$src" "$DATA_DIR/skills/bloodycontext/SKILL.md"
+    install_skill_file "$src" "$DATA_DIR/skills/kakera/SKILL.md"
 
     if [ -d "$HOME/.claude" ]; then
-        install_skill_file "$src" "$HOME/.claude/skills/bloodycontext/SKILL.md"
+        install_skill_file "$src" "$HOME/.claude/skills/kakera/SKILL.md"
     fi
     if [ -d "$HOME/.codex" ]; then
-        install_skill_file "$src" "$HOME/.codex/skills/bloodycontext/SKILL.md"
+        install_skill_file "$src" "$HOME/.codex/skills/kakera/SKILL.md"
     fi
     if [ -d "$HOME/.cursor" ]; then
-        install_skill_file "$src" "$HOME/.cursor/skills/bloodycontext/SKILL.md"
+        install_skill_file "$src" "$HOME/.cursor/skills/kakera/SKILL.md"
     fi
     if [ -d "$HOME/.gemini/config" ]; then
-        install_skill_file "$src" "$HOME/.gemini/config/skills/bloodycontext/SKILL.md"
+        install_skill_file "$src" "$HOME/.gemini/config/skills/kakera/SKILL.md"
     fi
 }
 
@@ -416,7 +416,7 @@ ensure_path_configured() {
 
     mkdir -p "$(dirname -- "$rc_file")"
     {
-        printf '\n# Added by BloodyContext installer\n'
+        printf '\n# Added by Kakera installer\n'
         printf '%s\n' "$rc_line"
     } >> "$rc_file"
     log "Added $BIN_DIR to PATH in $rc_file"
@@ -424,34 +424,34 @@ ensure_path_configured() {
 }
 
 run_uninstall() {
-    bin_path="$BIN_DIR/bloodycontext"
-    log "Uninstalling BloodyContext..."
+    bin_path="$BIN_DIR/kakera"
+    log "Uninstalling Kakera..."
 
     active_bin=""
     if [ -x "$bin_path" ]; then
         active_bin="$bin_path"
-    elif command -v bloodycontext >/dev/null 2>&1; then
-        active_bin="$(command -v bloodycontext)"
+    elif command -v kakera >/dev/null 2>&1; then
+        active_bin="$(command -v kakera)"
     fi
 
     if [ -n "$active_bin" ]; then
         if [ "$DRY_RUN" -eq 1 ]; then
             log "[dry-run] Would run: $active_bin uninstall"
         else
-            log "Surgically removing BloodyContext from detected coding agents..."
+            log "Surgically removing Kakera from detected coding agents..."
             "$active_bin" uninstall || warn "Harness uninstall reported an issue; continuing cleanup"
         fi
     else
-        warn "bloodycontext binary not found; skipping automated coding-agent config cleanup"
+        warn "kakera binary not found; skipping automated coding-agent config cleanup"
     fi
 
     for target in \
         "$bin_path" \
-        "$DATA_DIR/skills/bloodycontext/SKILL.md" \
-        "$HOME/.claude/skills/bloodycontext/SKILL.md" \
-        "$HOME/.codex/skills/bloodycontext/SKILL.md" \
-        "$HOME/.cursor/skills/bloodycontext/SKILL.md" \
-        "$HOME/.gemini/config/skills/bloodycontext/SKILL.md"
+        "$DATA_DIR/skills/kakera/SKILL.md" \
+        "$HOME/.claude/skills/kakera/SKILL.md" \
+        "$HOME/.codex/skills/kakera/SKILL.md" \
+        "$HOME/.cursor/skills/kakera/SKILL.md" \
+        "$HOME/.gemini/config/skills/kakera/SKILL.md"
     do
         if [ -e "$target" ] || [ -L "$target" ]; then
             if [ "$DRY_RUN" -eq 1 ]; then
@@ -491,15 +491,15 @@ main() {
         exit 0
     fi
 
-    TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bloodycontext-install.XXXXXX")"
+    TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kakera-install.XXXXXX")"
     STAGED_BIN=""
     SKILL_SOURCE=""
     PATH_UPDATED_RC=""
     LOCAL_REPO=""
 
     if LOCAL_REPO="$(detect_local_repo)"; then
-        log "Detected local BloodyContext repository at $LOCAL_REPO"
-        SKILL_SOURCE="$LOCAL_REPO/skills/bloodycontext/SKILL.md"
+        log "Detected local Kakera repository at $LOCAL_REPO"
+        SKILL_SOURCE="$LOCAL_REPO/skills/kakera/SKILL.md"
     fi
 
     if [ -z "$LOCAL_REPO" ] && [ "$FROM_SOURCE" -eq 0 ] && [ -z "$SRC_REF" ]; then
@@ -533,13 +533,13 @@ or re-run this installer with --install-blood to install the SHA-256-verified Bl
             if [ "$DRY_RUN" -eq 1 ]; then
                 log "[dry-run] Would clone $REPO_URL${SRC_REF:+ (ref: $SRC_REF)} into temporary workspace"
             else
-                log "Cloning BloodyContext from $REPO_URL..."
+                log "Cloning Kakera from $REPO_URL..."
                 if [ -n "$SRC_REF" ]; then
                     git clone --depth 1 --branch "$SRC_REF" "$REPO_URL" "$SRC_DIR"
                 else
                     git clone --depth 1 "$REPO_URL" "$SRC_DIR"
                 fi
-                SKILL_SOURCE="$SRC_DIR/skills/bloodycontext/SKILL.md"
+                SKILL_SOURCE="$SRC_DIR/skills/kakera/SKILL.md"
             fi
         else
             if [ -d "$SRC_DIR/.blood_db" ] && [ -w "$SRC_DIR/.blood_db" ]; then
@@ -551,11 +551,11 @@ or re-run this installer with --install-blood to install the SHA-256-verified Bl
             fi
         fi
 
-        STAGED_BIN="$TMP_DIR/bloodycontext"
+        STAGED_BIN="$TMP_DIR/kakera"
         if [ "$DRY_RUN" -eq 1 ]; then
             log "[dry-run] Would build native binary with: $BLOOD_EXE --db $DB_DIR build -o $STAGED_BIN (from pkg/cli)"
         else
-            log "Building native BloodyContext binary (zero external deps, zero FFI)..."
+            log "Building native Kakera binary (zero external deps, zero FFI)..."
             (
                 cd -- "$SRC_DIR/pkg/cli" || exit 1
                 "$BLOOD_EXE" --db "$DB_DIR" build -o "$STAGED_BIN"
@@ -564,12 +564,12 @@ or re-run this installer with --install-blood to install the SHA-256-verified Bl
         fi
     fi
 
-    BIN_PATH="$BIN_DIR/bloodycontext"
+    BIN_PATH="$BIN_DIR/kakera"
     if [ "$DRY_RUN" -eq 1 ]; then
         log "[dry-run] Would install binary atomically -> $BIN_PATH"
     else
         mkdir -p "$BIN_DIR"
-        STAGE_TARGET="$BIN_DIR/.bloodycontext.tmp.$$"
+        STAGE_TARGET="$BIN_DIR/.kakera.tmp.$$"
         cp "$STAGED_BIN" "$STAGE_TARGET"
         chmod 755 "$STAGE_TARGET"
         mv -f "$STAGE_TARGET" "$BIN_PATH"
@@ -591,13 +591,13 @@ or re-run this installer with --install-blood to install the SHA-256-verified Bl
                 log "[dry-run] Would run: $BIN_PATH setup --bin $BIN_PATH"
             fi
         else
-            log "Auto-discovering coding agents and wiring BloodyContext MCP..."
+            log "Auto-discovering coding agents and wiring Kakera MCP..."
             setup_out="$("$BIN_PATH" setup --bin "$BIN_PATH")"
             printf '%s\n' "$setup_out"
-            log "Original agent configs were backed up once to $HOME/.bloodycontext/backups.json"
+            log "Original agent configs were backed up once to $HOME/.kakera/backups.json"
         fi
     else
-        log "Skipping coding-agent MCP wiring (--no-setup). Wire later via: bloodycontext setup"
+        log "Skipping coding-agent MCP wiring (--no-setup). Wire later via: kakera setup"
     fi
 
     if [ "$RUN_DOCTOR" -eq 1 ]; then
@@ -612,7 +612,7 @@ or re-run this installer with --install-blood to install the SHA-256-verified Bl
     cat <<EOF
 
 ========================================================================
-BloodyContext is installed and ready!
+Kakera is installed and ready!
 ========================================================================
   Binary : $BIN_PATH
   Data   : $DATA_DIR
@@ -623,26 +623,26 @@ EOF
     cat <<'EOF'
 
 Quick Commands:
-  bloodycontext --version                                # Verify installed version
-  bloodycontext doctor                                   # Live 87-tool MCP health check
-  bloodycontext bench                                    # Run 94-workload benchmark arena
-  bloodycontext coupling --path FILE --root .            # Git co-change coupling & bug-churn hotspots
-  bloodycontext explore --query "auth verification"      # One-shot grouped source + call paths
-  bloodycontext arch --root .                            # Tarjan cycles, Ca/Ce/I coupling & top hubs
-  bloodycontext flows --root . --max-flows 8             # Entry-point execution flows & criticality
-  bloodycontext hotspots --root . --min-lines 80         # Large-function & dead-symbol hotspots
-  bloodycontext contracts --root .                       # Cross-service HTTP/env/SQL/gRPC contracts
-  bloodycontext edit-context --path FILE --root .        # One-shot pre-edit bundle (snippet+callers+co-change)
-  bloodycontext verify-change --path FILE --root .       # Structural allow|warn|refuse gate + caller ack
-  bloodycontext trace-chain --from A --to B --root .     # Shortest call chain with line numbers
-  git diff | bloodycontext diff-impact                   # Zero-LLM diff blast radius, flows & hub risk
-  bloodycontext tour --format mermaid                    # Layer-ordered tour & Mermaid graph
-  bloodycontext export-vault --out ./vault --root .      # Obsidian vault + offline graph.html explorer
-  bloodycontext merge-memory --left A --right B --out M  # Git-branch ConceptGraph merge & conflict report
-  bloodycontext proxy --port 8787 --upstream 127.0.0.1:8000
-  bloodycontext wrap -- <your-coding-agent>              # Run any CLI agent via proxy
-  bloodycontext consolidate --dir <wal_dir>              # Sleep-consolidate into memory_bank.json
-  bloodycontext uninstall                                # Remove MCP entries from agents
+  kakera --version                                # Verify installed version
+  kakera doctor                                   # Live 87-tool MCP health check
+  kakera bench                                    # Run 94-workload benchmark arena
+  kakera coupling --path FILE --root .            # Git co-change coupling & bug-churn hotspots
+  kakera explore --query "auth verification"      # One-shot grouped source + call paths
+  kakera arch --root .                            # Tarjan cycles, Ca/Ce/I coupling & top hubs
+  kakera flows --root . --max-flows 8             # Entry-point execution flows & criticality
+  kakera hotspots --root . --min-lines 80         # Large-function & dead-symbol hotspots
+  kakera contracts --root .                       # Cross-service HTTP/env/SQL/gRPC contracts
+  kakera edit-context --path FILE --root .        # One-shot pre-edit bundle (snippet+callers+co-change)
+  kakera verify-change --path FILE --root .       # Structural allow|warn|refuse gate + caller ack
+  kakera trace-chain --from A --to B --root .     # Shortest call chain with line numbers
+  git diff | kakera diff-impact                   # Zero-LLM diff blast radius, flows & hub risk
+  kakera tour --format mermaid                    # Layer-ordered tour & Mermaid graph
+  kakera export-vault --out ./vault --root .      # Obsidian vault + offline graph.html explorer
+  kakera merge-memory --left A --right B --out M  # Git-branch ConceptGraph merge & conflict report
+  kakera proxy --port 8787 --upstream 127.0.0.1:8000
+  kakera wrap -- <your-coding-agent>              # Run any CLI agent via proxy
+  kakera consolidate --dir <wal_dir>              # Sleep-consolidate into memory_bank.json
+  kakera uninstall                                # Remove MCP entries from agents
 EOF
 }
 

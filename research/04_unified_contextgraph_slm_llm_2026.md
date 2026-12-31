@@ -1,7 +1,7 @@
-# Frontier Wave-4 Research & Ablation Proof: Unified Scale-Invariant ContextGraph (`BloodyContext v5`, `v0.0.4`)
+# Frontier Wave-4 Research & Ablation Proof: Unified Scale-Invariant ContextGraph (`Kakera v5`, `v0.0.4`)
 
 **Date:** 2026-12-31  
-**Target Release:** `v0.0.4` (`BloodyContext v5`, now `EngineConfig.default()`)  
+**Target Release:** `v0.0.4` (`Kakera v5`, now `EngineConfig.default()`)  
 **Primary Sources:**
 - **HippoRAG 2** (*"From RAG to Memory: Non-Parametric Continual Learning for Large Language Models"*, Gutiérrez et al., ICML/arXiv 2025) — dual-node associative Personalized PageRank (PPR) connecting entity/label nodes and episodic nodes in a single pass
 - **A-MEM** (*"A-MEM: Agentic Memory for LLM Agents"*, Xu et al., arXiv 2025) — Zettelkasten dynamic bi-directional memory linking and online attribute/badge evolution
@@ -14,7 +14,7 @@
 
 Previous context compilers split small local models (`SLM`, 4K–32K uncached windows) and frontier cached models (`LLM`, 128K–1M windows) into separate heuristics, and treated loaded/unloaded agent skills as raw transient text rather than connected memory nodes.
 
-**`BloodyContext v5`** replaces that split with a **single scale-invariant Unified ContextGraph Architecture**:
+**`Kakera v5`** replaces that split with a **single scale-invariant Unified ContextGraph Architecture**:
 
 ### 1.1 First-Class Categorized, Badged & Connected Graph Nodes
 Every turn, file, tool output, thought, decision, error, test pass, and skill lives in one typed `ContextGraph` backed losslessly by `MerkleStore`:
@@ -53,7 +53,7 @@ Added 4 Wave-4 workloads (`W37_Slm4kTurn1Recall`, `W38_Slm8kSkillLifecycle`, `W3
 
 ## 3. Final Verified 40-Workload Arena & Controlled Ablation Proof
 
-### Per-Workload `BloodyContext(v5)` vs `BloodyContext(v4)` Wins (Zero Regressions)
+### Per-Workload `Kakera(v5)` vs `Kakera(v4)` Wins (Zero Regressions)
 
 | Workload | `v4` Goldi / Rec / Cost / Tok | `v5` Goldi / Rec / Cost / Tok | Improvement |
 | :--- | :--- | :--- | :--- |
@@ -70,7 +70,7 @@ Added 4 Wave-4 workloads (`W37_Slm4kTurn1Recall`, `W38_Slm8kSkillLifecycle`, `W3
 
 | Configuration | Goldi | Goldi$ | Recall% | Fault% | Rot | Cost ($) | KVHit% | MeanTok |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`Full(BloodyContext-v5)`** | **`95.1`** | **`94.4`** | **`100.0%`** | **`0.0%`** | **`0.01`** | **`$1.1454`** | **`52.3%`** | **`2,102`** |
+| **`Full(Kakera-v5)`** | **`95.1`** | **`94.4`** | **`100.0%`** | **`0.0%`** | **`0.01`** | **`$1.1454`** | **`52.3%`** | **`2,102`** |
 | `-Unified_ContextGraph` | `95.1` | `94.4` | **`99.9%`** | `0.0%` | `0.01` | `$1.1566` (`+$0.0112`) | `52.3%` | `2,109` |
 | `-Unified_MCKP_Res` | **`95.0`** | **`94.3`** | **`99.9%`** | `0.0%` | `0.01` | `$1.1787` (`+$0.0333`) | `52.3%` | `2,125` |
 | `-LastKV_ChunkDistill` | `95.1` | `94.4` | **`99.9%`** | `0.0%` | `0.01` | `$1.1188` | `52.3%` | `2,087` |
@@ -87,5 +87,5 @@ Added 4 Wave-4 workloads (`W37_Slm4kTurn1Recall`, `W38_Slm8kSkillLifecycle`, `W3
 | `-LazySweep` | `94.2` | `93.5` | `100.0%` | `0.0%` | `0.02` | `$1.3274` | `44.5%` | `1,755` |
 
 - **Paired Exact Two-Sided McNemar (790 turns):**
-  - `BloodyContext(v5)` vs `B3:ObsMask(M=10)`: **`wins=65, losses=0, p=0.000000`** (`significant at p < 0.05`)
-  - `BloodyContext(v5)` vs `B6:HeadroomCrush`: **`wins=12, losses=0, p=0.000488`** (`significant at p < 0.05`)
+  - `Kakera(v5)` vs `B3:ObsMask(M=10)`: **`wins=65, losses=0, p=0.000000`** (`significant at p < 0.05`)
+  - `Kakera(v5)` vs `B6:HeadroomCrush`: **`wins=12, losses=0, p=0.000488`** (`significant at p < 0.05`)

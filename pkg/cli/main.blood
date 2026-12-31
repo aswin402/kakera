@@ -1,6 +1,6 @@
-namespace bloodycontext.cli
+namespace kakera.cli
 
-// Thin Native Blood CLI Binary (`bloodycontext`) exposing:
+// Thin Native Blood CLI Binary (`kakera`) exposing:
 //   - `bench`        : Run full 94-workload x 27-strategy arena (4K SLM -> 1M LLM) + paired McNemar significance
 //   - `ablate`       : Run 40-layer controlled ablation matrix across all 94 workloads
 //   - `stress`       : Run adversarial, UTF-8, erasure, SLM, v17 Observational/Temporal, v16 Flows & Frontier 2026 stress checks
@@ -40,76 +40,76 @@ priv fn has_flag(args: [str], flag: str) -> bool {
 }
 
 priv fn resolve_default_bin(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.Env.var("BLOODYCONTEXT_BIN") is .Some(env_bin) {
+    if std.sys.Env.var("KAKERA_BIN") is .Some(env_bin) {
         if !env_bin.trim().is_empty() { return env_bin.trim().clone() }
     }
-    let installed = std.path.join(home, ".local/bin/bloodycontext")
+    let installed = std.path.join(home, ".local/bin/kakera")
     if (try std.sys.Fs.exists(installed)).ok() ?? false {
         return installed
     }
-    if (try std.sys.Fs.exists("./target/bloodycontext")).ok() ?? false {
-        return "./target/bloodycontext"
+    if (try std.sys.Fs.exists("./target/kakera")).ok() ?? false {
+        return "./target/kakera"
     }
-    "bloodycontext"
+    "kakera"
 }
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let msg = """
-bloodycontext 0.1.6 — Native Blood 0.0.24 Stack-Graph CodeGraph + Observational Memory + Temporal Coupling + ChangeContract v17 Compiler (4K SLM -> 1M LLM)
+kakera 0.2.0 — Native Blood 0.0.24 Stack-Graph CodeGraph + Observational Memory + Temporal Coupling + ChangeContract v17 Compiler (4K SLM -> 1M LLM)
 
 USAGE:
-  bloodycontext bench                                      Run 94-workload arena + paired McNemar
-  bloodycontext ablate                                     Run 40-layer controlled ablations
-  bloodycontext stress                                     Run adversarial / v17 Observational & Temporal / v16 Flows & ChangeContract / SLM stress checks
-  bloodycontext explore --query Q [--root DIR] [--max-tokens N] [--max-hops H]
-  bloodycontext diff-impact [--diff FILE] [--root DIR] [--max-hops H]
-  bloodycontext tour [--root DIR] [--max-steps N] [--max-tokens N] [--format text|json|mermaid]
-  bloodycontext arch [--root DIR]                          Tarjan file cycles, Ca/Ce/I coupling, hubs & SDP violations
-  bloodycontext trace-chain --from A --to B [--root DIR] [--max-depth D]
-  bloodycontext flows [--root DIR] [--filter CSV] [--max-flows N] [--max-depth D]
-  bloodycontext hotspots [--root DIR] [--min-lines N] [--max-results N]
-  bloodycontext contracts [--root DIR]                     Cross-service HTTP/env/SQL/gRPC provider-consumer contracts
-  bloodycontext coupling [--path FILE] [--root DIR] [--commits N] [--min-prob P]
-  bloodycontext edit-context --path FILE [--symbol SYM] [--root DIR] [--max-tokens N]
-  bloodycontext verify-change --path FILE [--symbol SYM] [--ack CSV] [--root DIR]
-  bloodycontext merge-memory --left A.json --right B.json --out M.json
-  bloodycontext export-vault --out DIR [--wal DIR] [--root DIR] [--no-codegraph]
-  bloodycontext demo-tools                                 Demonstrate SDK + ContextGraph v17 + Observations + ChangeContracts + Concepts + Hyperedges tools
-  bloodycontext mcp [--tool-profile full|core|minimal] [--wire-format json|compact] [--tools CSV] [--tool-prefix P] [--model M] [--workspace-root DIR] [--read-only] [--max-namespaces N]
-  bloodycontext mcp-proxy [--model M] -- SERVER_CMD [ARGS...]
-  bloodycontext squeeze [--save-dir DIR] [--min-chars N]   Native stdin -> stdout shell output squeezer
-  bloodycontext hook pre-tool-use [--mode enrich|nudge|deny] [--bin PATH]
-  bloodycontext hook post-tool-use [--model M]             Compress PostToolUse hook JSON on stdin -> stdout
-  bloodycontext hook user-prompt-submit [--model M]        Compress pasted context while preserving user ask verbatim
-  bloodycontext setup [--bin PATH] [--dry-run]             Auto-discover coding agents & surgically wire MCP
-  bloodycontext uninstall                                  Surgically remove bloodycontext from agent configs
-  bloodycontext doctor [--bin PATH]                        Inspect detected agents + live MCP handshake probe
-  bloodycontext proxy [--host IP] [--port P] [--upstream HOST:PORT] [--model M] [--mode auto|cache|token] [--budget USD] [--admin-token T]
-  bloodycontext learn --dir WAL_DIR [--scope S] [--max-rules N]
-  bloodycontext consolidate --dir WAL_DIR [--bank FILE] [--session ID]
-  bloodycontext wrap [--host IP] [--port P] -- CMD [ARGS...]
-  bloodycontext eval --trace PATH [--format auto|jsonl|locomo|longmemeval] [--model M]
+  kakera bench                                      Run 94-workload arena + paired McNemar
+  kakera ablate                                     Run 40-layer controlled ablations
+  kakera stress                                     Run adversarial / v17 Observational & Temporal / v16 Flows & ChangeContract / SLM stress checks
+  kakera explore --query Q [--root DIR] [--max-tokens N] [--max-hops H]
+  kakera diff-impact [--diff FILE] [--root DIR] [--max-hops H]
+  kakera tour [--root DIR] [--max-steps N] [--max-tokens N] [--format text|json|mermaid]
+  kakera arch [--root DIR]                          Tarjan file cycles, Ca/Ce/I coupling, hubs & SDP violations
+  kakera trace-chain --from A --to B [--root DIR] [--max-depth D]
+  kakera flows [--root DIR] [--filter CSV] [--max-flows N] [--max-depth D]
+  kakera hotspots [--root DIR] [--min-lines N] [--max-results N]
+  kakera contracts [--root DIR]                     Cross-service HTTP/env/SQL/gRPC provider-consumer contracts
+  kakera coupling [--path FILE] [--root DIR] [--commits N] [--min-prob P]
+  kakera edit-context --path FILE [--symbol SYM] [--root DIR] [--max-tokens N]
+  kakera verify-change --path FILE [--symbol SYM] [--ack CSV] [--root DIR]
+  kakera merge-memory --left A.json --right B.json --out M.json
+  kakera export-vault --out DIR [--wal DIR] [--root DIR] [--no-codegraph]
+  kakera demo-tools                                 Demonstrate SDK + ContextGraph v17 + Observations + ChangeContracts + Concepts + Hyperedges tools
+  kakera mcp [--tool-profile full|core|minimal] [--wire-format json|compact] [--tools CSV] [--tool-prefix P] [--model M] [--workspace-root DIR] [--read-only] [--max-namespaces N]
+  kakera mcp-proxy [--model M] -- SERVER_CMD [ARGS...]
+  kakera squeeze [--save-dir DIR] [--min-chars N]   Native stdin -> stdout shell output squeezer
+  kakera hook pre-tool-use [--mode enrich|nudge|deny] [--bin PATH]
+  kakera hook post-tool-use [--model M]             Compress PostToolUse hook JSON on stdin -> stdout
+  kakera hook user-prompt-submit [--model M]        Compress pasted context while preserving user ask verbatim
+  kakera setup [--bin PATH] [--dry-run]             Auto-discover coding agents & surgically wire MCP
+  kakera uninstall                                  Surgically remove kakera from agent configs
+  kakera doctor [--bin PATH]                        Inspect detected agents + live MCP handshake probe
+  kakera proxy [--host IP] [--port P] [--upstream HOST:PORT] [--model M] [--mode auto|cache|token] [--budget USD] [--admin-token T]
+  kakera learn --dir WAL_DIR [--scope S] [--max-rules N]
+  kakera consolidate --dir WAL_DIR [--bank FILE] [--session ID]
+  kakera wrap [--host IP] [--port P] -- CMD [ARGS...]
+  kakera eval --trace PATH [--format auto|jsonl|locomo|longmemeval] [--model M]
 """
     std.sys.Stdio.write_out("$msg\n")?
 }
 
-priv fn run_demo_tools() -> str needs { bloodycontext.adapters.PatternMatcher } {
-    let eng = bloodycontext.engine.Engine.new(
-        bloodycontext.ModelSpec.anthropic_200k(),
-        bloodycontext.EngineConfig.default(),
+priv fn run_demo_tools() -> str needs { kakera.adapters.PatternMatcher } {
+    let eng = kakera.engine.Engine.new(
+        kakera.ModelSpec.anthropic_200k(),
+        kakera.EngineConfig.default(),
     )
-    eng.set_system_prompt("You are BloodyContext demo.")
+    eng.set_system_prompt("You are Kakera demo.")
     let _ = eng.ingest(.UserMessage { text: "Verify Ed25519 JWT signing in src/auth.rs", constraints: ["No unsafe"], pin: true })
     let out1 = eng.execute_tool(.RecordDecision {
         topic: "jwt_alg", choice: "Ed25519", rationale: "Fast constant-time verification", tags: ["crypto", "auth"]
     })
     let out2 = eng.execute_tool(.ForecastContextBudget { growth_tokens_per_turn: 450.0 })
     let out3 = eng.execute_tool(.GetStats)
-    "=== BloodyContext Demo Tools ===\n1. record_decision: ${out1.summary}\n2. forecast_context_budget: ${out2.summary}\n3. get_stats: ${out3.payload_json}\n"
+    "=== Kakera Demo Tools ===\n1. record_decision: ${out1.summary}\n2. forecast_context_budget: ${out2.summary}\n3. get_stats: ${out3.payload_json}\n"
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, bloodycontext.adapters.PatternMatcher.Literal } {
+    provide { std.sys.Host, kakera.adapters.PatternMatcher.Literal } {
         try {
             let args = std.os.args()
             if args.is_empty() || has_flag(args, "--help") || has_flag(args, "-h") {
@@ -118,45 +118,45 @@ pub fn main() -> u8 {
             }
             let cmd = args[0]
             if cmd == "--version" || cmd == "-V" || cmd == "version" {
-                std.sys.Stdio.write_out("bloodycontext 0.1.6\n")?
+                std.sys.Stdio.write_out("kakera 0.2.0\n")?
                 return 0
             }
             match cmd {
                 "bench" => {
-                    let (_, rep) = bloodycontext.bench.run_full_benchmark_suite()
+                    let (_, rep) = kakera.bench.run_full_benchmark_suite()
                     std.sys.Stdio.write_out(rep)?
                 }
                 "ablate" => {
-                    let rep = bloodycontext.bench.run_ablation_suite()
+                    let rep = kakera.bench.run_ablation_suite()
                     std.sys.Stdio.write_out(rep)?
                 }
                 "stress" => {
-                    let wls = bloodycontext.bench.generate_all_workloads()
+                    let wls = kakera.bench.generate_all_workloads()
                     let stress_idxs: Vec<u64> = [1, 3, 5, 10, 19, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93]
-                    let results: Vec<bloodycontext.bench.StrategyMetrics> = []
+                    let results: Vec<kakera.bench.StrategyMetrics> = []
                     for idx in stress_idxs {
                         if idx < wls.len() {
-                            let (m, _) = bloodycontext.bench.run_engine_on_workload(
-                                "BloodyContext(v17)", bloodycontext.EngineConfig.default(), wls[idx]
+                            let (m, _) = kakera.bench.run_engine_on_workload(
+                                "Kakera(v17)", kakera.EngineConfig.default(), wls[idx]
                             )
                             results.push(move m)
                         }
                     }
-                    let txt = "=== BloodyContext Stress Verification (${results.len()} High-Risk, v17 Observational/Temporal, v16 Flows/ChangeContract, v15 ConceptGraph & SLM Workloads) ===\n\n"
-                    txt.push(bloodycontext.bench.format_leaderboard(results))
+                    let txt = "=== Kakera Stress Verification (${results.len()} High-Risk, v17 Observational/Temporal, v16 Flows/ChangeContract, v15 ConceptGraph & SLM Workloads) ===\n\n"
+                    txt.push(kakera.bench.format_leaderboard(results))
                     std.sys.Stdio.write_out(txt)?
                 }
                 "explore" => {
                     let q = find_flag_value(args, "--query", "")
                     if q.is_empty() {
-                        std.sys.Stdio.eprintln("usage: bloodycontext explore --query Q [--root DIR] [--max-tokens N] [--max-hops H]")
+                        std.sys.Stdio.eprintln("usage: kakera explore --query Q [--root DIR] [--max-tokens N] [--max-hops H]")
                         return 2
                     }
                     let root = find_flag_value(args, "--root", ".")
                     let max_t = (try std.num.parse_u64(find_flag_value(args, "--max-tokens", "1600"))).ok() ?? 1_600
                     let max_h = (try std.num.parse_u64(find_flag_value(args, "--max-hops", "2"))).ok() ?? 2
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
                     let rep = cache.explore_code(jail, q, max_t, max_h)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -170,8 +170,8 @@ pub fn main() -> u8 {
                     } else {
                         std.sys.Stdio.read_all_bytes(4_194_304)?.to_str()?
                     }
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
                     let rep = cache.diff_impact(jail, raw_diff, max_h)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -181,8 +181,8 @@ pub fn main() -> u8 {
                     let max_s = (try std.num.parse_u64(find_flag_value(args, "--max-steps", "10"))).ok() ?? 10
                     let max_t = (try std.num.parse_u64(find_flag_value(args, "--max-tokens", "1000"))).ok() ?? 1_000
                     let fmt = std.text.ascii_lower_str(find_flag_value(args, "--format", "text"))
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
                     let rep = cache.guided_tour(jail, max_s, max_t)
                     if fmt == "mermaid" {
                         std.sys.Stdio.write_out(rep.mermaid_diagram)?
@@ -190,7 +190,7 @@ pub fn main() -> u8 {
                         let out = std.json.encode(rep)
                         std.sys.Stdio.write_out("$out\n")?
                     } else {
-                        let txt = "=== BloodyContext Guided Tour (${rep.steps.len()} steps, ${rep.files_indexed} files, ${rep.used_tokens}/${rep.budget_tokens} tok) ===\n"
+                        let txt = "=== Kakera Guided Tour (${rep.steps.len()} steps, ${rep.files_indexed} files, ${rep.used_tokens}/${rep.budget_tokens} tok) ===\n"
                         for st in rep.steps {
                             let syms = if st.key_symbols.is_empty() { "-" } else { std.text.join(st.key_symbols, ", ") }
                             txt.push("${st.order}. [${st.layer}] ${st.rel_path} — ${st.explanation} | syms: $syms\n")
@@ -200,8 +200,8 @@ pub fn main() -> u8 {
                 }
                 "arch" => {
                     let root = find_flag_value(args, "--root", ".")
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
                     let rep = cache.analyze_architecture(jail)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -210,13 +210,13 @@ pub fn main() -> u8 {
                     let from_q = find_flag_value(args, "--from", "")
                     let to_q = find_flag_value(args, "--to", "")
                     if from_q.is_empty() || to_q.is_empty() {
-                        std.sys.Stdio.eprintln("usage: bloodycontext trace-chain --from FILE_OR_SYM --to FILE_OR_SYM [--root DIR] [--max-depth D]")
+                        std.sys.Stdio.eprintln("usage: kakera trace-chain --from FILE_OR_SYM --to FILE_OR_SYM [--root DIR] [--max-depth D]")
                         return 2
                     }
                     let root = find_flag_value(args, "--root", ".")
                     let max_d = (try std.num.parse_u64(find_flag_value(args, "--max-depth", "5"))).ok() ?? 5
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
                     let rep = cache.trace_call_chain(jail, from_q, to_q, max_d)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -233,8 +233,8 @@ pub fn main() -> u8 {
                     }
                     let max_f = (try std.num.parse_u64(find_flag_value(args, "--max-flows", "12"))).ok() ?? 12
                     let max_d = (try std.num.parse_u64(find_flag_value(args, "--max-depth", "4"))).ok() ?? 4
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
                     let rep = cache.trace_execution_flows(jail, filt, max_f, max_d)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -243,16 +243,16 @@ pub fn main() -> u8 {
                     let root = find_flag_value(args, "--root", ".")
                     let min_l = (try std.num.parse_u64(find_flag_value(args, "--min-lines", "80"))).ok() ?? 80
                     let max_r = (try std.num.parse_u64(find_flag_value(args, "--max-results", "20"))).ok() ?? 20
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
                     let rep = cache.detect_code_hotspots(jail, min_l, max_r)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
                 }
                 "contracts" => {
                     let root = find_flag_value(args, "--root", ".")
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
                     let rep = cache.analyze_contracts(jail)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -263,11 +263,11 @@ pub fn main() -> u8 {
                     let p_opt: Option<str> = if p.trim().is_empty() { .None } else { .Some(p.clone()) }
                     let commits = (try std.num.parse_u64(find_flag_value(args, "--commits", "200"))).ok() ?? 200
                     let min_p = (try std.num.parse_f64(find_flag_value(args, "--min-prob", "0.40"))).ok() ?? 0.40
-                    let raw_log = bloodycontext.server.collect_git_log_text(root, commits)
-                    let tg = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(raw_log, 30)
+                    let raw_log = kakera.server.collect_git_log_text(root, commits)
+                    let tg = kakera.governance.TemporalCouplingGraph.parse_git_log(raw_log, 30)
                     let static_nbrs: Vec<str> = if !p.trim().is_empty() {
-                        let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                        let cache = bloodycontext.store.CodeGraphCache.new(root)
+                        let jail = kakera.store.WorkspaceJail.new(root, true)
+                        let cache = kakera.store.CodeGraphCache.new(root)
                         cache.static_neighbors_for(jail, p)
                     } else { [] }
                     let rep = tg.analyze(p_opt, static_nbrs, min_p, 12)
@@ -277,18 +277,18 @@ pub fn main() -> u8 {
                 "edit-context" => {
                     let p = find_flag_value(args, "--path", "")
                     if p.is_empty() {
-                        std.sys.Stdio.eprintln("usage: bloodycontext edit-context --path FILE [--symbol SYM] [--root DIR] [--max-tokens N]")
+                        std.sys.Stdio.eprintln("usage: kakera edit-context --path FILE [--symbol SYM] [--root DIR] [--max-tokens N]")
                         return 2
                     }
                     let root = find_flag_value(args, "--root", ".")
                     let sym_s = find_flag_value(args, "--symbol", "")
                     let sym_opt: Option<str> = if sym_s.trim().is_empty() { .None } else { .Some(move sym_s) }
                     let max_t = (try std.num.parse_u64(find_flag_value(args, "--max-tokens", "1200"))).ok() ?? 1_200
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
-                    let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.default())
-                    let glog = bloodycontext.server.collect_git_log_text(root, 200)
-                    if !glog.is_empty() { eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(glog, 30) }
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
+                    let eng = kakera.engine.Engine.new(kakera.ModelSpec.anthropic_200k(), kakera.EngineConfig.default())
+                    let glog = kakera.server.collect_git_log_text(root, 200)
+                    if !glog.is_empty() { eng.gov.temporal = kakera.governance.TemporalCouplingGraph.parse_git_log(glog, 30) }
                     let rep = cache.get_editing_context(jail, eng, p, sym_opt, max_t)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -296,7 +296,7 @@ pub fn main() -> u8 {
                 "verify-change" => {
                     let p = find_flag_value(args, "--path", "")
                     if p.is_empty() {
-                        std.sys.Stdio.eprintln("usage: bloodycontext verify-change --path FILE [--symbol SYM] [--ack CSV] [--root DIR]")
+                        std.sys.Stdio.eprintln("usage: kakera verify-change --path FILE [--symbol SYM] [--ack CSV] [--root DIR]")
                         return 2
                     }
                     let root = find_flag_value(args, "--root", ".")
@@ -310,11 +310,11 @@ pub fn main() -> u8 {
                             if !t.is_empty() { acks.push(t.clone()) }
                         }
                     }
-                    let jail = bloodycontext.store.WorkspaceJail.new(root, true)
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
-                    let eng = bloodycontext.engine.Engine.new(bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.default())
-                    let glog = bloodycontext.server.collect_git_log_text(root, 200)
-                    if !glog.is_empty() { eng.gov.temporal = bloodycontext.governance.TemporalCouplingGraph.parse_git_log(glog, 30) }
+                    let jail = kakera.store.WorkspaceJail.new(root, true)
+                    let cache = kakera.store.CodeGraphCache.new(root)
+                    let eng = kakera.engine.Engine.new(kakera.ModelSpec.anthropic_200k(), kakera.EngineConfig.default())
+                    let glog = kakera.server.collect_git_log_text(root, 200)
+                    if !glog.is_empty() { eng.gov.temporal = kakera.governance.TemporalCouplingGraph.parse_git_log(glog, 30) }
                     let rep = cache.verify_change_contract(jail, mut eng, p, sym_opt, .None, acks)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
@@ -325,18 +325,18 @@ pub fn main() -> u8 {
                     let right_p = find_flag_value(args, "--right", "")
                     let out_p = find_flag_value(args, "--out", "")
                     if left_p.is_empty() || right_p.is_empty() || out_p.is_empty() {
-                        std.sys.Stdio.eprintln("usage: bloodycontext merge-memory --left A.json --right B.json --out MERGED.json")
+                        std.sys.Stdio.eprintln("usage: kakera merge-memory --left A.json --right B.json --out MERGED.json")
                         return 2
                     }
                     let rep = try {
-                        bloodycontext.store.merge_knowledge_files(left_p, right_p, out_p)?
+                        kakera.store.merge_knowledge_files(left_p, right_p, out_p)?
                     } catch {
                         std.sys.IoError { .. } => {
-                            std.sys.Stdio.eprintln("bloodycontext merge-memory: I/O error merging $left_p and $right_p")
+                            std.sys.Stdio.eprintln("kakera merge-memory: I/O error merging $left_p and $right_p")
                             return 1
                         }
                         e => {
-                            std.sys.Stdio.eprintln("bloodycontext merge-memory: ${std.text.show(e)}")
+                            std.sys.Stdio.eprintln("kakera merge-memory: ${std.text.show(e)}")
                             return 1
                         }
                     }
@@ -346,7 +346,7 @@ pub fn main() -> u8 {
                 "export-vault" => {
                     let out_dir = find_flag_value(args, "--out", "")
                     if out_dir.is_empty() {
-                        std.sys.Stdio.eprintln("usage: bloodycontext export-vault --out DIR [--wal DIR] [--root DIR] [--no-codegraph]")
+                        std.sys.Stdio.eprintln("usage: kakera export-vault --out DIR [--wal DIR] [--root DIR] [--no-codegraph]")
                         return 2
                     }
                     let wal_dir = find_flag_value(args, "--wal", "")
@@ -354,41 +354,41 @@ pub fn main() -> u8 {
                     let no_cg = has_flag(args, "--no-codegraph")
                     let eng = if !wal_dir.is_empty() {
                         let pe = try {
-                            bloodycontext.store.PersistentEngine.open(
-                                wal_dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.default()
+                            kakera.store.PersistentEngine.open(
+                                wal_dir, kakera.ModelSpec.anthropic_200k(), kakera.EngineConfig.default()
                             )?
                         } catch {
                             std.sys.IoError { .. } => {
-                                std.sys.Stdio.eprintln("bloodycontext export-vault: failed to open WAL dir $wal_dir")
+                                std.sys.Stdio.eprintln("kakera export-vault: failed to open WAL dir $wal_dir")
                                 return 1
                             }
                             e => {
-                                std.sys.Stdio.eprintln("bloodycontext export-vault: ${std.text.show(e)}")
+                                std.sys.Stdio.eprintln("kakera export-vault: ${std.text.show(e)}")
                                 return 1
                             }
                         }
                         pe.engine
                     } else {
-                        bloodycontext.engine.Engine.new(
-                            bloodycontext.ModelSpec.anthropic_200k(),
-                            bloodycontext.EngineConfig.default(),
+                        kakera.engine.Engine.new(
+                            kakera.ModelSpec.anthropic_200k(),
+                            kakera.EngineConfig.default(),
                         )
                     }
-                    let cache = bloodycontext.store.CodeGraphCache.new(root)
-                    let jail_opt: Option<bloodycontext.store.WorkspaceJail> = if no_cg {
+                    let cache = kakera.store.CodeGraphCache.new(root)
+                    let jail_opt: Option<kakera.store.WorkspaceJail> = if no_cg {
                         .None
                     } else {
-                        .Some(bloodycontext.store.WorkspaceJail.new(root, true))
+                        .Some(kakera.store.WorkspaceJail.new(root, true))
                     }
                     let rep = try {
-                        bloodycontext.store.export_obsidian_vault(out_dir, mut eng, mut cache, jail_opt)?
+                        kakera.store.export_obsidian_vault(out_dir, mut eng, mut cache, jail_opt)?
                     } catch {
                         std.sys.IoError { .. } => {
-                            std.sys.Stdio.eprintln("bloodycontext export-vault: I/O error writing $out_dir")
+                            std.sys.Stdio.eprintln("kakera export-vault: I/O error writing $out_dir")
                             return 1
                         }
                         e => {
-                            std.sys.Stdio.eprintln("bloodycontext export-vault: ${std.text.show(e)}")
+                            std.sys.Stdio.eprintln("kakera export-vault: ${std.text.show(e)}")
                             return 1
                         }
                     }
@@ -400,9 +400,9 @@ pub fn main() -> u8 {
                     std.sys.Stdio.write_out(txt)?
                 }
                 "mcp" => {
-                    let env_profile = std.sys.Env.var("BLOODYCONTEXT_TOOL_PROFILE") ?? "full"
-                    let env_wire = std.sys.Env.var("BLOODYCONTEXT_WIRE_FORMAT") ?? "json"
-                    let env_tools = std.sys.Env.var("BLOODYCONTEXT_MCP_TOOLS") ?? ""
+                    let env_profile = std.sys.Env.var("KAKERA_TOOL_PROFILE") ?? "full"
+                    let env_wire = std.sys.Env.var("KAKERA_WIRE_FORMAT") ?? "json"
+                    let env_tools = std.sys.Env.var("KAKERA_MCP_TOOLS") ?? ""
                     let tools_csv = find_flag_value(args, "--tools", env_tools)
                     let allowed: Vec<str> = []
                     if !tools_csv.trim().is_empty() {
@@ -411,8 +411,8 @@ pub fn main() -> u8 {
                             if !tt.is_empty() { allowed.push(tt.clone()) }
                         }
                     }
-                    let cfg = bloodycontext.server.McpConfig {
-                        tool_prefix: find_flag_value(args, "--tool-prefix", "bloodycontext_")
+                    let cfg = kakera.server.McpConfig {
+                        tool_prefix: find_flag_value(args, "--tool-prefix", "kakera_")
                         model_preset: find_flag_value(args, "--model", "anthropic-200k")
                         max_namespaces: (try std.num.parse_u64(find_flag_value(args, "--max-namespaces", "256"))).ok() ?? 256
                         cache_salt_secret: find_flag_value(args, "--cache-salt-secret", "")
@@ -422,8 +422,8 @@ pub fn main() -> u8 {
                         allowed_tools: move allowed
                         wire_format: find_flag_value(args, "--wire-format", env_wire)
                     }
-                    let srv = bloodycontext.server.McpServer.new(cfg)
-                    let glog = bloodycontext.server.collect_git_log_text(srv.config.workspace_root, 200)
+                    let srv = kakera.server.McpServer.new(cfg)
+                    let glog = kakera.server.collect_git_log_text(srv.config.workspace_root, 200)
                     if !glog.is_empty() { srv.with_git_log(glog) }
                     srv.serve_stdio()?
                 }
@@ -434,19 +434,19 @@ pub fn main() -> u8 {
                         if args[i] == "--" && i + 1 < args.len() { cmd_idx = i + 1; break }
                     }
                     if cmd_idx == 0 {
-                        std.sys.Stdio.eprintln("usage: bloodycontext mcp-proxy [--model M] -- <mcp-server-cmd> [args...]")
+                        std.sys.Stdio.eprintln("usage: kakera mcp-proxy [--model M] -- <mcp-server-cmd> [args...]")
                         return 2
                     }
                     let c_args: Vec<str> = []
                     for j in (cmd_idx + 1)..args.len() { c_args.push(args[j].clone()) }
-                    bloodycontext.server.serve_mcp_proxy(args[cmd_idx], c_args, model)?
+                    kakera.server.serve_mcp_proxy(args[cmd_idx], c_args, model)?
                 }
                 "squeeze" => {
                     let home = std.sys.Env.var("HOME") ?? "."
-                    let def_dir = std.path.join(home, ".bloodycontext/outputs")
+                    let def_dir = std.path.join(home, ".kakera/outputs")
                     let save_dir = find_flag_value(args, "--save-dir", def_dir)
                     let min_c = (try std.num.parse_u64(find_flag_value(args, "--min-chars", "4000"))).ok() ?? 4_000
-                    return bloodycontext.server.run_squeeze_stdin(save_dir, min_c)?
+                    return kakera.server.run_squeeze_stdin(save_dir, min_c)?
                 }
                 "hook" => {
                     let hook_kind = if args.len() > 1 && !args[1].starts_with("--") { args[1] } else { "post-tool-use" }
@@ -456,9 +456,9 @@ pub fn main() -> u8 {
                     let mode = find_flag_value(args, "--mode", "enrich")
                     let raw_in = std.sys.Stdio.read_all_bytes(4_194_304)?.to_str()?
                     let out_json = match hook_kind {
-                        "pre-tool-use" => bloodycontext.server.process_pre_tool_use_hook_ex(raw_in, bin, mode)
-                        "user-prompt-submit" => bloodycontext.server.process_user_prompt_submit_hook(raw_in, model)
-                        _ => bloodycontext.server.process_post_tool_use_hook(raw_in, model)
+                        "pre-tool-use" => kakera.server.process_pre_tool_use_hook_ex(raw_in, bin, mode)
+                        "user-prompt-submit" => kakera.server.process_user_prompt_submit_hook(raw_in, model)
+                        _ => kakera.server.process_post_tool_use_hook(raw_in, model)
                     }
                     std.sys.Stdio.write_out("$out_json\n")?
                 }
@@ -467,13 +467,13 @@ pub fn main() -> u8 {
                     let def_bin = resolve_default_bin(home)
                     let bin = find_flag_value(args, "--bin", def_bin)
                     let dry = has_flag(args, "--dry-run")
-                    let rep = bloodycontext.server.setup_harnesses(home, bin, dry)
+                    let rep = kakera.server.setup_harnesses(home, bin, dry)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
                 }
                 "uninstall" => {
                     let home = std.sys.Env.var("HOME") ?? "."
-                    let rep = bloodycontext.server.uninstall_harnesses(home)
+                    let rep = kakera.server.uninstall_harnesses(home)
                     let out = std.json.encode(rep)
                     std.sys.Stdio.write_out("$out\n")?
                 }
@@ -481,16 +481,16 @@ pub fn main() -> u8 {
                     let home = std.sys.Env.var("HOME") ?? "."
                     let def_bin = resolve_default_bin(home)
                     let bin = find_flag_value(args, "--bin", def_bin)
-                    let rep = bloodycontext.server.run_doctor(home, bin)
-                    std.sys.Stdio.write_out(bloodycontext.server.format_doctor_report(rep))?
+                    let rep = kakera.server.run_doctor(home, bin)
+                    std.sys.Stdio.write_out(kakera.server.format_doctor_report(rep))?
                     if !rep.mcp_ok { return 1 }
                 }
                 "proxy" => {
-                    let cfg = bloodycontext.server.ProxyConfig.default()
-                    cfg.bind_ip = bloodycontext.server.parse_ipv4(find_flag_value(args, "--host", "127.0.0.1"))
+                    let cfg = kakera.server.ProxyConfig.default()
+                    cfg.bind_ip = kakera.server.parse_ipv4(find_flag_value(args, "--host", "127.0.0.1"))
                     cfg.bind_port = ((try std.num.parse_u64(find_flag_value(args, "--port", "8787"))).ok() ?? 8787).to_u16()
                     cfg.model_preset = find_flag_value(args, "--model", "anthropic-200k")
-                    cfg.mode = bloodycontext.server.ProxyMode.from_str(find_flag_value(args, "--mode", "auto"))
+                    cfg.mode = kakera.server.ProxyMode.from_str(find_flag_value(args, "--mode", "auto"))
                     cfg.max_budget_usd = (try std.num.parse_f64(find_flag_value(args, "--budget", "0.0"))).ok() ?? 0.0
                     cfg.inject_retrieve_tool = !has_flag(args, "--no-inject-retrieve")
                     cfg.admin_token = find_flag_value(args, "--admin-token", "")
@@ -508,12 +508,12 @@ pub fn main() -> u8 {
                     let up_parts = clean_up.split(":")
                     if !up_parts.is_empty() {
                         cfg.upstream_host = up_parts[0].clone()
-                        cfg.upstream_ip = bloodycontext.server.parse_ipv4(up_parts[0])
+                        cfg.upstream_ip = kakera.server.parse_ipv4(up_parts[0])
                     }
                     if up_parts.len() >= 2 {
                         cfg.upstream_port = ((try std.num.parse_u64(up_parts[1])).ok() ?? 8000).to_u16()
                     }
-                    let px = bloodycontext.server.HttpProxy.new(cfg)
+                    let px = kakera.server.HttpProxy.new(cfg)
                     px.serve_http()?
                 }
                 "learn" => {
@@ -522,21 +522,21 @@ pub fn main() -> u8 {
                     let scope_opt: Option<str> = if scope_raw.is_empty() { .None } else { .Some(scope_raw) }
                     let max_r = (try std.num.parse_u64(find_flag_value(args, "--max-rules", "16"))).ok() ?? 16
                     let pe = try {
-                        bloodycontext.store.PersistentEngine.open(
-                            dir, bloodycontext.ModelSpec.anthropic_200k(), bloodycontext.EngineConfig.default()
+                        kakera.store.PersistentEngine.open(
+                            dir, kakera.ModelSpec.anthropic_200k(), kakera.EngineConfig.default()
                         )?
                     } catch {
                         std.sys.IoError { .. } => {
-                            std.sys.Stdio.eprintln("bloodycontext learn: failed to open WAL dir $dir")
+                            std.sys.Stdio.eprintln("kakera learn: failed to open WAL dir $dir")
                             return 1
                         }
                         e => {
-                            std.sys.Stdio.eprintln("bloodycontext learn: ${std.text.show(e)}")
+                            std.sys.Stdio.eprintln("kakera learn: ${std.text.show(e)}")
                             return 1
                         }
                     }
                     let rules = pe.engine.learn_from_session(scope_opt, max_r)
-                    let md = bloodycontext.governance.render_agents_md_lessons(rules)
+                    let md = kakera.governance.render_agents_md_lessons(rules)
                     if md.is_empty() {
                         std.sys.Stdio.write_out("# No recurring errors or decision lessons found in $dir\n")?
                     } else {
@@ -546,18 +546,18 @@ pub fn main() -> u8 {
                 "consolidate" => {
                     let dir = find_flag_value(args, "--dir", ".")
                     let home = std.sys.Env.var("HOME") ?? "."
-                    let def_bank = std.path.join(home, ".bloodycontext/memory_bank.json")
+                    let def_bank = std.path.join(home, ".kakera/memory_bank.json")
                     let bank_path = find_flag_value(args, "--bank", def_bank)
                     let sid = find_flag_value(args, "--session", dir)
                     let rep = try {
-                        bloodycontext.store.consolidate_wal_into_memory_bank(dir, bank_path, sid)?
+                        kakera.store.consolidate_wal_into_memory_bank(dir, bank_path, sid)?
                     } catch {
                         std.sys.IoError { .. } => {
-                            std.sys.Stdio.eprintln("bloodycontext consolidate: I/O error on $dir -> $bank_path")
+                            std.sys.Stdio.eprintln("kakera consolidate: I/O error on $dir -> $bank_path")
                             return 1
                         }
                         e => {
-                            std.sys.Stdio.eprintln("bloodycontext consolidate: ${std.text.show(e)}")
+                            std.sys.Stdio.eprintln("kakera consolidate: ${std.text.show(e)}")
                             return 1
                         }
                     }
@@ -573,7 +573,7 @@ pub fn main() -> u8 {
                         if args[i] == "--" && i + 1 < args.len() { cmd_idx = i + 1; break }
                     }
                     if cmd_idx == 0 {
-                        std.sys.Stdio.eprintln("usage: bloodycontext wrap [--host 127.0.0.1] [--port 8787] -- <agent-cmd> [args...]")
+                        std.sys.Stdio.eprintln("usage: kakera wrap [--host 127.0.0.1] [--port 8787] -- <agent-cmd> [args...]")
                         return 2
                     }
                     let base_url = "http://$host:$port"
@@ -581,14 +581,14 @@ pub fn main() -> u8 {
                     c.args.push("ANTHROPIC_BASE_URL=$base_url")
                     c.args.push("OPENAI_BASE_URL=$base_url/v1")
                     c.args.push("GOOGLE_GEMINI_BASE_URL=$base_url")
-                    c.args.push("BLOODYCONTEXT_PROXY_URL=$base_url")
+                    c.args.push("KAKERA_PROXY_URL=$base_url")
                     c.args.push(args[cmd_idx].clone())
                     for j in (cmd_idx + 1)..args.len() {
                         c.args.push(args[j].clone())
                     }
                     let out = try { std.sys.Process.run(c)? } catch {
                         std.sys.IoError { .. } => {
-                            std.sys.Stdio.eprintln("bloodycontext wrap: failed to launch ${args[cmd_idx]}")
+                            std.sys.Stdio.eprintln("kakera wrap: failed to launch ${args[cmd_idx]}")
                             return 1
                         }
                         std.sys.Nonzero { output } => {
@@ -608,7 +608,7 @@ pub fn main() -> u8 {
                     let fmt = find_flag_value(args, "--format", "auto")
                     let model = find_flag_value(args, "--model", "anthropic-200k")
                     let content = std.sys.Fs.read_text(path)?
-                    let rep = bloodycontext.bench.run_external_trace_eval(content, fmt, model)
+                    let rep = kakera.bench.run_external_trace_eval(content, fmt, model)
                     std.sys.Stdio.write_out(rep)?
                 }
                 _ => {
@@ -620,11 +620,11 @@ pub fn main() -> u8 {
             0
         } catch {
             std.sys.IoError { .. } => {
-                std.sys.Stdio.eprintln("bloodycontext: I/O error")
+                std.sys.Stdio.eprintln("kakera: I/O error")
                 1
             }
             std.Malformed { .. } => {
-                std.sys.Stdio.eprintln("bloodycontext: malformed UTF-8 input")
+                std.sys.Stdio.eprintln("kakera: malformed UTF-8 input")
                 1
             }
         }

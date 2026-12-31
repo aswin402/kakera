@@ -1,5 +1,5 @@
 Package {
-    name: "bloodycontext"
-    version: "0.1.6"
+    name: "kakera"
+    version: "0.2.0"
     caps: []
 }
